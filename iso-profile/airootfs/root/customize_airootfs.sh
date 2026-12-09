@@ -8,24 +8,28 @@ systemctl disable systemd-networkd.service iwd.service 2>/dev/null || true
 systemctl enable NetworkManager.service
 systemctl enable boru-battery-limit.service
 
-# 2. Inject 'plymouth' hook into /etc/mkinitcpio.conf (and releng drop-in if present) idempotently
-inject_plymouth_hook() {
+# 2. Strip PXE hooks (requires nbd/nfs-utils omitted from minimal profile) and inject 'plymouth' hook idempotently
+configure_mkinitcpio_hooks() {
   local conf="$1"
-  if [[ -f "${conf}" ]] && grep -Eq '^HOOKS=' "${conf}" && ! grep -Eq '^HOOKS=.*\bplymouth\b' "${conf}"; then
-    if grep -Eq '^HOOKS=.*\budev\b' "${conf}"; then
-      sed -i -E '/^HOOKS=/ s/\budev\b/udev plymouth/' "${conf}"
-    elif grep -Eq '^HOOKS=.*\bsystemd\b' "${conf}"; then
-      sed -i -E '/^HOOKS=/ s/\bsystemd\b/systemd plymouth/' "${conf}"
-    else
-      sed -i -E '/^HOOKS=/ s/\)/ plymouth)/' "${conf}"
+  if [[ -f "${conf}" ]] && grep -Eq '^HOOKS=' "${conf}"; then
+    sed -i -E '/^HOOKS=/ s/\barchiso_pxe_(common|nbd|http|nfs)\b//g; /^HOOKS=/ s/  +/ /g; /^HOOKS=/ s/\( /(/g; /^HOOKS=/ s/ \)/)/g' "${conf}"
+
+    if ! grep -Eq '^HOOKS=.*\bplymouth\b' "${conf}"; then
+      if grep -Eq '^HOOKS=.*\budev\b' "${conf}"; then
+        sed -i -E '/^HOOKS=/ s/\budev\b/udev plymouth/' "${conf}"
+      elif grep -Eq '^HOOKS=.*\bsystemd\b' "${conf}"; then
+        sed -i -E '/^HOOKS=/ s/\bsystemd\b/systemd plymouth/' "${conf}"
+      else
+        sed -i -E '/^HOOKS=/ s/\)/ plymouth)/' "${conf}"
+      fi
     fi
   fi
 }
 
-inject_plymouth_hook "/etc/mkinitcpio.conf"
+configure_mkinitcpio_hooks "/etc/mkinitcpio.conf"
 if [[ -d /etc/mkinitcpio.conf.d ]]; then
   for dropin in /etc/mkinitcpio.conf.d/*.conf; do
-    inject_plymouth_hook "${dropin}"
+    configure_mkinitcpio_hooks "${dropin}"
   done
 fi
 
