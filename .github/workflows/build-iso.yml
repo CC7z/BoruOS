@@ -77,12 +77,7 @@ jobs:
               pacman -Qpi "${pkg}" | grep -E '^(Name|Version|Architecture|Depends On)' || true
             done
             repo-add "${ARTCRAFT_REPO}/boru-artcraft.db.tar.gz" "${pkg_files[@]}"
-            cat >> "${PROFILE_DIR}/pacman.conf" <<EOF
-
-[boru-artcraft]
-SigLevel = Optional TrustAll
-Server = file://${ARTCRAFT_REPO}
-EOF
+            printf '\n[boru-artcraft]\nSigLevel = Optional TrustAll\nServer = file://%s\n' "${ARTCRAFT_REPO}" >> "${PROFILE_DIR}/pacman.conf"
             if [ -s "${ARTCRAFT_PKGS_LIST}" ]; then
               {
                 echo ""
