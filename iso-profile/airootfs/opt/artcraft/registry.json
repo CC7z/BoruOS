@@ -1,17 +1,16 @@
 {
-  "schema_version": "1.0",
-  "suite": "ArtCraft Creative Suite",
+  "schema_version": "2.0",
+  "suite": "ArtCraft Native Creative Suite",
   "apps": [
     {
       "slug": "photocraft",
       "name": "PhotoCraft",
       "category": "Gorsel & Piksel",
       "desktop_categories": "Graphics;RasterGraphics;Photography;",
-      "summary": "Katmanli piksel ve PSD/PSB uyumlu yerel goruntu duzenleyici.",
+      "summary": "Katmanli piksel ve PSD/PSB uyumlu yerel Rust goruntu duzenleyici.",
       "repo": "storytold/photocraft",
-      "web_url": "https://getartcraft.com/apps/photocraft",
-      "supports_wasm": true,
-      "desktop_id": "boru-artcraft-photocraft.desktop"
+      "binary": "photocraft",
+      "desktop_id": "ai.storyteller.photocraft.desktop"
     },
     {
       "slug": "vectorcraft",
@@ -20,9 +19,8 @@
       "desktop_categories": "Graphics;VectorGraphics;2DGraphics;",
       "summary": "Saf Rust tabanli hassas vektor cizim ve tipografi studyosu.",
       "repo": "storytold/vectorcraft",
-      "web_url": "https://getartcraft.com/apps/vectorcraft",
-      "supports_wasm": true,
-      "desktop_id": "boru-artcraft-vectorcraft.desktop"
+      "binary": "vectorcraft",
+      "desktop_id": "ai.storyteller.vectorcraft.desktop"
     },
     {
       "slug": "filmcraft",
@@ -31,9 +29,8 @@
       "desktop_categories": "AudioVideo;Video;AudioVideoEditing;",
       "summary": "Zaman cizelgesi ve renk duzeltme odakli yerel dogrusal olmayan video kurgu araci.",
       "repo": "storytold/filmcraft",
-      "web_url": "https://getartcraft.com/apps/filmcraft",
-      "supports_wasm": false,
-      "desktop_id": "boru-artcraft-filmcraft.desktop"
+      "binary": "filmcraft",
+      "desktop_id": "ai.storyteller.filmcraft.desktop"
     },
     {
       "slug": "lightcraft",
@@ -42,9 +39,8 @@
       "desktop_categories": "Graphics;Photography;RasterGraphics;",
       "summary": "Yikici olmayan RAW fotograf gelistirme ve kutuphane yoneticisi.",
       "repo": "storytold/lightcraft",
-      "web_url": "https://getartcraft.com/apps/lightcraft",
-      "supports_wasm": true,
-      "desktop_id": "boru-artcraft-lightcraft.desktop"
+      "binary": "lightcraft",
+      "desktop_id": "ai.storyteller.lightcraft.desktop"
     },
     {
       "slug": "pdfcraft",
@@ -53,9 +49,8 @@
       "desktop_categories": "Office;Viewer;Publishing;",
       "summary": "PDF okuma, sayfa duzenleme, birlestirme, bolme ve guvenlik tezgahi.",
       "repo": "storytold/pdfcraft",
-      "web_url": "https://getartcraft.com/apps/pdfcraft",
-      "supports_wasm": true,
-      "desktop_id": "boru-artcraft-pdfcraft.desktop"
+      "binary": "pdfcraft",
+      "desktop_id": "ai.storyteller.pdfcraft.desktop"
     },
     {
       "slug": "effectcraft",
@@ -64,9 +59,8 @@
       "desktop_categories": "AudioVideo;Video;Graphics;",
       "summary": "Katman tabanli hareketli grafikler ve gorsel efekt kompozitoru.",
       "repo": "storytold/effectcraft",
-      "web_url": "https://getartcraft.com/apps/effectcraft",
-      "supports_wasm": true,
-      "desktop_id": "boru-artcraft-effectcraft.desktop"
+      "binary": "effectcraft",
+      "desktop_id": "ai.storyteller.effectcraft.desktop"
     },
     {
       "slug": "anicraft",
@@ -75,9 +69,8 @@
       "desktop_categories": "Graphics;2DGraphics;AudioVideo;",
       "summary": "Sahne, kare ve egrilerle 2D vektor animasyon uretim ortami.",
       "repo": "storytold/anicraft",
-      "web_url": "https://getartcraft.com/apps/anicraft",
-      "supports_wasm": true,
-      "desktop_id": "boru-artcraft-anicraft.desktop"
+      "binary": "anicraft",
+      "desktop_id": "ai.storyteller.anicraft.desktop"
     },
     {
       "slug": "designcraft",
@@ -86,20 +79,18 @@
       "desktop_categories": "Graphics;Publishing;Office;",
       "summary": "Dergi, kitap ve baski odakli cok sutunlu sayfa mizanpaj araci.",
       "repo": "storytold/designcraft",
-      "web_url": "https://getartcraft.com/apps/designcraft",
-      "supports_wasm": true,
-      "desktop_id": "boru-artcraft-designcraft.desktop"
+      "binary": "designcraft",
+      "desktop_id": "ai.storyteller.designcraft.desktop"
     },
     {
       "slug": "figcraft",
       "name": "FigCraft",
       "category": "Vektor & Tasarim",
       "desktop_categories": "Graphics;Development;Design;",
-      "summary": "Arayuz tasarimi, bilesen sistemleri ve etkileşimli prototipleme araci.",
+      "summary": "Arayuz tasarimi, bilesen sistemleri ve etkilesimli prototipleme araci.",
       "repo": "storytold/figcraft",
-      "web_url": "https://getartcraft.com/apps/figcraft",
-      "supports_wasm": true,
-      "desktop_id": "boru-artcraft-figcraft.desktop"
+      "binary": "figcraft",
+      "desktop_id": "ai.storyteller.figcraft.desktop"
     },
     {
       "slug": "texturecraft",
@@ -108,9 +99,8 @@
       "desktop_categories": "Graphics;3DGraphics;",
       "summary": "Gercek zamanli 3D goruntuleyicili yuzey ve doku boyama araci.",
       "repo": "storytold/texturecraft",
-      "web_url": "https://getartcraft.com/apps/texturecraft",
-      "supports_wasm": true,
-      "desktop_id": "boru-artcraft-texturecraft.desktop"
+      "binary": "texturecraft",
+      "desktop_id": "ai.storyteller.texturecraft.desktop"
     },
     {
       "slug": "materialcraft",
@@ -119,9 +109,8 @@
       "desktop_categories": "Graphics;3DGraphics;",
       "summary": "Dugum tabanli prosedurel PBR materyal uretim tezgahi.",
       "repo": "storytold/materialcraft",
-      "web_url": "https://getartcraft.com/apps/materialcraft",
-      "supports_wasm": true,
-      "desktop_id": "boru-artcraft-materialcraft.desktop"
+      "binary": "materialcraft",
+      "desktop_id": "ai.storyteller.materialcraft.desktop"
     },
     {
       "slug": "soundcraft",
@@ -130,9 +119,8 @@
       "desktop_categories": "AudioVideo;Audio;Music;",
       "summary": "Cok kanalli ses kaydi, MIDI ve miksaj odakli dijital ses istasyonu.",
       "repo": "storytold/soundcraft",
-      "web_url": "https://getartcraft.com/apps/soundcraft",
-      "supports_wasm": true,
-      "desktop_id": "boru-artcraft-soundcraft.desktop"
+      "binary": "soundcraft",
+      "desktop_id": "ai.storyteller.soundcraft.desktop"
     },
     {
       "slug": "wordcraft",
@@ -141,9 +129,8 @@
       "desktop_categories": "Office;WordProcessor;",
       "summary": "Hizli, sade ve bicim kontrollu yerel kelime islemci.",
       "repo": "storytold/wordcraft",
-      "web_url": "https://getartcraft.com/apps/wordcraft",
-      "supports_wasm": true,
-      "desktop_id": "boru-artcraft-wordcraft.desktop"
+      "binary": "wordcraft",
+      "desktop_id": "ai.storyteller.wordcraft.desktop"
     },
     {
       "slug": "deckcraft",
@@ -152,9 +139,8 @@
       "desktop_categories": "Office;Presentation;",
       "summary": "Vektor destekli slayt duzenleme ve sunum araci.",
       "repo": "storytold/deckcraft",
-      "web_url": "https://getartcraft.com/apps/deckcraft",
-      "supports_wasm": true,
-      "desktop_id": "boru-artcraft-deckcraft.desktop"
+      "binary": "deckcraft",
+      "desktop_id": "ai.storyteller.deckcraft.desktop"
     },
     {
       "slug": "cadcraft",
@@ -163,9 +149,8 @@
       "desktop_categories": "Graphics;Engineering;Science;",
       "summary": "Teknik cizim, mimari planlama ve olculendirme icin CAD araci.",
       "repo": "storytold/cadcraft",
-      "web_url": "https://getartcraft.com/apps/cadcraft",
-      "supports_wasm": true,
-      "desktop_id": "boru-artcraft-cadcraft.desktop"
+      "binary": "cadcraft",
+      "desktop_id": "ai.storyteller.cadcraft.desktop"
     },
     {
       "slug": "gridcraft",
@@ -174,9 +159,8 @@
       "desktop_categories": "Office;Spreadsheet;",
       "summary": "Yuksek performansli hesap tablosu ve veri analiz motoru.",
       "repo": "storytold/gridcraft",
-      "web_url": "https://getartcraft.com/apps/gridcraft",
-      "supports_wasm": true,
-      "desktop_id": "boru-artcraft-gridcraft.desktop"
+      "binary": "gridcraft",
+      "desktop_id": "ai.storyteller.gridcraft.desktop"
     },
     {
       "slug": "craft-anything",
@@ -185,9 +169,8 @@
       "desktop_categories": "Development;Utility;",
       "summary": "Yazilim mimarisini kesfetme ve yerel arac uretme calisma ortami.",
       "repo": "storytold/craft-anything",
-      "web_url": "https://getartcraft.com/apps/craft-anything",
-      "supports_wasm": true,
-      "desktop_id": "boru-artcraft-craft-anything.desktop"
+      "binary": "craft-anything",
+      "desktop_id": "ai.storyteller.craft-anything.desktop"
     }
   ]
 }

@@ -27,14 +27,19 @@ jobs:
           pacman-key --init
           pacman-key --populate archlinux
           pacman -Sy --noconfirm archlinux-keyring
-          pacman -Syu --noconfirm archiso librsvg cmake base-devel git pciutils pkgconf
+          pacman -Syu --noconfirm archiso librsvg cmake base-devel git pciutils pkgconf python
 
-      - name: Assemble Boru OS archiso profile and build RyzenAdj
+      - name: Assemble Boru OS archiso profile, RyzenAdj, and native ArtCraft packages
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
           PROFILE_DIR="/tmp/boru-profile"
-          rm -rf "${PROFILE_DIR}"
-          mkdir -p "${PROFILE_DIR}"
+          ARTCRAFT_REPO="/tmp/boru-artcraft-repo"
+          ARTCRAFT_PKGS_LIST="/tmp/boru-artcraft-packages.txt"
+
+          rm -rf "${PROFILE_DIR}" "${ARTCRAFT_REPO}" "${ARTCRAFT_PKGS_LIST}"
+          mkdir -p "${PROFILE_DIR}" "${ARTCRAFT_REPO}"
 
           # Base releng template
           cp -a /usr/share/archiso/configs/releng/. "${PROFILE_DIR}/"
@@ -49,6 +54,49 @@ jobs:
           chmod 755 "${PROFILE_DIR}/airootfs/usr/local/bin/boru-build-ryzenadj"
           "${PROFILE_DIR}/airootfs/usr/local/bin/boru-build-ryzenadj" \
             --prefix "${PROFILE_DIR}/airootfs/usr/local"
+
+          # Download and stage real native ArtCraft Linux packages (.pkg.tar.zst / .AppImage)
+          chmod 755 "${PROFILE_DIR}/airootfs/usr/local/bin/boru-artcraft"
+          mkdir -p \
+            "${PROFILE_DIR}/airootfs/opt/artcraft/bin" \
+            "${PROFILE_DIR}/airootfs/usr/share/applications"
+
+          BORU_ARTCRAFT_DIR="${PROFILE_DIR}/airootfs/opt/artcraft" \
+            "${PROFILE_DIR}/airootfs/usr/local/bin/boru-artcraft" stage-repo \
+              --repo-dir "${ARTCRAFT_REPO}" \
+              --appimage-dir "${PROFILE_DIR}/airootfs/opt/artcraft/bin" \
+              --desktop-dir "${PROFILE_DIR}/airootfs/usr/share/applications" \
+              --packages-out "${ARTCRAFT_PKGS_LIST}"
+
+          shopt -s nullglob
+          pkg_files=("${ARTCRAFT_REPO}"/*.pkg.tar.zst)
+          if [ ${#pkg_files[@]} -gt 0 ]; then
+            echo "=== Staging ${#pkg_files[@]} native ArtCraft .pkg.tar.zst packages into local pacman repo ==="
+            for pkg in "${pkg_files[@]}"; do
+              echo "--- $(basename "${pkg}") ---"
+              pacman -Qpi "${pkg}" | grep -E '^(Name|Version|Architecture|Depends On)' || true
+            done
+            repo-add "${ARTCRAFT_REPO}/boru-artcraft.db.tar.gz" "${pkg_files[@]}"
+            cat >> "${PROFILE_DIR}/pacman.conf" <<EOF
+
+[boru-artcraft]
+SigLevel = Optional TrustAll
+Server = file://${ARTCRAFT_REPO}
+EOF
+            if [ -s "${ARTCRAFT_PKGS_LIST}" ]; then
+              {
+                echo ""
+                echo "# Native ArtCraft Creative Suite Packages"
+                cat "${ARTCRAFT_PKGS_LIST}"
+              } >> "${PROFILE_DIR}/packages.x86_64"
+            fi
+          fi
+
+          appimg_files=("${PROFILE_DIR}/airootfs/opt/artcraft/bin"/*)
+          if [ ${#appimg_files[@]} -gt 0 ]; then
+            chmod 755 "${appimg_files[@]}"
+          fi
+          shopt -u nullglob
 
           # Render lossless 1920x1080 Plymouth splash PNG from vector SVG
           PLYMOUTH_DIR="${PROFILE_DIR}/airootfs/usr/share/plymouth/themes/boru-splash"
