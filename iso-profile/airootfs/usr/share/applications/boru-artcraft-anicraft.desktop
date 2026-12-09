@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=AniCraft
+GenericName=ArtCraft Video & Hareket
+Comment=Sahne, kare ve egrilerle 2D vektor animasyon uretim ortami.
+Exec=/usr/local/bin/boru-artcraft launch anicraft
+Icon=boru-artcraft
+Terminal=false
+Categories=Graphics;2DGraphics;AudioVideo;
+StartupNotify=true
+StartupWMClass=boru-artcraft-anicraft

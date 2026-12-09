@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=ArtCraft Paketi
+GenericName=Yaratici Uretim Paketi
+Comment=Boru OS gomulu ArtCraft 17 arac kapsayicisi
+Exec=/usr/local/bin/boru-artcraft launch hub
+Icon=boru-artcraft
+Terminal=false
+Categories=Graphics;Office;AudioVideo;Development;
+StartupNotify=true
+StartupWMClass=boru-artcraft

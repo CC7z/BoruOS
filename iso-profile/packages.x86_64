@@ -1,5 +1,5 @@
-# Boru OS - Minimal Pure Arch Linux Package List (x86_64)
-# No desktop environment (GNOME/KDE), no legacy Xorg drivers, no live bloat.
+# Boru OS - Pure Arch Linux Package List (x86_64 + multilib)
+# No traditional desktop environment (GNOME/KDE), no legacy Xorg bloat.
 
 # Core System & Kernel
 base
@@ -41,3 +41,33 @@ sudo
 nano
 curl
 jq
+pciutils
+
+# Windows Compatibility & Gaming Stack (multilib)
+wine
+wine-mono
+wine-gecko
+winetricks
+mesa
+lib32-mesa
+vulkan-icd-loader
+lib32-vulkan-icd-loader
+gamemode
+lib32-gamemode
+
+# Android & App Container Layers
+waydroid
+flatpak
+xdg-desktop-portal-gtk
+
+# Isolation, Power & ArtCraft Container Runtime
+bubblewrap
+python
+python-psutil
+python-gobject
+gtk3
+webkit2gtk-4.1
+
+# Boru OS Local Technical Typography
+ttf-ibm-plex
+ttf-jetbrains-mono

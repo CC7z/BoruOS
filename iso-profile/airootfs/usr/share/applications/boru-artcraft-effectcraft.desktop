@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=EffectCraft
+GenericName=ArtCraft Video & Hareket
+Comment=Katman tabanli hareketli grafikler ve gorsel efekt kompozitoru.
+Exec=/usr/local/bin/boru-artcraft launch effectcraft
+Icon=boru-artcraft
+Terminal=false
+Categories=AudioVideo;Video;Graphics;
+StartupNotify=true
+StartupWMClass=boru-artcraft-effectcraft

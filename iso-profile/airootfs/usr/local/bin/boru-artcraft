@@ -1,0 +1,467 @@
+#!/usr/bin/env python3
+"""boru-artcraft - Embedded ArtCraft Creative Suite Local Server & WebKitGTK Container."""
+
+from __future__ import annotations
+
+import argparse
+import functools
+import json
+import mimetypes
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import urllib.error
+import urllib.parse
+import urllib.request
+import zipfile
+from http import HTTPStatus
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any
+
+ARTCRAFT_DIR = Path(os.environ.get("BORU_ARTCRAFT_DIR", "/opt/artcraft"))
+THEME_DIR = Path(os.environ.get("BORU_THEME_DIR", "/etc/boru-os/theme"))
+USER_CACHE_DIR = Path(
+    os.environ.get("XDG_CACHE_HOME", os.path.expanduser("~/.cache"))
+) / "boru-artcraft"
+USER_DATA_DIR = Path(
+    os.environ.get("XDG_DATA_HOME", os.path.expanduser("~/.local/share"))
+) / "boru-artcraft"
+SYSTEM_BUNDLES_DIR = Path("/var/cache/boru-artcraft/bundles")
+USER_BUNDLES_DIR = USER_CACHE_DIR / "bundles"
+
+mimetypes.add_type("application/wasm", ".wasm")
+mimetypes.add_type("application/javascript", ".js")
+mimetypes.add_type("application/javascript", ".mjs")
+mimetypes.add_type("text/css", ".css")
+
+
+def load_registry() -> list[dict[str, Any]]:
+    reg_path = ARTCRAFT_DIR / "registry.json"
+    if not reg_path.is_file():
+        raise FileNotFoundError(f"ArtCraft kayit dosyasi bulunamadi: {reg_path}")
+    data = json.loads(reg_path.read_text(encoding="utf-8"))
+    apps = data.get("apps", [])
+    if not isinstance(apps, list):
+        raise ValueError("Gecersiz registry.json yapisi")
+    return apps
+
+
+def find_bundle_dir(slug: str) -> Path | None:
+    for root in (USER_BUNDLES_DIR, SYSTEM_BUNDLES_DIR):
+        cand = root / slug
+        if (cand / "index.html").is_file():
+            return cand
+    return None
+
+
+def find_native_binary(slug: str) -> str | None:
+    return shutil.which(slug) or shutil.which(f"{slug}-bin")
+
+
+def enrich_apps(apps: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    enriched: list[dict[str, Any]] = []
+    for app in apps:
+        slug = str(app["slug"])
+        bundle = find_bundle_dir(slug)
+        native_bin = find_native_binary(slug)
+        item = dict(app)
+        item["cached"] = bundle is not None
+        item["bundle_path"] = str(bundle) if bundle else None
+        item["native_installed"] = native_bin is not None
+        item["binary_path"] = native_bin
+        enriched.append(item)
+    return enriched
+
+
+def _safe_extract_zip(zip_path: Path, dest_dir: Path) -> None:
+    dest_resolved = dest_dir.resolve()
+    with zipfile.ZipFile(zip_path, "r") as zf:
+        for member in zf.infolist():
+            member_path = (dest_resolved / member.filename).resolve()
+            if not str(member_path).startswith(str(dest_resolved) + os.sep) and member_path != dest_resolved:
+                raise ValueError(f"Guvenlik hatasi: Zip-Slip yolu engellendi: {member.filename}")
+        zf.extractall(dest_resolved)
+
+    # Flatten single top-level directory if zip wrapped everything in one folder
+    if not (dest_resolved / "index.html").is_file():
+        subdirs = [p for p in dest_resolved.iterdir() if p.is_dir()]
+        if len(subdirs) == 1 and (subdirs[0] / "index.html").is_file():
+            inner = subdirs[0]
+            for child in list(inner.iterdir()):
+                shutil.move(str(child), str(dest_resolved / child.name))
+            inner.rmdir()
+
+
+def sync_bundle(slug: str) -> tuple[bool, str, str | None]:
+    apps = load_registry()
+    app = next((a for a in apps if a["slug"] == slug), None)
+    if app is None:
+        return False, f"Bilinmeyen ArtCraft araci: {slug}", None
+    if not app.get("supports_wasm", False):
+        return False, f"{app['name']} yalnizca yerel ikili destekler (WASM paketi yok).", None
+
+    repo = app["repo"]
+    api_url = f"https://api.github.com/repos/{repo}/releases/latest"
+    req = urllib.request.Request(
+        api_url,
+        headers={
+            "Accept": "application/vnd.github+json",
+            "User-Agent": "boru-artcraft/2.0",
+        },
+    )
+
+    try:
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            release = json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as exc:
+        return False, f"GitHub Release alinamadi ({repo}): HTTP {exc.code}", None
+    except Exception as exc:
+        return False, f"Ag veya GitHub API hatasi ({repo}): {exc}", None
+
+    assets = release.get("assets") or []
+    zip_asset = None
+    for asset in assets:
+        name = str(asset.get("name", "")).lower()
+        if "web" in name and name.endswith(".zip"):
+            zip_asset = asset
+            break
+    if zip_asset is None:
+        return False, f"{app['name']} son surumunde *-web*.zip paketi bulunamadi.", None
+
+    dl_url = zip_asset.get("browser_download_url")
+    if not dl_url:
+        return False, "Indirme baglantisi eksik.", None
+
+    USER_BUNDLES_DIR.mkdir(parents=True, exist_ok=True)
+    target_dir = USER_BUNDLES_DIR / slug
+
+    with tempfile.TemporaryDirectory(prefix=f"boru-sync-{slug}-") as tmpdir:
+        tmp_zip = Path(tmpdir) / "bundle.zip"
+        tmp_extract = Path(tmpdir) / "extract"
+        tmp_extract.mkdir(parents=True, exist_ok=True)
+        try:
+            dl_req = urllib.request.Request(dl_url, headers={"User-Agent": "boru-artcraft/2.0"})
+            with urllib.request.urlopen(dl_req, timeout=60) as dl_resp, open(tmp_zip, "wb") as out_f:
+                shutil.copyfileobj(dl_resp, out_f)
+            _safe_extract_zip(tmp_zip, tmp_extract)
+        except Exception as exc:
+            return False, f"Paket indirme/acma hatasi: {exc}", None
+
+        if target_dir.exists():
+            shutil.rmtree(target_dir)
+        shutil.move(str(tmp_extract), str(target_dir))
+
+    return True, f"{app['name']} cevrimdisi onbellege alindi.", str(target_dir)
+
+
+class ArtCraftHandler(SimpleHTTPRequestHandler):
+    """Serves ArtCraft shell, Boru theme tokens, cached WASM bundles, and local API."""
+
+    def log_message(self, format: str, *args: Any) -> None:
+        return
+
+    def _send_json(self, code: int, payload: dict[str, Any]) -> None:
+        body = (json.dumps(payload, ensure_ascii=False) + "\n").encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _serve_file(self, base_dir: Path, rel_path: str, coop_coep: bool = False) -> None:
+        clean_rel = rel_path.lstrip("/") or "index.html"
+        target = (base_dir / clean_rel).resolve()
+        base_resolved = base_dir.resolve()
+        if target != base_resolved and not str(target).startswith(str(base_resolved) + os.sep):
+            self.send_error(HTTPStatus.FORBIDDEN)
+            return
+        if target.is_dir():
+            target = target / "index.html"
+        if not target.is_file():
+            self.send_error(HTTPStatus.NOT_FOUND)
+            return
+
+        ctype, _ = mimetypes.guess_type(str(target))
+        if not ctype:
+            ctype = "application/octet-stream"
+
+        data = target.read_bytes()
+        self.send_response(HTTPStatus.OK)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-cache")
+        if coop_coep:
+            self.send_header("Cross-Origin-Opener-Policy", "same-origin")
+            self.send_header("Cross-Origin-Embedder-Policy", "require-corp")
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_GET(self) -> None:
+        parsed = urllib.parse.urlparse(self.path)
+        path = parsed.path
+
+        if path == "/" or path == "/index.html":
+            self.send_response(HTTPStatus.FOUND)
+            self.send_header("Location", "/shell/index.html")
+            self.end_headers()
+            return
+
+        if path == "/api/apps":
+            apps = enrich_apps(load_registry())
+            self._send_json(HTTPStatus.OK, {"ok": True, "count": len(apps), "apps": apps})
+            return
+
+        if path == "/api/status":
+            apps = enrich_apps(load_registry())
+            cached = [a["slug"] for a in apps if a["cached"]]
+            native = [a["slug"] for a in apps if a["native_installed"]]
+            self._send_json(
+                HTTPStatus.OK,
+                {
+                    "ok": True,
+                    "total_apps": len(apps),
+                    "cached_count": len(cached),
+                    "native_count": len(native),
+                    "cached_slugs": cached,
+                    "native_slugs": native,
+                },
+            )
+            return
+
+        if path.startswith("/theme/"):
+            self._serve_file(THEME_DIR, path[len("/theme/"):])
+            return
+
+        if path.startswith("/shell/"):
+            self._serve_file(ARTCRAFT_DIR / "shell", path[len("/shell/"):])
+            return
+
+        if path.startswith("/bundles/"):
+            rest = path[len("/bundles/"):]
+            parts = rest.split("/", 1)
+            slug = parts[0]
+            rel = parts[1] if len(parts) > 1 else "index.html"
+            bdir = find_bundle_dir(slug)
+            if bdir is None:
+                self.send_error(HTTPStatus.NOT_FOUND)
+                return
+            self._serve_file(bdir, rel, coop_coep=True)
+            return
+
+        self.send_error(HTTPStatus.NOT_FOUND)
+
+    def do_POST(self) -> None:
+        parsed = urllib.parse.urlparse(self.path)
+        path = parsed.path
+        if path.startswith("/api/sync/"):
+            slug = path[len("/api/sync/"):].strip("/")
+            ok, msg, bpath = sync_bundle(slug)
+            code = HTTPStatus.OK if ok else HTTPStatus.BAD_REQUEST
+            self._send_json(code, {"ok": ok, "slug": slug, "message": msg, "bundle_path": bpath, "error": None if ok else msg})
+            return
+        self.send_error(HTTPStatus.NOT_FOUND)
+
+
+def start_local_server(port: int = 0) -> tuple[ThreadingHTTPServer, int]:
+    server = ThreadingHTTPServer(("127.0.0.1", port), ArtCraftHandler)
+    actual_port = int(server.server_address[1])
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    return server, actual_port
+
+
+def launch_webkit_window(slug: str, theme: str, url: str, title: str) -> int:
+    try:
+        import gi  # type: ignore
+
+        gi.require_version("Gtk", "3.0")
+        gi.require_version("WebKit2", "4.1")
+        from gi.repository import Gdk, Gtk, WebKit2  # type: ignore
+    except Exception as exc:
+        print(f"[boru-artcraft] Hata: GTK3 / WebKit2GTK 4.1 yuklenemedi: {exc}", file=sys.stderr)
+        print(f"[boru-artcraft] Yerel URL: {url}", file=sys.stderr)
+        return 1
+
+    cache_dir = USER_CACHE_DIR / slug
+    data_dir = USER_DATA_DIR / slug
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    data_dir.mkdir(parents=True, exist_ok=True)
+
+    wm_class = "boru-artcraft" if slug == "hub" else f"boru-artcraft-{slug}"
+
+    win = Gtk.Window(title=f"{title} — Börü OS")
+    win.set_default_size(1280, 820)
+    win.set_wmclass(wm_class, wm_class)
+    win.get_style_context().add_class("boru-shell-window")
+    if theme == "light":
+        win.get_style_context().add_class("boru-light")
+
+    gtk_css_path = THEME_DIR / "boru-gtk3.css"
+    if gtk_css_path.is_file():
+        provider = Gtk.CssProvider()
+        provider.load_from_path(str(gtk_css_path))
+        screen = Gdk.Screen.get_default()
+        if screen is not None:
+            Gtk.StyleContext.add_provider_for_screen(
+                screen,
+                provider,
+                Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION,
+            )
+
+    header = Gtk.HeaderBar()
+    header.set_show_close_button(True)
+    header.set_title(title)
+    header.set_subtitle("Börü OS // ArtCraft Kapsayıcı")
+    header.get_style_context().add_class("boru-headerbar")
+    win.set_titlebar(header)
+
+    data_mgr = WebKit2.WebsiteDataManager(
+        base_cache_directory=str(cache_dir),
+        base_data_directory=str(data_dir),
+    )
+    web_ctx = WebKit2.WebContext.new_with_website_data_manager(data_mgr)
+    web_ctx.set_cache_model(WebKit2.CacheModel.DOCUMENT_VIEWER)
+
+    webview = WebKit2.WebView.new_with_context(web_ctx)
+    settings = webview.get_settings()
+    settings.set_enable_javascript(True)
+    settings.set_enable_webgl(True)
+    settings.set_enable_developer_extras(False)
+    settings.set_javascript_can_access_clipboard(True)
+
+    webview.load_uri(url)
+    win.add(webview)
+    win.connect("destroy", Gtk.main_quit)
+    win.show_all()
+    Gtk.main()
+    return 0
+
+
+def cmd_list(as_json: bool) -> int:
+    apps = enrich_apps(load_registry())
+    if as_json:
+        print(json.dumps(apps, indent=2, ensure_ascii=False))
+        return 0
+    for app in apps:
+        tag = "native" if app["native_installed"] else ("cached" if app["cached"] else "web/sync")
+        print(f"{app['slug']:<16} | {app['name']:<15} | {app['category']:<20} | {tag}")
+    return 0
+
+
+def cmd_status(as_json: bool) -> int:
+    apps = enrich_apps(load_registry())
+    payload = {
+        "total_apps": len(apps),
+        "cached_count": sum(1 for a in apps if a["cached"]),
+        "native_count": sum(1 for a in apps if a["native_installed"]),
+        "cache_dir": str(USER_BUNDLES_DIR),
+        "apps": [{"slug": a["slug"], "cached": a["cached"], "native": a["native_installed"]} for a in apps],
+    }
+    if as_json:
+        print(json.dumps(payload, indent=2, ensure_ascii=False))
+    else:
+        print(f"ArtCraft Arac Sayisi : {payload['total_apps']}")
+        print(f"Cevrimdisi WASM      : {payload['cached_count']}")
+        print(f"Yerel Binary         : {payload['native_count']}")
+        print(f"Onbellek Dizini      : {payload['cache_dir']}")
+    return 0
+
+
+def cmd_sync(target: str) -> int:
+    apps = load_registry()
+    slugs = [a["slug"] for a in apps if a.get("supports_wasm", False)] if target == "--all" else [target]
+    failures = 0
+    for slug in slugs:
+        ok, msg, _ = sync_bundle(slug)
+        stream = sys.stdout if ok else sys.stderr
+        print(f"[boru-artcraft] {msg}", file=stream)
+        if not ok:
+            failures += 1
+    return 0 if failures == 0 else 1
+
+
+def cmd_launch(slug: str, theme: str, serve_only: bool, port: int, prefer_native: bool) -> int:
+    apps = load_registry()
+    app = None if slug == "hub" else next((a for a in apps if a["slug"] == slug), None)
+    if slug != "hub" and app is None:
+        print(f"[boru-artcraft] Hata: Bilinmeyen arac '{slug}'. Liste icin: boru-artcraft list", file=sys.stderr)
+        return 2
+
+    if prefer_native and app is not None:
+        native_bin = find_native_binary(slug)
+        if native_bin:
+            os.execv(native_bin, [native_bin])
+
+    resolved_theme = theme if theme in ("light", "dark") else "dark"
+    server, actual_port = start_local_server(port=port)
+    url = f"http://127.0.0.1:{actual_port}/shell/index.html?app={urllib.parse.quote(slug)}&theme={resolved_theme}"
+    title = "ArtCraft Paketi" if app is None else str(app["name"])
+
+    if serve_only:
+        print(json.dumps({"ok": True, "slug": slug, "port": actual_port, "url": url}, ensure_ascii=False), flush=True)
+        try:
+            threading.Event().wait()
+        except KeyboardInterrupt:
+            pass
+        finally:
+            server.shutdown()
+            server.server_close()
+        return 0
+
+    try:
+        return launch_webkit_window(slug=slug, theme=resolved_theme, url=url, title=title)
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="boru-artcraft",
+        description="Boru OS Gomulu ArtCraft Yaratici Paketi Kapsayicisi (17 Arac)",
+    )
+    sub = parser.add_subparsers(dest="command")
+
+    p_launch = sub.add_parser("launch", help="ArtCraft Hub veya tekil araci yerel kapsayicida baslat")
+    p_launch.add_argument("slug", nargs="?", default="hub", help="Arac slug'i (orn. photocraft) veya 'hub'")
+    p_launch.add_argument("--theme", choices=["light", "dark", "auto"], default="dark", help="Tema modu")
+    p_launch.add_argument("--serve-only", action="store_true", help="GTK penceresi acmadan yerel HTTP sunucuyu calistir")
+    p_launch.add_argument("--port", type=int, default=0, help="Yerel HTTP port numarasi (varsayilan: otomatik)")
+    p_launch.add_argument("--native", action="store_true", help="Yerel ikili kuruluysa dogrudan calistir")
+
+    p_list = sub.add_parser("list", help="17 ArtCraft aracini listele")
+    p_list.add_argument("--json", action="store_true", help="JSON cikti ver")
+
+    p_status = sub.add_parser("status", help="Cevrimdisi onbellek ve kurulum durumunu goster")
+    p_status.add_argument("--json", action="store_true", help="JSON cikti ver")
+
+    p_sync = sub.add_parser("sync", help="GitHub Release uzerinden cevrimdisi WASM paketini onbellege al")
+    p_sync.add_argument("target", help="Arac slug'i veya --all")
+
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv if argv is not None else sys.argv[1:])
+
+    if args.command == "list":
+        return cmd_list(args.json)
+    if args.command == "status":
+        return cmd_status(args.json)
+    if args.command == "sync":
+        return cmd_sync(args.target)
+    if args.command == "launch":
+        return cmd_launch(args.slug, args.theme, args.serve_only, args.port, args.native)
+
+    parser.print_help()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

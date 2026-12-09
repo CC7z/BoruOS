@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=DesignCraft
+GenericName=ArtCraft Vektor & Tasarim
+Comment=Dergi, kitap ve baski odakli cok sutunlu sayfa mizanpaj araci.
+Exec=/usr/local/bin/boru-artcraft launch designcraft
+Icon=boru-artcraft
+Terminal=false
+Categories=Graphics;Publishing;Office;
+StartupNotify=true
+StartupWMClass=boru-artcraft-designcraft

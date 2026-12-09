@@ -1,0 +1,444 @@
+#!/usr/bin/env python3
+"""boru-vault - BörüVaults: bubblewrap (bwrap) Isolated Account & Steam Vaults."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+VAULTS_ROOT = Path(os.environ.get("BORU_VAULTS_DIR", "/var/lib/boru-vaults"))
+DEFAULT_SHARE_DIR = Path(
+    os.environ.get("BORU_SHARED_STEAM_DIR", "/srv/boru-shared/SteamLibrary")
+)
+NAME_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._-]{0,47}$")
+
+
+def now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def validate_name(name: str) -> str:
+    if not NAME_RE.match(name):
+        raise ValueError(
+            "Gecersiz kasa ismi. Yalnizca harf, rakam, '.', '_' ve '-' kullanilabilir (1-48 karakter)."
+        )
+    return name
+
+
+def vault_dir(name: str) -> Path:
+    return VAULTS_ROOT / validate_name(name)
+
+
+def meta_path(name: str) -> Path:
+    return vault_dir(name) / "vault.json"
+
+
+def load_vault_meta(name: str) -> dict[str, Any]:
+    mp = meta_path(name)
+    if not mp.is_file():
+        raise FileNotFoundError(f"Kasa bulunamadi: {name} ({mp})")
+    return json.loads(mp.read_text(encoding="utf-8"))
+
+
+def save_vault_meta(name: str, data: dict[str, Any]) -> None:
+    mp = meta_path(name)
+    mp.parent.mkdir(parents=True, exist_ok=True)
+    mp.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+
+
+def cmd_create(name: str, no_net: bool, share_dir: str | None, as_json: bool) -> int:
+    try:
+        validate_name(name)
+    except ValueError as exc:
+        if as_json:
+            print(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False))
+        else:
+            print(f"[boru-vault] Hata: {exc}", file=sys.stderr)
+        return 2
+
+    vdir = vault_dir(name)
+    if vdir.exists():
+        msg = f"Kasa zaten mevcut: {name}"
+        if as_json:
+            print(json.dumps({"ok": False, "error": msg}, ensure_ascii=False))
+        else:
+            print(f"[boru-vault] Hata: {msg}", file=sys.stderr)
+        return 1
+
+    home_dir = vdir / "home"
+    tmp_dir = vdir / "tmp"
+    for sub in (
+        home_dir,
+        tmp_dir,
+        home_dir / ".config",
+        home_dir / ".local" / "share",
+        home_dir / ".local" / "state",
+        home_dir / ".cache",
+    ):
+        sub.mkdir(parents=True, exist_ok=True)
+    os.chmod(tmp_dir, 0o1777)
+
+    resolved_share = str(Path(share_dir) if share_dir else DEFAULT_SHARE_DIR)
+    try:
+        Path(resolved_share).mkdir(parents=True, exist_ok=True)
+    except OSError:
+        pass
+
+    meta = {
+        "name": name,
+        "no_net": bool(no_net),
+        "share_dir": resolved_share,
+        "home_dir": str(home_dir),
+        "tmp_dir": str(tmp_dir),
+        "created_at": now_iso(),
+    }
+    save_vault_meta(name, meta)
+
+    if as_json:
+        print(json.dumps({"ok": True, "vault": meta}, indent=2, ensure_ascii=False))
+    else:
+        net_label = "Kapali (--unshare-net)" if no_net else "Acik"
+        print(f"[boru-vault] Kasa olusturuldu: {name}")
+        print(f"  Izole HOME : {home_dir}")
+        print(f"  Izole /tmp : {tmp_dir}")
+        print(f"  Ortak Oyun : {resolved_share}")
+        print(f"  Ag Politik : {net_label}")
+    return 0
+
+
+def build_bwrap_command(
+    meta: dict[str, Any],
+    command: list[str],
+    force_no_net: bool = False,
+) -> list[str]:
+    name = str(meta["name"])
+    home_host = Path(meta["home_dir"])
+    tmp_host = Path(meta["tmp_dir"])
+    share_dir = Path(meta.get("share_dir") or DEFAULT_SHARE_DIR)
+    no_net = bool(meta.get("no_net", False)) or force_no_net
+
+    uid = os.getuid()
+    user_name = os.environ.get("USER") or "boru"
+    container_home = f"/home/{user_name}" if user_name != "root" else "/home/boru"
+    runtime_host = Path(os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{uid}"))
+    runtime_container = f"/run/user/{uid}"
+
+    cmd: list[str] = ["bwrap", "--die-with-parent", "--unshare-pid", "--unshare-uts", "--hostname", f"boru-vault-{name}"]
+
+    if no_net:
+        cmd.append("--unshare-net")
+
+    # Read-only OS hierarchy preserving Arch symlink layout (/bin -> usr/bin, /lib -> usr/lib)
+    if Path("/usr").is_dir():
+        cmd.extend(["--ro-bind", "/usr", "/usr"])
+
+    for sys_entry in ("/bin", "/sbin", "/lib", "/lib64"):
+        p = Path(sys_entry)
+        if p.is_symlink():
+            cmd.extend(["--symlink", os.readlink(p), sys_entry])
+        elif p.is_dir():
+            cmd.extend(["--ro-bind", sys_entry, sys_entry])
+
+    for ro_dir in ("/etc", "/opt"):
+        if Path(ro_dir).is_dir():
+            cmd.extend(["--ro-bind", ro_dir, ro_dir])
+
+    if not no_net and Path("/run/systemd/resolve").is_dir():
+        cmd.extend(["--ro-bind", "/run/systemd/resolve", "/run/systemd/resolve"])
+
+    cmd.extend(["--proc", "/proc", "--dev", "/dev"])
+    if Path("/sys").is_dir():
+        cmd.extend(["--ro-bind", "/sys", "/sys"])
+
+    # GPU devices (DRM / Vulkan / NVIDIA if present)
+    if Path("/dev/dri").exists():
+        cmd.extend(["--dev-bind", "/dev/dri", "/dev/dri"])
+    for nv in sorted(Path("/dev").glob("nvidia*")):
+        cmd.extend(["--dev-bind", str(nv), str(nv)])
+
+    # Isolated /tmp and $HOME per vault
+    cmd.extend(["--bind", str(tmp_host), "/tmp"])
+    cmd.extend(["--dir", "/home"])
+    cmd.extend(["--bind", str(home_host), container_home])
+
+    # Shared Steam / game library mounted read-write so 5 accounts share installs without duplicating disk
+    if share_dir.exists():
+        if str(share_dir.parent) not in ("/", "/tmp", "/home"):
+            cmd.extend(["--dir", str(share_dir.parent)])
+        cmd.extend(["--bind", str(share_dir), str(share_dir)])
+
+    # Controlled Wayland + PipeWire socket passthrough inside fresh runtime dir
+    cmd.extend(["--tmpfs", runtime_container])
+    wayland_disp = os.environ.get("WAYLAND_DISPLAY")
+    if wayland_disp:
+        wl_sock = runtime_host / wayland_disp
+        if wl_sock.exists():
+            cmd.extend(["--ro-bind", str(wl_sock), f"{runtime_container}/{wayland_disp}"])
+
+    pw_sock = runtime_host / "pipewire-0"
+    if pw_sock.exists():
+        cmd.extend(["--ro-bind", str(pw_sock), f"{runtime_container}/pipewire-0"])
+
+    pulse_sock = runtime_host / "pulse" / "native"
+    if pulse_sock.exists():
+        cmd.extend(["--dir", f"{runtime_container}/pulse"])
+        cmd.extend(["--ro-bind", str(pulse_sock), f"{runtime_container}/pulse/native"])
+
+    x_disp = os.environ.get("DISPLAY")
+    if x_disp and x_disp.startswith(":"):
+        disp_num = x_disp[1:].split(".", 1)[0]
+        x_sock = Path(f"/tmp/.X11-unix/X{disp_num}")
+        if x_sock.exists():
+            cmd.extend(["--dir", "/tmp/.X11-unix"])
+            cmd.extend(["--ro-bind", str(x_sock), f"/tmp/.X11-unix/X{disp_num}"])
+
+    # Environment inside isolated vault
+    cmd.extend(
+        [
+            "--chdir",
+            container_home,
+            "--setenv",
+            "HOME",
+            container_home,
+            "--setenv",
+            "USER",
+            user_name,
+            "--setenv",
+            "XDG_CONFIG_HOME",
+            f"{container_home}/.config",
+            "--setenv",
+            "XDG_DATA_HOME",
+            f"{container_home}/.local/share",
+            "--setenv",
+            "XDG_STATE_HOME",
+            f"{container_home}/.local/state",
+            "--setenv",
+            "XDG_CACHE_HOME",
+            f"{container_home}/.cache",
+            "--setenv",
+            "XDG_RUNTIME_DIR",
+            runtime_container,
+            "--setenv",
+            "BORU_VAULT_NAME",
+            name,
+            "--setenv",
+            "BORU_SHARED_STEAM_DIR",
+            str(share_dir),
+        ]
+    )
+    if wayland_disp:
+        cmd.extend(["--setenv", "WAYLAND_DISPLAY", wayland_disp])
+    if x_disp:
+        cmd.extend(["--setenv", "DISPLAY", x_disp])
+
+    cmd.append("--")
+    cmd.extend(command)
+    return cmd
+
+
+def cmd_run(name: str, no_net: bool, dry_run: bool, command: list[str]) -> int:
+    if command and command[0] == "--":
+        command = command[1:]
+    if not command:
+        print("[boru-vault] Hata: Calistirilacak komut belirtilmedi.", file=sys.stderr)
+        return 2
+
+    try:
+        meta = load_vault_meta(name)
+    except (ValueError, FileNotFoundError) as exc:
+        print(f"[boru-vault] Hata: {exc}", file=sys.stderr)
+        return 1
+
+    bwrap_cmd = build_bwrap_command(meta, command, force_no_net=no_net)
+
+    if dry_run:
+        import shlex
+
+        print(shlex.join(bwrap_cmd))
+        return 0
+
+    if shutil.which("bwrap") is None:
+        print("[boru-vault] Hata: 'bubblewrap' (bwrap) paketi kurulu degil.", file=sys.stderr)
+        return 1
+
+    proc = subprocess.run(bwrap_cmd, check=False)
+    return int(proc.returncode)
+
+
+def cmd_list(as_json: bool) -> int:
+    vaults: list[dict[str, Any]] = []
+    if VAULTS_ROOT.is_dir():
+        for entry in sorted(VAULTS_ROOT.iterdir()):
+            mp = entry / "vault.json"
+            if mp.is_file():
+                try:
+                    vaults.append(json.loads(mp.read_text(encoding="utf-8")))
+                except (OSError, json.JSONDecodeError):
+                    pass
+
+    if as_json:
+        print(json.dumps({"vaults": vaults, "count": len(vaults)}, indent=2, ensure_ascii=False))
+        return 0
+
+    if not vaults:
+        print("[boru-vault] Henuz olusturulmus kasa yok.")
+        return 0
+
+    for v in vaults:
+        net = "no-net" if v.get("no_net") else "net"
+        print(f"{v['name']:<20} | {net:<7} | {v['home_dir']}")
+    return 0
+
+
+def cmd_inspect(name: str, as_json: bool) -> int:
+    try:
+        meta = load_vault_meta(name)
+    except (ValueError, FileNotFoundError) as exc:
+        if as_json:
+            print(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False))
+        else:
+            print(f"[boru-vault] Hata: {exc}", file=sys.stderr)
+        return 1
+
+    if as_json:
+        print(json.dumps({"ok": True, "vault": meta}, indent=2, ensure_ascii=False))
+    else:
+        for k, val in meta.items():
+            print(f"{k:<12}: {val}")
+    return 0
+
+
+def cmd_delete(name: str, as_json: bool) -> int:
+    try:
+        vdir = vault_dir(name)
+    except ValueError as exc:
+        if as_json:
+            print(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False))
+        else:
+            print(f"[boru-vault] Hata: {exc}", file=sys.stderr)
+        return 2
+
+    if not vdir.exists():
+        msg = f"Kasa bulunamadi: {name}"
+        if as_json:
+            print(json.dumps({"ok": False, "error": msg}, ensure_ascii=False))
+        else:
+            print(f"[boru-vault] Hata: {msg}", file=sys.stderr)
+        return 1
+
+    shutil.rmtree(vdir)
+    if as_json:
+        print(json.dumps({"ok": True, "deleted": name}, ensure_ascii=False))
+    else:
+        print(f"[boru-vault] Kasa silindi: {name}")
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="boru-vault",
+        description="Boru OS BörüVaults - bubblewrap (bwrap) Izole Hesap Kasalari",
+    )
+    sub = parser.add_subparsers(dest="command")
+
+    p_create = sub.add_parser("create", help="Yeni izole hesap kasasi olustur")
+    p_create.add_argument("name", help="Kasa ismi")
+    p_create.add_argument("--no-net", action="store_true", help="Kasanin ag erisimini tamamen kes (--unshare-net)")
+    p_create.add_argument("--share-dir", default=None, help="Ortak kutuphane dizini (varsayilan: /srv/boru-shared/SteamLibrary)")
+    p_create.add_argument("--json", action="store_true", help="JSON cikti ver")
+
+    p_run = sub.add_parser("run", help="Komutu kasa izolasyonu icinde calistir")
+    p_run.add_argument("name", help="Kasa ismi")
+    p_run.add_argument("--no-net", action="store_true", help="Bu calistirmada ag erisimini zorla kes")
+    p_run.add_argument("--dry-run", action="store_true", help="Calistirmadan bwrap komutunu yazdir")
+    p_run.add_argument("cmd", nargs=argparse.REMAINDER, help="Calistirilacak komut ve argumanlari")
+
+    p_list = sub.add_parser("list", help="Mevcut kasalari listele")
+    p_list.add_argument("--json", action="store_true", help="JSON cikti ver")
+
+    p_inspect = sub.add_parser("inspect", help="Kasa ayrintilarini goster")
+    p_inspect.add_argument("name", help="Kasa ismi")
+    p_inspect.add_argument("--json", action="store_true", help="JSON cikti ver")
+
+    p_del = sub.add_parser("delete", help="Kasayi ve izole verilerini sil")
+    p_del.add_argument("name", help="Kasa ismi")
+    p_del.add_argument("--force", action="store_true", help="Onaysiz sil")
+    p_del.add_argument("--json", action="store_true", help="JSON cikti ver")
+
+    return parser
+
+
+def _parse_run_args(tokens: list[str], run_parser: argparse.ArgumentParser) -> tuple[str, bool, bool, list[str]]:
+    name: str | None = None
+    no_net = False
+    dry_run = False
+    cmd: list[str] = []
+
+    idx = 0
+    while idx < len(tokens):
+        tok = tokens[idx]
+        if tok == "--":
+            cmd = tokens[idx + 1 :]
+            break
+        if tok in ("-h", "--help"):
+            run_parser.print_help()
+            raise SystemExit(0)
+        if tok == "--no-net":
+            no_net = True
+            idx += 1
+            continue
+        if tok == "--dry-run":
+            dry_run = True
+            idx += 1
+            continue
+        if name is None and not tok.startswith("-"):
+            name = tok
+            idx += 1
+            continue
+        if name is None and tok.startswith("-"):
+            print(f"[boru-vault] Hata: Bilinmeyen run parametresi: {tok}", file=sys.stderr)
+            raise SystemExit(2)
+        cmd = tokens[idx:]
+        break
+
+    if name is None:
+        run_parser.print_help(sys.stderr)
+        raise SystemExit(2)
+    return name, no_net, dry_run, cmd
+
+
+def main(argv: list[str] | None = None) -> int:
+    raw_argv = list(argv if argv is not None else sys.argv[1:])
+    parser = build_parser()
+
+    if raw_argv and raw_argv[0] == "run":
+        sub_actions = [a for a in parser._actions if isinstance(a, argparse._SubParsersAction)]
+        run_parser = sub_actions[0].choices["run"]
+        name, no_net, dry_run, cmd = _parse_run_args(raw_argv[1:], run_parser)
+        return cmd_run(name, no_net, dry_run, cmd)
+
+    args = parser.parse_args(raw_argv)
+
+    if args.command == "create":
+        return cmd_create(args.name, args.no_net, args.share_dir, args.json)
+    if args.command == "list":
+        return cmd_list(args.json)
+    if args.command == "inspect":
+        return cmd_inspect(args.name, args.json)
+    if args.command == "delete":
+        return cmd_delete(args.name, args.json)
+
+    parser.print_help()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

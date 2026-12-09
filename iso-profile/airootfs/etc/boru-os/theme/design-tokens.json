@@ -1,0 +1,266 @@
+{
+  "$schema": "https://boru-os.local/schemas/design-tokens.v1.json",
+  "version": "1.0.0",
+  "system": "Boru OS Design System",
+  "themes": {
+    "light": {
+      "name": "Kum Beji",
+      "colorScheme": "light",
+      "colors": {
+        "canvas": {
+          "hex": "#F2E6D8",
+          "rgb": "rgb(242, 230, 216)"
+        },
+        "surface": {
+          "hex": "#FAF4EC",
+          "rgb": "rgb(250, 244, 236)"
+        },
+        "border": {
+          "hex": "#E5D5C3",
+          "rgb": "rgb(229, 213, 195)"
+        },
+        "surfaceSubtle": {
+          "hex": "#E5D5C3",
+          "rgb": "rgb(229, 213, 195)"
+        },
+        "textPrimary": {
+          "hex": "#2B3033",
+          "rgb": "rgb(43, 48, 51)"
+        },
+        "textSecondary": {
+          "hex": "#636B70",
+          "rgb": "rgb(99, 107, 112)"
+        },
+        "accent": {
+          "hex": "#2B3033",
+          "rgb": "rgb(43, 48, 51)"
+        },
+        "accentContrast": {
+          "hex": "#FAF4EC",
+          "rgb": "rgb(250, 244, 236)"
+        },
+        "ok": {
+          "hex": "#2E5E4E",
+          "rgb": "rgb(46, 94, 78)"
+        },
+        "warn": {
+          "hex": "#8C5A2B",
+          "rgb": "rgb(140, 90, 43)"
+        },
+        "danger": {
+          "hex": "#8F342E",
+          "rgb": "rgb(143, 52, 46)"
+        },
+        "info": {
+          "hex": "#35536B",
+          "rgb": "rgb(53, 83, 107)"
+        }
+      }
+    },
+    "dark": {
+      "name": "RAL 7016",
+      "colorScheme": "dark",
+      "colors": {
+        "canvas": {
+          "hex": "#2B3033",
+          "rgb": "rgb(43, 48, 51)"
+        },
+        "surface": {
+          "hex": "#383E42",
+          "rgb": "rgb(56, 62, 66)"
+        },
+        "border": {
+          "hex": "#4A5156",
+          "rgb": "rgb(74, 81, 86)"
+        },
+        "surfaceSubtle": {
+          "hex": "#4A5156",
+          "rgb": "rgb(74, 81, 86)"
+        },
+        "textPrimary": {
+          "hex": "#F2E6D8",
+          "rgb": "rgb(242, 230, 216)"
+        },
+        "textSecondary": {
+          "hex": "#BDB3A7",
+          "rgb": "rgb(189, 179, 167)"
+        },
+        "accent": {
+          "hex": "#F2E6D8",
+          "rgb": "rgb(242, 230, 216)"
+        },
+        "accentContrast": {
+          "hex": "#2B3033",
+          "rgb": "rgb(43, 48, 51)"
+        },
+        "ok": {
+          "hex": "#7FB39E",
+          "rgb": "rgb(127, 179, 158)"
+        },
+        "warn": {
+          "hex": "#D9A76A",
+          "rgb": "rgb(217, 167, 106)"
+        },
+        "danger": {
+          "hex": "#D97A73",
+          "rgb": "rgb(217, 122, 115)"
+        },
+        "info": {
+          "hex": "#88AEC7",
+          "rgb": "rgb(136, 174, 199)"
+        }
+      }
+    }
+  },
+  "typography": {
+    "sans": "'IBM Plex Sans', 'Liberation Sans', 'DejaVu Sans', sans-serif",
+    "mono": "'JetBrains Mono', 'IBM Plex Mono', 'DejaVu Sans Mono', monospace",
+    "bannedFonts": [
+      "Inter",
+      "Roboto",
+      "Open Sans",
+      "Plus Jakarta Sans"
+    ],
+    "scale": {
+      "display": {
+        "size": "28px",
+        "weight": 700,
+        "lineHeight": 1.15,
+        "letterSpacing": "-0.025em"
+      },
+      "heading": {
+        "size": "18px",
+        "weight": 700,
+        "lineHeight": 1.25,
+        "letterSpacing": "-0.015em"
+      },
+      "section": {
+        "size": "11px",
+        "weight": 700,
+        "lineHeight": 1.2,
+        "letterSpacing": "0.08em",
+        "textTransform": "uppercase"
+      },
+      "metric": {
+        "size": "22px",
+        "weight": 700,
+        "lineHeight": 1.1,
+        "fontFamily": "mono",
+        "fontVariantNumeric": "tabular-nums"
+      },
+      "body": {
+        "size": "14px",
+        "weight": 400,
+        "lineHeight": 1.5
+      },
+      "caption": {
+        "size": "12px",
+        "weight": 500,
+        "lineHeight": 1.35
+      }
+    }
+  },
+  "spacing": {
+    "tight": "4px",
+    "related": "10px",
+    "group": "20px",
+    "section": "36px",
+    "viewport": "28px"
+  },
+  "borders": {
+    "hairline": "1px",
+    "shadow": "none",
+    "radius": {
+      "none": "0px",
+      "xs": "2px",
+      "sm": "4px",
+      "md": "6px"
+    }
+  },
+  "motion": {
+    "curves": {
+      "spring": "cubic-bezier(0.22, 1.0, 0.36, 1.0)",
+      "snap": "cubic-bezier(0.34, 1.32, 0.64, 1.0)",
+      "settle": "cubic-bezier(0.16, 1.0, 0.3, 1.0)"
+    },
+    "durations": {
+      "fast": "90ms",
+      "normal": "180ms",
+      "slow": "260ms"
+    }
+  },
+  "antiPatterns": [
+    {
+      "id": 1,
+      "code": "NO_SHADOWS",
+      "title": "Gölge Yok",
+      "rule": "Buton, kart ve pencere altlarında box-shadow veya drop-shadow kullanma; katman ayrımını yalnızca yüzey rengi farkı ve 1px ince çizgilerle (#E5D5C3 / #4A5156) kur."
+    },
+    {
+      "id": 2,
+      "code": "NO_DEFAULT_WEB_FONTS",
+      "title": "Varsayılan Google Fontları Yok",
+      "rule": "Inter, Roboto, Open Sans, Plus Jakarta Sans gibi standart AI arayüz fontlarını kullanma; sistemde yerel, keskin ve teknik karakterli tipografi tanımla."
+    },
+    {
+      "id": 3,
+      "code": "NO_GRADIENTS",
+      "title": "Gradyan Geçişler Yok",
+      "rule": "Arka planlarda veya butonlarda linear veya radial gradyan kullanma; düz, mat ve tok yüzeyler kullan."
+    },
+    {
+      "id": 4,
+      "code": "NO_CONTEXTLESS_GLASSMORPHISM",
+      "title": "Bağlamsız Glassmorphism Yok",
+      "rule": "Arkada gerçek bir derinlik veya katman yoksa kartlara backdrop-blur ve yarı saydam beyaz kenarlık verme."
+    },
+    {
+      "id": 5,
+      "code": "NO_FLAT_TYPOGRAPHY_HIERARCHY",
+      "title": "Tekdüze Font Ağırlıkları Yok",
+      "rule": "Tüm metni 400 ve 600 arasına sıkıştırma; başlık, veri/ölçüm değeri (monospace tabular-nums) ve ikincil metin arasında güçlü boyut ve ağırlık hiyerarşisi kur."
+    },
+    {
+      "id": 6,
+      "code": "NO_ARBITRARY_SPACING",
+      "title": "Ezbere Matematiksel Boşluklar Yok",
+      "rule": "Her yere mekanik olarak aynı boşluğu basma; Gestalt yakınlık ilkesine göre ilişkili öğeleri sıkı grupla, bağımsız grupları net ayır."
+    },
+    {
+      "id": 7,
+      "code": "NO_CLICHE_BENTO_GRIDS",
+      "title": "Klişe Bento Grid Yok",
+      "rule": "İçeriğin akışına uymayan zorlama asimetrik kutucuk ızgaraları kurma."
+    },
+    {
+      "id": 8,
+      "code": "NO_DECORATIVE_ICON_SPAM",
+      "title": "Orantısız İkon Kullanımı Yok",
+      "rule": "Her başlığın, liste maddesinin veya butonun yanına boşluk dolsun diye ikon koyma; ikon sadece gerçekten işlevsel yönlendirme gerektiğinde kullanılsın."
+    },
+    {
+      "id": 9,
+      "code": "NO_ICON_IN_A_BOX",
+      "title": "Kutu İçinde İkon Yok",
+      "rule": "Sol üst köşede yuvarlatılmış renkli kare içine hapsedilmiş ikon klişesini hiçbir kartta kullanma."
+    },
+    {
+      "id": 10,
+      "code": "NO_INCONSISTENT_ILLUSTRATIONS",
+      "title": "Tutarsız İllüstrasyon Yok",
+      "rule": "Çizgi kalınlığı ve renk paletiyle uyumsuz rastgele vektörler veya 3D soyut şekiller ekleme."
+    },
+    {
+      "id": 11,
+      "code": "NO_HAPPY_PATH_ONLY",
+      "title": "Sadece Happy Path Tasarımı Yok",
+      "rule": "Tüm arayüz ve CLI çıktıları uzun metin taşmalarına, boş durumlara (Empty State) ve hata durumlarına (Error State) karşı dayanıklı tasarlansın."
+    },
+    {
+      "id": 12,
+      "code": "NO_MECHANICAL_MICROINTERACTIONS",
+      "title": "Mekanik Mikro Etkileşimler Yok",
+      "rule": "Sadece opaklık değiştiren ruhsuz geçişler yerine, fiziksel ağırlığı ve yay/ivme karakteri olan cubic-bezier mikro animasyonlar kullan."
+    }
+  ]
+}

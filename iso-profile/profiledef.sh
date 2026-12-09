@@ -26,4 +26,12 @@ file_permissions=(
   ["/root/customize_airootfs.sh"]="0:0:755"
   ["/usr/local/bin/boru-dontpress"]="0:0:755"
   ["/usr/local/bin/boru-ota"]="0:0:755"
+  ["/usr/local/bin/boru-powerd"]="0:0:755"
+  ["/usr/local/bin/boru-power"]="0:0:755"
+  ["/usr/local/bin/boru-build-ryzenadj"]="0:0:755"
+  ["/usr/local/bin/boru-compat-init"]="0:0:755"
+  ["/usr/local/bin/boru-artcraft"]="0:0:755"
+  ["/usr/local/bin/boru-vault"]="0:0:755"
+  ["/usr/local/bin/boru-node"]="0:0:755"
+  ["/usr/local/bin/ryzenadj"]="0:0:755"
 )

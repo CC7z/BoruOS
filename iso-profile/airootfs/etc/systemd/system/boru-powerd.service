@@ -1,0 +1,16 @@
+[Unit]
+Description=Boru OS Power, Thermal & Performance Daemon
+Documentation=https://github.com/CC7z/BoruOS
+After=local-fs.target systemd-udevd.service
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/boru-powerd --foreground
+ExecReload=/bin/kill -USR1 $MAINPID
+Restart=on-failure
+RestartSec=2
+RuntimeDirectory=boru-power
+StateDirectory=boru-power
+
+[Install]
+WantedBy=multi-user.target

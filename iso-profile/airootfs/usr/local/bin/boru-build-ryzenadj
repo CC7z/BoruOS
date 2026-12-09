@@ -1,0 +1,92 @@
+#!/usr/bin/env bash
+# boru-build-ryzenadj - Build and install FlyGoat/RyzenAdj from source for Boru OS
+
+set -euo pipefail
+
+PREFIX="${PREFIX:-/usr/local}"
+REPO_URL="${RYZENADJ_REPO_URL:-https://github.com/FlyGoat/RyzenAdj.git}"
+REF="${RYZENADJ_REF:-}"
+BUILD_DIR=""
+
+usage() {
+  cat <<'EOF'
+Usage: boru-build-ryzenadj [--prefix <dir>] [--ref <git-ref>] [--help]
+
+Builds FlyGoat/RyzenAdj using CMake + libpci (pciutils) and installs the binary
+and shared library into <prefix>/bin and <prefix>/lib (default: /usr/local).
+EOF
+}
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --prefix)
+      PREFIX="${2:-}"
+      shift 2
+      ;;
+    --ref)
+      REF="${2:-}"
+      shift 2
+      ;;
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    *)
+      echo "[boru-build-ryzenadj] Hata: Bilinmeyen parametre: $1" >&2
+      usage >&2
+      exit 2
+      ;;
+  esac
+done
+
+for cmd in git cmake make; do
+  if ! command -v "${cmd}" >/dev/null 2>&1; then
+    echo "[boru-build-ryzenadj] Hata: Gerekli arac bulunamadi: ${cmd}" >&2
+    exit 1
+  fi
+done
+
+BUILD_DIR="$(mktemp -d /tmp/boru-ryzenadj.XXXXXX)"
+cleanup() {
+  if [[ -n "${BUILD_DIR}" && -d "${BUILD_DIR}" ]]; then
+    rm -rf "${BUILD_DIR}"
+  fi
+}
+trap cleanup EXIT
+
+echo "[boru-build-ryzenadj] Kaynak indiriliyor: ${REPO_URL}"
+if [[ -n "${REF}" ]]; then
+  git clone --depth 1 --branch "${REF}" "${REPO_URL}" "${BUILD_DIR}/src"
+else
+  git clone --depth 1 "${REPO_URL}" "${BUILD_DIR}/src"
+fi
+
+echo "[boru-build-ryzenadj] CMake ile derleniyor..."
+cmake -S "${BUILD_DIR}/src" -B "${BUILD_DIR}/build" -DCMAKE_BUILD_TYPE=Release
+cmake --build "${BUILD_DIR}/build" -j"$(nproc)"
+
+mkdir -p "${PREFIX}/bin" "${PREFIX}/lib" "${PREFIX}/include"
+
+if [[ ! -f "${BUILD_DIR}/build/ryzenadj" ]]; then
+  echo "[boru-build-ryzenadj] Hata: ryzenadj derleme ciktisi bulunamadi." >&2
+  exit 1
+fi
+
+install -m 755 "${BUILD_DIR}/build/ryzenadj" "${PREFIX}/bin/ryzenadj"
+
+shopt -s nullglob
+for libfile in "${BUILD_DIR}"/build/libryzenadj.so*; do
+  cp -a "${libfile}" "${PREFIX}/lib/"
+done
+shopt -u nullglob
+
+if [[ -f "${BUILD_DIR}/src/lib/ryzenadj.h" ]]; then
+  install -m 644 "${BUILD_DIR}/src/lib/ryzenadj.h" "${PREFIX}/include/ryzenadj.h"
+fi
+
+if command -v ldd >/dev/null 2>&1; then
+  echo "[boru-build-ryzenadj] Bagimlilik kontrolu (ldd):"
+  ldd "${PREFIX}/bin/ryzenadj" || true
+fi
+
+echo "[boru-build-ryzenadj] Kurulum tamamlandi: ${PREFIX}/bin/ryzenadj"

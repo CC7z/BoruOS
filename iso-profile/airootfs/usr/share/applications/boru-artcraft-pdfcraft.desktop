@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=PdfCraft
+GenericName=ArtCraft Belge & Ofis
+Comment=PDF okuma, sayfa duzenleme, birlestirme, bolme ve guvenlik tezgahi.
+Exec=/usr/local/bin/boru-artcraft launch pdfcraft
+Icon=boru-artcraft
+Terminal=false
+Categories=Office;Viewer;Publishing;
+StartupNotify=true
+StartupWMClass=boru-artcraft-pdfcraft

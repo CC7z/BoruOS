@@ -1,0 +1,9 @@
+[Unit]
+Description=Boru OS BörüNode Isolated Server Slice (cgroups v2)
+Before=slices.target
+
+[Slice]
+CPUAccounting=yes
+MemoryAccounting=yes
+IOAccounting=yes
+TasksAccounting=yes

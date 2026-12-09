@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=CADCraft
+GenericName=ArtCraft Muhendislik & Veri
+Comment=Teknik cizim, mimari planlama ve olculendirme icin CAD araci.
+Exec=/usr/local/bin/boru-artcraft launch cadcraft
+Icon=boru-artcraft
+Terminal=false
+Categories=Graphics;Engineering;Science;
+StartupNotify=true
+StartupWMClass=boru-artcraft-cadcraft

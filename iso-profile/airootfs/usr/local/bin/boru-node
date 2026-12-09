@@ -1,0 +1,395 @@
+#!/usr/bin/env python3
+"""boru-node - BörüNode: cgroups v2 Dynamic Server & Process Resource Manager."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+NODES_ROOT = Path(os.environ.get("BORU_NODES_DIR", "/var/lib/boru-nodes"))
+NAME_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._-]{0,47}$")
+CPU_SPEC_RE = re.compile(r"^[0-9]+(-[0-9]+)?(,[0-9]+(-[0-9]+)?)*$")
+MIN_RAM_GB = 4
+MAX_RAM_GB = 16
+
+
+def now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def validate_name(name: str) -> str:
+    if not NAME_RE.match(name):
+        raise ValueError(
+            "Gecersiz node ismi. Harf veya rakamla baslamali ve en fazla 48 karakter olmali."
+        )
+    return name
+
+
+def validate_ram_gb(ram_gb: int) -> int:
+    if ram_gb < MIN_RAM_GB or ram_gb > MAX_RAM_GB:
+        raise ValueError(
+            f"RAM limiti {MIN_RAM_GB} GB ile {MAX_RAM_GB} GB arasinda olmalidir (verilen: {ram_gb} GB)."
+        )
+    return ram_gb
+
+
+def parse_cpu_list(spec: str) -> list[int]:
+    spec = spec.strip()
+    if not CPU_SPEC_RE.match(spec):
+        raise ValueError(f"Gecersiz CPU araligi bicimi: '{spec}' (ornek: 4-7 veya 2,3,6,7)")
+
+    cpus: set[int] = set()
+    for part in spec.split(","):
+        if "-" in part:
+            start_s, end_s = part.split("-", 1)
+            start_i, end_i = int(start_s), int(end_s)
+            if end_i < start_i:
+                raise ValueError(f"Gecersiz CPU araligi (bitis < baslangic): '{part}'")
+            cpus.update(range(start_i, end_i + 1))
+        else:
+            cpus.add(int(part))
+
+    host_cpus = os.cpu_count() or 1
+    out_of_range = [c for c in sorted(cpus) if c < 0 or c >= host_cpus]
+    if out_of_range:
+        raise ValueError(
+            f"Secilen CPU cekirdekleri makine siniri disinda (0-{host_cpus - 1}): {out_of_range}"
+        )
+    return sorted(cpus)
+
+
+def unit_name(name: str) -> str:
+    return f"boru-node-{validate_name(name)}"
+
+
+def meta_path(name: str) -> Path:
+    return NODES_ROOT / f"{validate_name(name)}.json"
+
+
+def run_cmd(args: list[str]) -> tuple[int, str, str]:
+    try:
+        proc = subprocess.run(args, capture_output=True, text=True, check=False)
+        return proc.returncode, proc.stdout.strip(), proc.stderr.strip()
+    except OSError as exc:
+        return 1, "", str(exc)
+
+
+def cmd_start(
+    name: str,
+    ram_gb: int,
+    cpus_spec: str,
+    cmd_str: str,
+    cpu_quota: int | None,
+    workdir: str | None,
+    user_scope: bool,
+    dry_run: bool,
+    as_json: bool,
+) -> int:
+    try:
+        validate_name(name)
+        validate_ram_gb(ram_gb)
+        parsed_cpus = parse_cpu_list(cpus_spec)
+    except ValueError as exc:
+        if as_json:
+            print(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False))
+        else:
+            print(f"[boru-node] Hata: {exc}", file=sys.stderr)
+        return 2
+
+    if not cmd_str.strip():
+        msg = "Calistirilacak komut (--cmd) bos olamaz."
+        if as_json:
+            print(json.dumps({"ok": False, "error": msg}, ensure_ascii=False))
+        else:
+            print(f"[boru-node] Hata: {msg}", file=sys.stderr)
+        return 2
+
+    effective_quota = cpu_quota if cpu_quota is not None else len(parsed_cpus) * 100
+    if effective_quota < 10:
+        msg = "CPUQuota en az %10 olmalidir."
+        if as_json:
+            print(json.dumps({"ok": False, "error": msg}, ensure_ascii=False))
+        else:
+            print(f"[boru-node] Hata: {msg}", file=sys.stderr)
+        return 2
+
+    uname = unit_name(name)
+    sd_cmd: list[str] = ["systemd-run"]
+    if user_scope:
+        sd_cmd.append("--user")
+    else:
+        sd_cmd.append("--slice=boru-node.slice")
+
+    sd_cmd.extend(
+        [
+            f"--unit={uname}",
+            f"--description=BoruNode Managed Server ({name})",
+            "--property=CPUAccounting=yes",
+            "--property=MemoryAccounting=yes",
+            "--property=IOAccounting=yes",
+            f"--property=MemoryMax={ram_gb}G",
+            f"--property=CPUQuota={effective_quota}%",
+            f"--property=AllowedCPUs={cpus_spec.strip()}",
+            "--property=PrivateDevices=yes",
+            "--property=NoNewPrivileges=yes",
+            "--setenv=CUDA_VISIBLE_DEVICES=",
+            "--setenv=DISPLAY=",
+            "--setenv=WAYLAND_DISPLAY=",
+        ]
+    )
+
+    if workdir:
+        sd_cmd.append(f"--working-directory={workdir}")
+
+    sd_cmd.extend(["/bin/bash", "-lc", cmd_str])
+
+    record = {
+        "name": name,
+        "unit": f"{uname}.service",
+        "ram_gb": ram_gb,
+        "cpus": cpus_spec.strip(),
+        "cpu_count": len(parsed_cpus),
+        "cpu_quota_percent": effective_quota,
+        "gpu_isolated": True,
+        "user_scope": user_scope,
+        "workdir": workdir,
+        "command": cmd_str,
+        "systemd_run": sd_cmd,
+        "updated_at": now_iso(),
+    }
+
+    if dry_run:
+        if as_json:
+            print(json.dumps({"ok": True, "dry_run": True, "node": record}, indent=2, ensure_ascii=False))
+        else:
+            print("[boru-node] [DRY-RUN]", " ".join(shlex.quote(a) for a in sd_cmd))
+        return 0
+
+    if shutil.which("systemd-run") is None:
+        msg = "systemd-run komutu bulunamadi."
+        if as_json:
+            print(json.dumps({"ok": False, "error": msg}, ensure_ascii=False))
+        else:
+            print(f"[boru-node] Hata: {msg}", file=sys.stderr)
+        return 1
+
+    rc, out, err = run_cmd(sd_cmd)
+    if rc != 0:
+        msg = err or out or "systemd-run basarisiz oldu."
+        if as_json:
+            print(json.dumps({"ok": False, "error": msg, "node": record}, ensure_ascii=False))
+        else:
+            print(f"[boru-node] Hata: {msg}", file=sys.stderr)
+        return rc
+
+    NODES_ROOT.mkdir(parents=True, exist_ok=True)
+    meta_path(name).write_text(json.dumps(record, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+
+    if as_json:
+        print(json.dumps({"ok": True, "node": record}, indent=2, ensure_ascii=False))
+    else:
+        print(f"[boru-node] Sunucu baslatildi: {uname}.service ({ram_gb}G RAM, CPU {cpus_spec}, GPU izole)")
+    return 0
+
+
+def cmd_stop(name: str, user_scope: bool, as_json: bool) -> int:
+    try:
+        uname = unit_name(name)
+    except ValueError as exc:
+        if as_json:
+            print(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False))
+        else:
+            print(f"[boru-node] Hata: {exc}", file=sys.stderr)
+        return 2
+
+    svc = f"{uname}.service"
+    base = ["systemctl"] + (["--user"] if user_scope else [])
+    rc, out, err = run_cmd(base + ["stop", svc])
+    run_cmd(base + ["reset-failed", svc])
+
+    if rc != 0:
+        msg = err or out or f"{svc} durdurulamadi."
+        if as_json:
+            print(json.dumps({"ok": False, "unit": svc, "error": msg}, ensure_ascii=False))
+        else:
+            print(f"[boru-node] Hata: {msg}", file=sys.stderr)
+        return rc
+
+    if as_json:
+        print(json.dumps({"ok": True, "stopped": svc}, ensure_ascii=False))
+    else:
+        print(f"[boru-node] Sunucu durduruldu: {svc}")
+    return 0
+
+
+def query_unit_state(unit: str, user_scope: bool) -> dict[str, Any]:
+    if shutil.which("systemctl") is None:
+        return {"active_state": "unavailable", "sub_state": "unavailable", "memory_bytes": None, "main_pid": None}
+
+    base = ["systemctl"] + (["--user"] if user_scope else [])
+    rc, out, _ = run_cmd(
+        base
+        + [
+            "show",
+            unit,
+            "--property=ActiveState,SubState,MemoryCurrent,MainPID",
+        ]
+    )
+    if rc != 0 or not out:
+        return {"active_state": "unknown", "sub_state": "unknown", "memory_bytes": None, "main_pid": None}
+
+    kv: dict[str, str] = {}
+    for line in out.splitlines():
+        if "=" in line:
+            k, v = line.split("=", 1)
+            kv[k.strip()] = v.strip()
+
+    mem_raw = kv.get("MemoryCurrent", "")
+    mem_bytes = int(mem_raw) if mem_raw.isdigit() else None
+    pid_raw = kv.get("MainPID", "")
+    main_pid = int(pid_raw) if pid_raw.isdigit() and int(pid_raw) > 0 else None
+
+    return {
+        "active_state": kv.get("ActiveState", "unknown"),
+        "sub_state": kv.get("SubState", "unknown"),
+        "memory_bytes": mem_bytes,
+        "main_pid": main_pid,
+    }
+
+
+def cmd_status(name: str | None, user_scope: bool, as_json: bool) -> int:
+    try:
+        if name is not None:
+            validate_name(name)
+    except ValueError as exc:
+        if as_json:
+            print(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False))
+        else:
+            print(f"[boru-node] Hata: {exc}", file=sys.stderr)
+        return 2
+
+    nodes: list[dict[str, Any]] = []
+    if NODES_ROOT.is_dir():
+        files = [meta_path(name)] if name else sorted(NODES_ROOT.glob("*.json"))
+        for fp in files:
+            if not fp.is_file():
+                continue
+            try:
+                rec = json.loads(fp.read_text(encoding="utf-8"))
+                u_scope = user_scope or bool(rec.get("user_scope", False))
+                live = query_unit_state(str(rec["unit"]), u_scope)
+                rec["runtime"] = live
+                nodes.append(rec)
+            except (OSError, json.JSONDecodeError, ValueError):
+                pass
+
+    if name and not nodes:
+        uname = unit_name(name)
+        svc = f"{uname}.service"
+        live = query_unit_state(svc, user_scope)
+        nodes.append({"name": name, "unit": svc, "runtime": live, "gpu_isolated": True})
+
+    if as_json:
+        print(json.dumps({"nodes": nodes, "count": len(nodes)}, indent=2, ensure_ascii=False))
+        return 0
+
+    if not nodes:
+        print("[boru-node] Kayitli veya calisan sunucu dugumu yok.")
+        return 0
+
+    for n in nodes:
+        rt = n.get("runtime", {})
+        ram = f"{n['ram_gb']}G" if "ram_gb" in n else "N/A"
+        cpus = n.get("cpus", "N/A")
+        print(
+            f"{n['name']:<18} | {rt.get('active_state', 'unknown'):<10} | RAM {ram:<4} | CPU {cpus:<8} | GPU izole"
+        )
+    return 0
+
+
+def cmd_logs(name: str, lines: int, user_scope: bool) -> int:
+    try:
+        svc = f"{unit_name(name)}.service"
+    except ValueError as exc:
+        print(f"[boru-node] Hata: {exc}", file=sys.stderr)
+        return 2
+
+    cmd = ["journalctl"] + (["--user"] if user_scope else []) + ["-u", svc, "-n", str(lines), "--no-pager"]
+    proc = subprocess.run(cmd, check=False)
+    return int(proc.returncode)
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="boru-node",
+        description="Boru OS BörüNode - cgroups v2 Izole Sunucu Yoneticisi (4-16 GB RAM, Sifir GPU Temasi)",
+    )
+    sub = parser.add_subparsers(dest="command")
+
+    p_start = sub.add_parser("start", help="Izole cgroups v2 sunucu dugumu baslat")
+    p_start.add_argument("name", help="Sunucu dugum ismi")
+    p_start.add_argument("--ram", type=int, required=True, help="Dinamik RAM limiti (GB, 4 ile 16 arasi)")
+    p_start.add_argument("--cpus", required=True, help="AllowedCPUs araligi (orn. 4-7 veya 2,3)")
+    p_start.add_argument("--cmd", required=True, help="Calistirilacak sunucu komutu")
+    p_start.add_argument("--cpu-quota", type=int, default=None, help="CPUQuota yuzdesi (varsayilan: cekirdek * 100)")
+    p_start.add_argument("--workdir", default=None, help="Calisma dizini")
+    p_start.add_argument("--user-scope", action="store_true", help="Sistem yerine user systemd oturumunu kullan")
+    p_start.add_argument("--dry-run", action="store_true", help="Calistirmadan systemd-run komutunu yazdir")
+    p_start.add_argument("--json", action="store_true", help="JSON cikti ver")
+
+    p_stop = sub.add_parser("stop", help="Calisan sunucu dugumunu durdur")
+    p_stop.add_argument("name", help="Sunucu dugum ismi")
+    p_stop.add_argument("--user-scope", action="store_true", help="User systemd oturumunu kullan")
+    p_stop.add_argument("--json", action="store_true", help="JSON cikti ver")
+
+    p_status = sub.add_parser("status", help="Sunucu dugumlerinin durumunu ve kaynak kullanimini goster")
+    p_status.add_argument("name", nargs="?", default=None, help="Opsiyonel dugum ismi")
+    p_status.add_argument("--user-scope", action="store_true", help="User systemd oturumunu sorgula")
+    p_status.add_argument("--json", action="store_true", help="JSON cikti ver")
+
+    p_logs = sub.add_parser("logs", help="Sunucu dugumu gunluklerini goster")
+    p_logs.add_argument("name", help="Sunucu dugum ismi")
+    p_logs.add_argument("-n", "--lines", type=int, default=50, help="Gosterilecek satir sayisi")
+    p_logs.add_argument("--user-scope", action="store_true", help="User systemd gunluklerini sorgula")
+
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv if argv is not None else sys.argv[1:])
+
+    if args.command == "start":
+        return cmd_start(
+            args.name,
+            args.ram,
+            args.cpus,
+            args.cmd,
+            args.cpu_quota,
+            args.workdir,
+            args.user_scope,
+            args.dry_run,
+            args.json,
+        )
+    if args.command == "stop":
+        return cmd_stop(args.name, args.user_scope, args.json)
+    if args.command == "status":
+        return cmd_status(args.name, args.user_scope, args.json)
+    if args.command == "logs":
+        return cmd_logs(args.name, args.lines, args.user_scope)
+
+    parser.print_help()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=FilmCraft
+GenericName=ArtCraft Video & Hareket
+Comment=Zaman cizelgesi ve renk duzeltme odakli yerel dogrusal olmayan video kurgu araci.
+Exec=/usr/local/bin/boru-artcraft launch filmcraft
+Icon=boru-artcraft
+Terminal=false
+Categories=AudioVideo;Video;AudioVideoEditing;
+StartupNotify=true
+StartupWMClass=boru-artcraft-filmcraft

@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=FigCraft
+GenericName=ArtCraft Vektor & Tasarim
+Comment=Arayuz tasarimi, bilesen sistemleri ve etkileşimli prototipleme araci.
+Exec=/usr/local/bin/boru-artcraft launch figcraft
+Icon=boru-artcraft
+Terminal=false
+Categories=Graphics;Development;Design;
+StartupNotify=true
+StartupWMClass=boru-artcraft-figcraft

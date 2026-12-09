@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=PhotoCraft
+GenericName=ArtCraft Gorsel & Piksel
+Comment=Katmanli piksel ve PSD/PSB uyumlu yerel goruntu duzenleyici.
+Exec=/usr/local/bin/boru-artcraft launch photocraft
+Icon=boru-artcraft
+Terminal=false
+Categories=Graphics;RasterGraphics;Photography;
+StartupNotify=true
+StartupWMClass=boru-artcraft-photocraft

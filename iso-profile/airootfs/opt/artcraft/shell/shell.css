@@ -1,0 +1,221 @@
+/* ArtCraft Container Shell Stylesheet
+ * Inherits strictly from /theme/boru-theme.css
+ * Flat surfaces, 1px hairline separation, Gestalt grouping, spring motion.
+ */
+
+.ac-shell {
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
+  padding: var(--boru-space-group) var(--boru-space-viewport);
+  gap: var(--boru-space-group);
+}
+
+.ac-topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--boru-space-group);
+  padding: 12px 16px;
+  background-color: var(--boru-surface);
+  border: 1px solid var(--boru-border);
+  border-radius: var(--boru-radius-sm);
+}
+
+.ac-brand {
+  display: flex;
+  align-items: center;
+  gap: var(--boru-space-related);
+  min-width: 0;
+}
+
+.ac-brand-mark {
+  width: 10px;
+  height: 28px;
+  flex: 0 0 auto;
+  background-color: var(--boru-text);
+  border-radius: var(--boru-radius-xs);
+}
+
+.ac-brand-text {
+  min-width: 0;
+}
+
+.ac-topbar-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--boru-space-related);
+}
+
+.ac-banner {
+  margin: 0;
+}
+
+.ac-main {
+  display: flex;
+  flex-direction: column;
+  gap: var(--boru-space-group);
+}
+
+.ac-controls {
+  display: flex;
+  flex-direction: column;
+  gap: var(--boru-space-related);
+  padding: 16px;
+  background-color: var(--boru-surface);
+  border: 1px solid var(--boru-border);
+  border-radius: var(--boru-radius-sm);
+}
+
+.ac-search-wrap,
+.ac-filter-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: var(--boru-space-tight);
+}
+
+.ac-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--boru-space-tight);
+}
+
+.ac-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--boru-space-related);
+}
+
+.ac-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--boru-space-group);
+  padding: 14px 16px;
+}
+
+.ac-row-main {
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.ac-row-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--boru-space-tight);
+}
+
+.ac-row-name {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 700;
+  line-height: 1.25;
+  color: var(--boru-text);
+}
+
+.ac-row-actions {
+  display: flex;
+  align-items: center;
+  flex: 0 0 auto;
+  gap: var(--boru-space-tight);
+}
+
+.ac-empty-actions {
+  margin-top: var(--boru-space-related);
+}
+
+.ac-app-view {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  gap: var(--boru-space-related);
+  min-height: 0;
+}
+
+.ac-app-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--boru-space-group);
+  padding: 12px 16px;
+}
+
+.ac-app-meta {
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.ac-app-heading-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--boru-space-tight);
+}
+
+.ac-app-controls {
+  display: flex;
+  align-items: center;
+  flex: 0 0 auto;
+  gap: var(--boru-space-tight);
+}
+
+.ac-stage {
+  flex: 1 1 auto;
+  display: flex;
+  min-height: 520px;
+  overflow: hidden;
+}
+
+.ac-frame {
+  width: 100%;
+  min-height: 520px;
+  border: 0;
+  background-color: var(--boru-canvas);
+}
+
+.ac-placeholder {
+  flex: 1 1 auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: var(--boru-space-section);
+}
+
+.ac-placeholder-inner {
+  max-width: 560px;
+  width: 100%;
+}
+
+.ac-placeholder-meta {
+  padding: 10px 12px;
+  background-color: var(--boru-canvas);
+  border: 1px solid var(--boru-border);
+  border-radius: var(--boru-radius-xs);
+}
+
+.ac-placeholder-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--boru-space-related);
+  margin-top: var(--boru-space-tight);
+}
+
+@media (max-width: 720px) {
+  .ac-shell {
+    padding: 16px;
+  }
+
+  .ac-topbar,
+  .ac-row,
+  .ac-app-bar {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .ac-row-actions,
+  .ac-app-controls {
+    justify-content: flex-start;
+  }
+}

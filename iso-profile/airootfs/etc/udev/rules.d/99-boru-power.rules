@@ -1,0 +1,2 @@
+# Boru OS - Automatically notify boru-powerd on AC adapter / battery state changes
+SUBSYSTEM=="power_supply", ACTION=="change", RUN+="/usr/local/bin/boru-power notify-ac"

@@ -1,0 +1,321 @@
+#!/usr/bin/env bash
+# boru-compat-init - Boru OS Windows (Wine/Bottles) & Android (Waydroid) Compatibility Manager
+
+set -euo pipefail
+
+WAYDROID_PROP_FILE="/etc/boru-os/compat/waydroid.prop"
+WINE_ENV_FILE="/etc/boru-os/compat/wine-defaults.env"
+SHARED_DIR="/srv/boru-shared"
+
+log() {
+  printf '[boru-compat-init] %s\n' "$*"
+}
+
+err() {
+  printf '[boru-compat-init] Hata: %s\n' "$*" >&2
+}
+
+require_root() {
+  if [[ "${EUID}" -ne 0 ]]; then
+    if command -v sudo >/dev/null 2>&1; then
+      exec sudo "$0" "$@"
+    else
+      err "Bu islem root yetkisi gerektirir."
+      exit 1
+    fi
+  fi
+}
+
+check_binder_support() {
+  if grep -qwE 'binder|binderfs' /proc/filesystems 2>/dev/null || [[ -e /dev/binder || -d /dev/binderfs ]]; then
+    return 0
+  fi
+  if command -v modprobe >/dev/null 2>&1; then
+    modprobe binder_linux devices="binder,hwbinder,vndbinder" 2>/dev/null || modprobe binder_linux 2>/dev/null || true
+  fi
+  if grep -qwE 'binder|binderfs' /proc/filesystems 2>/dev/null || [[ -e /dev/binder || -d /dev/binderfs ]]; then
+    return 0
+  fi
+  return 1
+}
+
+get_waydroid_multiwindow() {
+  if command -v waydroid >/dev/null 2>&1 && [[ -f /var/lib/waydroid/waydroid.cfg ]]; then
+    local val
+    val="$(waydroid prop get persist.waydroid.multi_windows 2>/dev/null | tail -n 1 | tr -d '[:space:]' || true)"
+    if [[ -n "${val}" ]]; then
+      printf '%s' "${val}"
+      return 0
+    fi
+  fi
+  if [[ -f "${WAYDROID_PROP_FILE}" ]]; then
+    local cfg_val
+    cfg_val="$(sed -nE 's/^persist\.waydroid\.multi_windows=(.*)$/\1/p' "${WAYDROID_PROP_FILE}" | head -n 1 | tr -d '[:space:]' || true)"
+    if [[ -n "${cfg_val}" ]]; then
+      printf '%s (config)' "${cfg_val}"
+      return 0
+    fi
+  fi
+  printf 'unset'
+}
+
+cmd_status() {
+  local as_json=0
+  if [[ "${1:-}" == "--json" ]]; then
+    as_json=1
+  fi
+
+  local has_wine="false" has_winetricks="false" has_gamemode="false"
+  local has_flatpak="false" has_bottles="false" has_waydroid="false"
+  local waydroid_initialized="false" binder_ready="false" multi_windows
+
+  command -v wine >/dev/null 2>&1 && has_wine="true"
+  command -v winetricks >/dev/null 2>&1 && has_winetricks="true"
+  command -v gamemoded >/dev/null 2>&1 && has_gamemode="true"
+  command -v flatpak >/dev/null 2>&1 && has_flatpak="true"
+  command -v waydroid >/dev/null 2>&1 && has_waydroid="true"
+  [[ -f /var/lib/waydroid/waydroid.cfg ]] && waydroid_initialized="true"
+  if grep -qwE 'binder|binderfs' /proc/filesystems 2>/dev/null || [[ -e /dev/binder || -d /dev/binderfs ]]; then
+    binder_ready="true"
+  fi
+  if command -v bottles >/dev/null 2>&1; then
+    has_bottles="true"
+  elif command -v flatpak >/dev/null 2>&1 && flatpak info com.usebottles.bottles >/dev/null 2>&1; then
+    has_bottles="true"
+  fi
+
+  multi_windows="$(get_waydroid_multiwindow)"
+
+  if [[ "${as_json}" -eq 1 ]]; then
+    cat <<EOF
+{
+  "windows": {
+    "wine": ${has_wine},
+    "winetricks": ${has_winetricks},
+    "gamemode": ${has_gamemode},
+    "flatpak": ${has_flatpak},
+    "bottles": ${has_bottles}
+  },
+  "android": {
+    "waydroid": ${has_waydroid},
+    "initialized": ${waydroid_initialized},
+    "binder_ready": ${binder_ready},
+    "multi_windows": "${multi_windows}"
+  }
+}
+EOF
+    return 0
+  fi
+
+  log "Windows Katmani -> wine: ${has_wine}, winetricks: ${has_winetricks}, gamemode: ${has_gamemode}, flatpak: ${has_flatpak}, bottles: ${has_bottles}"
+  log "Android Katmani -> waydroid: ${has_waydroid}, initialized: ${waydroid_initialized}, binder: ${binder_ready}, multi_windows: ${multi_windows}"
+}
+
+cmd_apply_waydroid_props() {
+  if ! command -v waydroid >/dev/null 2>&1; then
+    return 0
+  fi
+  if [[ ! -f /var/lib/waydroid/waydroid.cfg ]]; then
+    return 0
+  fi
+  waydroid prop set persist.waydroid.multi_windows true >/dev/null 2>&1 || true
+  waydroid prop set persist.waydroid.cursor_on_subsurface true >/dev/null 2>&1 || true
+  log "Waydroid coklu pencere ozellikleri uygulandi (persist.waydroid.multi_windows=true)."
+}
+
+cmd_waydroid() {
+  local gapps=0
+  local dry_run=0
+
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --gapps)
+        gapps=1
+        shift
+        ;;
+      --vanilla)
+        gapps=0
+        shift
+        ;;
+      --dry-run)
+        dry_run=1
+        shift
+        ;;
+      *)
+        err "Bilinmeyen waydroid parametresi: $1"
+        exit 2
+        ;;
+    esac
+  done
+
+  if [[ "${dry_run}" -eq 1 ]]; then
+    log "[DRY-RUN] Binder/binderfs kontrol edilecek (modprobe binder_linux || true)"
+    if [[ "${gapps}" -eq 1 ]]; then
+      log "[DRY-RUN] waydroid init -s GAPPS -f"
+    else
+      log "[DRY-RUN] waydroid init -f"
+    fi
+    log "[DRY-RUN] systemctl enable --now waydroid-container.service"
+    log "[DRY-RUN] waydroid prop set persist.waydroid.multi_windows true"
+    log "[DRY-RUN] waydroid prop set persist.waydroid.cursor_on_subsurface true"
+    return 0
+  fi
+
+  require_root waydroid "$@"
+
+  if ! command -v waydroid >/dev/null 2>&1; then
+    err "waydroid paketi kurulu degil."
+    exit 1
+  fi
+
+  if ! check_binder_support; then
+    err "Cekirdekte binder/binderfs destegi tespit edilemedi. linux-zen veya binderfs modulu gerekebilir."
+    exit 1
+  fi
+
+  if [[ ! -f /var/lib/waydroid/waydroid.cfg ]]; then
+    if [[ "${gapps}" -eq 1 ]]; then
+      log "Waydroid GAPPS imaji ile baslatiliyor..."
+      waydroid init -s GAPPS -f
+    else
+      log "Waydroid VANILLA imaji ile baslatiliyor..."
+      waydroid init -f
+    fi
+  else
+    log "Waydroid zaten baslatilmis (/var/lib/waydroid/waydroid.cfg mevcut)."
+  fi
+
+  if command -v systemctl >/dev/null 2>&1; then
+    systemctl enable --now waydroid-container.service || true
+  fi
+
+  mkdir -p "$(dirname "${WAYDROID_PROP_FILE}")"
+  cat > "${WAYDROID_PROP_FILE}" <<'EOF'
+persist.waydroid.multi_windows=true
+persist.waydroid.cursor_on_subsurface=true
+EOF
+
+  waydroid prop set persist.waydroid.multi_windows true
+  waydroid prop set persist.waydroid.cursor_on_subsurface true
+  log "Waydroid yerel coklu pencere modu etkinlestirildi: persist.waydroid.multi_windows=true"
+}
+
+cmd_bottles() {
+  local dry_run=0
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --dry-run)
+        dry_run=1
+        shift
+        ;;
+      *)
+        err "Bilinmeyen bottles parametresi: $1"
+        exit 2
+        ;;
+    esac
+  done
+
+  if [[ "${dry_run}" -eq 1 ]]; then
+    log "[DRY-RUN] ${WINE_ENV_FILE} yazilacak ve ${SHARED_DIR}/SteamLibrary hazirlanacak"
+    log "[DRY-RUN] flatpak remote-add --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo"
+    log "[DRY-RUN] flatpak install -y flathub com.usebottles.bottles"
+    log "[DRY-RUN] flatpak override --filesystem=${SHARED_DIR} com.usebottles.bottles"
+    return 0
+  fi
+
+  mkdir -p "$(dirname "${WINE_ENV_FILE}")" "${SHARED_DIR}/SteamLibrary"
+  chmod 1777 "${SHARED_DIR}/SteamLibrary" || true
+  if [[ ! -f "${WINE_ENV_FILE}" ]]; then
+    cat > "${WINE_ENV_FILE}" <<'EOF'
+WINEESYNC=1
+WINEFSYNC=1
+DXVK_STATE_CACHE=1
+EOF
+  fi
+
+  if command -v bottles >/dev/null 2>&1; then
+    log "Yerel 'bottles' ikilisi zaten kurulu."
+    return 0
+  fi
+
+  if ! command -v flatpak >/dev/null 2>&1; then
+    err "flatpak komutu bulunamadi; Bottles kurulamadi."
+    exit 1
+  fi
+
+  log "Flathub deposu ekleniyor ve Bottles kuruluyor..."
+  flatpak remote-add --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+  flatpak install -y flathub com.usebottles.bottles
+  flatpak override --filesystem="${SHARED_DIR}" com.usebottles.bottles || true
+  log "Bottles + Wine uyumluluk katmani hazir."
+}
+
+cmd_all() {
+  local pass_args=("$@")
+  local waydroid_args=()
+  local bottles_args=()
+  for a in "${pass_args[@]}"; do
+    case "${a}" in
+      --gapps|--vanilla)
+        waydroid_args+=("${a}")
+        ;;
+      --dry-run)
+        waydroid_args+=("${a}")
+        bottles_args+=("${a}")
+        ;;
+    esac
+  done
+
+  cmd_bottles "${bottles_args[@]}"
+  cmd_waydroid "${waydroid_args[@]}"
+}
+
+usage() {
+  cat <<'EOF'
+Usage: boru-compat-init <command> [options]
+
+Boru OS Embedded Windows (Wine/Bottles) & Android (Waydroid) Compatibility Layer
+
+Commands:
+  status [--json]                   Show Wine, Bottles, Flatpak, and Waydroid readiness
+  waydroid [--gapps|--vanilla] [--dry-run]
+                                    Initialize Waydroid and enable persist.waydroid.multi_windows=true
+  apply-waydroid-props              Idempotently enforce multi-window properties on active Waydroid
+  bottles [--dry-run]               Configure Wine env defaults and install Bottles via Flatpak
+  all [--gapps] [--dry-run]         Initialize both Bottles and Waydroid layers
+  help                              Show this help message
+EOF
+}
+
+main() {
+  local subcmd="${1:-help}"
+  shift || true
+
+  case "${subcmd}" in
+    status)
+      cmd_status "$@"
+      ;;
+    waydroid)
+      cmd_waydroid "$@"
+      ;;
+    apply-waydroid-props)
+      cmd_apply_waydroid_props "$@"
+      ;;
+    bottles)
+      cmd_bottles "$@"
+      ;;
+    all)
+      cmd_all "$@"
+      ;;
+    help|-h|--help)
+      usage
+      ;;
+    *)
+      err "Bilinmeyen komut: ${subcmd}"
+      usage >&2
+      exit 2
+      ;;
+  esac
+}
+
+main "$@"

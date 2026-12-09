@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Craft Anything
+GenericName=ArtCraft Muhendislik & Veri
+Comment=Yazilim mimarisini kesfetme ve yerel arac uretme calisma ortami.
+Exec=/usr/local/bin/boru-artcraft launch craft-anything
+Icon=boru-artcraft
+Terminal=false
+Categories=Development;Utility;
+StartupNotify=true
+StartupWMClass=boru-artcraft-craft-anything

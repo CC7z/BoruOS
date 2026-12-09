@@ -1,0 +1,232 @@
+#!/usr/bin/env python3
+"""boru-power - Boru OS Power Profile & Telemetry CLI."""
+
+from __future__ import annotations
+
+import argparse
+import importlib.machinery
+import importlib.util
+import json
+import os
+import signal
+import socket
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any
+
+SOCKET_PATH = os.environ.get("BORU_POWER_SOCK", "/run/boru-powerd.sock")
+CONFIG_PATH = os.environ.get("BORU_POWER_CONF", "/etc/boru-os/power.conf")
+
+
+def _load_powerd_module() -> Any:
+    candidates = [
+        os.environ.get("BORU_POWERD_PATH", ""),
+        str(Path(__file__).resolve().with_name("boru-powerd")),
+        "/usr/local/bin/boru-powerd",
+    ]
+    for cand in candidates:
+        if cand and Path(cand).is_file():
+            loader = importlib.machinery.SourceFileLoader("boru_powerd_embedded", cand)
+            spec = importlib.util.spec_from_loader(loader.name, loader)
+            if spec is not None and spec.loader is not None:
+                mod = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(mod)
+                return mod
+    raise RuntimeError("boru-powerd modulu bulunamadi.")
+
+
+def send_socket_request(payload: dict[str, Any], timeout: float = 4.0) -> dict[str, Any] | None:
+    if not Path(SOCKET_PATH).exists():
+        return None
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as cli:
+            cli.settimeout(timeout)
+            cli.connect(SOCKET_PATH)
+            cli.sendall((json.dumps(payload, ensure_ascii=False) + "\n").encode("utf-8"))
+            chunks: list[bytes] = []
+            while True:
+                data = cli.recv(8192)
+                if not data:
+                    break
+                chunks.append(data)
+                if b"\n" in data:
+                    break
+        raw = b"".join(chunks).decode("utf-8", errors="replace").strip()
+        return json.loads(raw) if raw else None
+    except (OSError, json.JSONDecodeError):
+        return None
+
+
+def cmd_status(as_json: bool) -> int:
+    resp = send_socket_request({"action": "status"})
+    if resp and resp.get("ok"):
+        st = resp["status"]
+    else:
+        mod = _load_powerd_module()
+        cfg = mod.load_config(CONFIG_PATH)
+        state = mod.load_saved_state(cfg)
+        st = mod.collect_status(
+            profile=str(state.get("profile", "balanced")),
+            auto_switch=bool(state.get("auto_switch", True)),
+            daemon_running=False,
+            throttled_services=list(state.get("throttled_services") or []),
+            last_applied=state.get("last_applied"),
+            notes=list(state.get("notes") or []),
+        )
+
+    if as_json:
+        print(json.dumps(st, indent=2, ensure_ascii=False))
+        return 0
+
+    pwr = st["power"]
+    cpu = st["cpu"]
+    gpu = st["gpu"]
+    watts_str = f"{pwr['watts']} W ({pwr['source']})" if pwr["watts"] is not None else "Olcum yok"
+    bat_str = (
+        f"%{pwr['battery_percent']} ({pwr['battery_status'] or 'Bilinmiyor'})"
+        if pwr["has_battery"] and pwr["battery_percent"] is not None
+        else "Batarya yok"
+    )
+    ac_str = "Bagli" if pwr["ac_online"] else "Pil Modu"
+    temp_str = f"{cpu['temp_c']} C" if cpu["temp_c"] is not None else "N/A"
+
+    print(f"Aktif Profil      : {st['profile']}")
+    print(f"Otomatik Gecis    : {'Acik' if st['auto_switch'] else 'Kapali'}")
+    print(f"Daemon Durumu     : {'Calisiyor' if st['daemon_running'] else 'Cevrimdisi'}")
+    print(f"Guc Tuketimi      : {watts_str}")
+    print(f"AC Adaptor        : {ac_str}")
+    print(f"Batarya           : {bat_str}")
+    print(f"Cekirdekler       : {cpu['online_cores']} / {cpu['total_cores']} cevrimici")
+    print(f"CPU Governor      : {cpu['governor'] or 'N/A'} (EPP: {cpu['epp'] or 'N/A'})")
+    print(f"CPU Sicaklik      : {temp_str}")
+    if gpu["gpus"]:
+        for g in gpu["gpus"]:
+            gtemp = f"{g['temp_c']} C" if g["temp_c"] is not None else "N/A"
+            print(f"GPU [{g['pci']}]     : {g['vendor']} | {g['runtime_status'] or 'N/A'} | {gtemp}")
+    return 0
+
+
+def cmd_set(profile: str, as_json: bool) -> int:
+    resp = send_socket_request({"action": "set", "profile": profile})
+    if resp is not None:
+        if as_json:
+            print(json.dumps(resp, indent=2, ensure_ascii=False))
+        else:
+            stream = sys.stdout if resp.get("ok") else sys.stderr
+            print(f"[boru-power] {resp.get('message') or resp.get('error')}", file=stream)
+        return 0 if resp.get("ok") else int(resp.get("code", 1))
+
+    if os.geteuid() != 0:
+        msg = "boru-powerd servisi calismiyor ve profil degisimi icin root yetkisi gerekiyor."
+        if as_json:
+            print(json.dumps({"ok": False, "code": 1, "error": msg}, ensure_ascii=False))
+        else:
+            print(f"[boru-power] Hata: {msg}", file=sys.stderr)
+        return 1
+
+    mod = _load_powerd_module()
+    cfg = mod.load_config(CONFIG_PATH)
+    state = mod.load_saved_state(cfg)
+    ok, msg, new_state = mod.apply_profile(profile, cfg, state)
+    if ok:
+        mod.save_state(new_state)
+        if as_json:
+            print(json.dumps({"ok": True, "profile": profile, "message": msg}, ensure_ascii=False))
+        else:
+            print(f"[boru-power] {msg}")
+        return 0
+
+    if as_json:
+        print(json.dumps({"ok": False, "code": 3, "error": msg}, ensure_ascii=False))
+    else:
+        print(f"[boru-power] Uyari: {msg}", file=sys.stderr)
+    return 3
+
+
+def cmd_auto(mode: str, as_json: bool) -> int:
+    enabled = mode == "on"
+    resp = send_socket_request({"action": "auto", "enabled": enabled})
+    if resp is not None:
+        if as_json:
+            print(json.dumps(resp, indent=2, ensure_ascii=False))
+        else:
+            stream = sys.stdout if resp.get("ok") else sys.stderr
+            print(f"[boru-power] {resp.get('message') or resp.get('error')}", file=stream)
+        return 0 if resp.get("ok") else int(resp.get("code", 1))
+
+    if os.geteuid() != 0:
+        msg = "boru-powerd servisi calismiyor ve ayar degisimi root yetkisi gerektirir."
+        if as_json:
+            print(json.dumps({"ok": False, "code": 1, "error": msg}, ensure_ascii=False))
+        else:
+            print(f"[boru-power] Hata: {msg}", file=sys.stderr)
+        return 1
+
+    mod = _load_powerd_module()
+    cfg = mod.load_config(CONFIG_PATH)
+    state = mod.load_saved_state(cfg)
+    state["auto_switch"] = enabled
+    mod.save_state(state)
+    msg = f"Otomatik AC/Pil gecisi {'acildi' if enabled else 'kapatildi'}."
+    if as_json:
+        print(json.dumps({"ok": True, "auto_switch": enabled, "message": msg}, ensure_ascii=False))
+    else:
+        print(f"[boru-power] {msg}")
+    return 0
+
+
+def cmd_notify_ac() -> int:
+    resp = send_socket_request({"action": "notify_ac"}, timeout=1.5)
+    if resp and resp.get("ok"):
+        return 0
+    try:
+        out = subprocess.check_output(["pgrep", "-x", "boru-powerd"], text=True).strip()
+        for pid_str in out.splitlines():
+            os.kill(int(pid_str), signal.SIGUSR1)
+    except Exception:
+        pass
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="boru-power",
+        description="Boru OS Guc ve Performans Motoru CLI (ARM / Balanced / Turbo)",
+    )
+    sub = parser.add_subparsers(dest="command")
+
+    p_set = sub.add_parser("set", help="Guc profilini ayarla (arm, balanced, turbo)")
+    p_set.add_argument("profile", choices=["arm", "balanced", "turbo"], help="Hedef guc profili")
+    p_set.add_argument("--json", action="store_true", help="JSON cikti ver")
+
+    p_status = sub.add_parser("status", help="Anlik guc, sicaklik ve profil telemetrisini goster")
+    p_status.add_argument("--json", action="store_true", help="JSON cikti ver")
+
+    p_auto = sub.add_parser("auto", help="AC/Pil otomatik gecisini ac veya kapat")
+    p_auto.add_argument("mode", choices=["on", "off"], help="on veya off")
+    p_auto.add_argument("--json", action="store_true", help="JSON cikti ver")
+
+    sub.add_parser("notify-ac", help="udev AC olayini boru-powerd servisine ilet")
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv if argv is not None else sys.argv[1:])
+
+    if args.command == "set":
+        return cmd_set(args.profile, args.json)
+    if args.command == "status":
+        return cmd_status(args.json)
+    if args.command == "auto":
+        return cmd_auto(args.mode, args.json)
+    if args.command == "notify-ac":
+        return cmd_notify_ac()
+
+    parser.print_help()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

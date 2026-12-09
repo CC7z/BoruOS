@@ -21,15 +21,15 @@ jobs:
       - name: Checkout BoruOS repository
         uses: actions/checkout@v4
 
-      - name: Initialize pacman and install archiso
+      - name: Initialize pacman and install archiso + build toolchain
         run: |
           set -euo pipefail
           pacman-key --init
           pacman-key --populate archlinux
           pacman -Sy --noconfirm archlinux-keyring
-          pacman -Syu --noconfirm archiso librsvg
+          pacman -Syu --noconfirm archiso librsvg cmake base-devel git pciutils pkgconf
 
-      - name: Assemble Boru OS archiso profile
+      - name: Assemble Boru OS archiso profile and build RyzenAdj
         run: |
           set -euo pipefail
           PROFILE_DIR="/tmp/boru-profile"
@@ -39,8 +39,16 @@ jobs:
           # Base releng template
           cp -a /usr/share/archiso/configs/releng/. "${PROFILE_DIR}/"
 
-          # Overlay Boru OS custom profile
+          # Overlay Boru OS custom profile (includes multilib pacman.conf)
           cp -af "${GITHUB_WORKSPACE}/iso-profile/." "${PROFILE_DIR}/"
+
+          # Verify multilib repository is enabled in archiso pacman.conf
+          grep -q '^\[multilib\]' "${PROFILE_DIR}/pacman.conf"
+
+          # Build RyzenAdj from source and stage into airootfs /usr/local
+          chmod 755 "${PROFILE_DIR}/airootfs/usr/local/bin/boru-build-ryzenadj"
+          "${PROFILE_DIR}/airootfs/usr/local/bin/boru-build-ryzenadj" \
+            --prefix "${PROFILE_DIR}/airootfs/usr/local"
 
           # Render lossless 1920x1080 Plymouth splash PNG from vector SVG
           PLYMOUTH_DIR="${PROFILE_DIR}/airootfs/usr/share/plymouth/themes/boru-splash"
@@ -48,11 +56,10 @@ jobs:
             rsvg-convert -w 1920 -h 1080 "${PLYMOUTH_DIR}/logo.svg" -o "${PLYMOUTH_DIR}/logo.png"
           fi
 
-          # Ensure executable permissions on custom scripts
+          # Ensure executable permissions on custom scripts and binaries
           chmod 755 \
             "${PROFILE_DIR}/airootfs/root/customize_airootfs.sh" \
-            "${PROFILE_DIR}/airootfs/usr/local/bin/boru-dontpress" \
-            "${PROFILE_DIR}/airootfs/usr/local/bin/boru-ota"
+            "${PROFILE_DIR}"/airootfs/usr/local/bin/*
 
           # Enable Plymouth fullscreen splash kernel parameters on UEFI & BIOS boot entries
           if [ -d "${PROFILE_DIR}/efiboot/loader/entries" ]; then
@@ -74,6 +81,9 @@ jobs:
       - name: Build ISO with mkarchiso
         run: |
           set -euo pipefail
+          pacman -Scc --noconfirm || true
+          df -h
+
           WORK_DIR="/tmp/archiso-work"
           OUT_DIR="${GITHUB_WORKSPACE}/out"
           rm -rf "${WORK_DIR}" "${OUT_DIR}"

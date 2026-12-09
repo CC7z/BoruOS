@@ -1,0 +1,1054 @@
+#!/usr/bin/env python3
+"""boru-powerd - Boru OS Power, Thermal & Performance Engine Daemon."""
+
+from __future__ import annotations
+
+import argparse
+import glob
+import grp
+import json
+import os
+import pwd
+import shutil
+import signal
+import socket
+import struct
+import subprocess
+import sys
+import threading
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+try:
+    import psutil  # type: ignore
+except ImportError:  # pragma: no cover - optional fallback for headless CI
+    psutil = None
+
+DEFAULT_CONFIG_PATH = os.environ.get("BORU_POWER_CONF", "/etc/boru-os/power.conf")
+SOCKET_PATH = os.environ.get("BORU_POWER_SOCK", "/run/boru-powerd.sock")
+RUN_STATE_PATH = os.environ.get("BORU_POWER_RUN_STATE", "/run/boru-power/state.json")
+VAR_STATE_PATH = os.environ.get("BORU_POWER_VAR_STATE", "/var/lib/boru-power/state.json")
+
+DEFAULT_CONFIG: dict[str, Any] = {
+    "version": "1.0",
+    "auto_switch": True,
+    "default_ac_profile": "balanced",
+    "default_battery_profile": "arm",
+    "poll_interval_seconds": 2.0,
+    "arm": {
+        "target_watts": 7.5,
+        "min_online_physical_cores": 2,
+        "max_online_physical_cores": 2,
+        "park_smt": True,
+        "governor": "powersave",
+        "epp": "power",
+        "boost": False,
+        "platform_profile": "low-power",
+        "pcie_aspm": "powersupersave",
+        "nvidia_rtd3": "auto",
+        "throttle_services": [
+            "waydroid-container.service",
+            "gamemoded.service",
+            "cups.service",
+            "avahi-daemon.service",
+        ],
+        "ryzenadj": {
+            "stapm_limit": 8000,
+            "fast_limit": 10000,
+            "slow_limit": 8000,
+            "power_saving": True,
+        },
+    },
+    "balanced": {
+        "governor": "schedutil",
+        "epp": "balance_performance",
+        "boost": True,
+        "platform_profile": "balanced",
+        "pcie_aspm": "default",
+        "nvidia_rtd3": "auto",
+        "ryzenadj": {
+            "stapm_limit": 25000,
+            "fast_limit": 30000,
+            "slow_limit": 25000,
+        },
+    },
+    "turbo": {
+        "require_ac": True,
+        "governor": "performance",
+        "epp": "performance",
+        "boost": True,
+        "platform_profile": "performance",
+        "pcie_aspm": "performance",
+        "nvidia_rtd3": "on",
+        "ryzenadj": {
+            "stapm_limit": 54000,
+            "fast_limit": 65000,
+            "slow_limit": 54000,
+            "tctl_temp": 90,
+            "max_performance": True,
+            "safe_co_offset": 10,
+        },
+    },
+}
+
+PROTECTED_SERVICES = {
+    "NetworkManager.service",
+    "pipewire.service",
+    "pipewire-pulse.service",
+    "wireplumber.service",
+    "dbus.service",
+    "dbus-broker.service",
+    "systemd-journald.service",
+    "systemd-logind.service",
+    "systemd-udevd.service",
+    "boru-powerd.service",
+}
+
+
+def now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def read_text(path: str | Path) -> str | None:
+    try:
+        return Path(path).read_text(encoding="utf-8", errors="replace").strip()
+    except OSError:
+        return None
+
+
+def read_int(path: str | Path) -> int | None:
+    raw = read_text(path)
+    if raw is None or raw == "":
+        return None
+    try:
+        return int(raw)
+    except ValueError:
+        return None
+
+
+def write_sysfs(path: str | Path, value: str) -> bool:
+    try:
+        p = Path(path)
+        if not p.exists():
+            return False
+        p.write_text(f"{value}\n", encoding="utf-8")
+        return True
+    except OSError:
+        return False
+
+
+def load_config(path: str = DEFAULT_CONFIG_PATH) -> dict[str, Any]:
+    cfg = json.loads(json.dumps(DEFAULT_CONFIG))
+    p = Path(path)
+    if p.exists():
+        loaded = json.loads(p.read_text(encoding="utf-8"))
+        if not isinstance(loaded, dict):
+            raise ValueError(f"Gecersiz yapilandirma bicimi: {path}")
+        for key, val in loaded.items():
+            if isinstance(val, dict) and isinstance(cfg.get(key), dict):
+                cfg[key].update(val)
+            else:
+                cfg[key] = val
+    for required in ("arm", "balanced", "turbo"):
+        if required not in cfg or not isinstance(cfg[required], dict):
+            raise ValueError(f"Eksik profil bolumu: {required}")
+    return cfg
+
+
+def run_cmd(args: list[str], timeout: float = 5.0) -> tuple[int, str, str]:
+    try:
+        proc = subprocess.run(
+            args,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            check=False,
+        )
+        return proc.returncode, proc.stdout.strip(), proc.stderr.strip()
+    except (OSError, subprocess.SubprocessError) as exc:
+        return 1, "", str(exc)
+
+
+def parse_cpu_info() -> dict[str, Any]:
+    vendor = "unknown"
+    model = "unknown"
+    cpuinfo = read_text("/proc/cpuinfo") or ""
+    for line in cpuinfo.splitlines():
+        if ":" not in line:
+            continue
+        k, v = [part.strip() for part in line.split(":", 1)]
+        if k == "vendor_id" and vendor == "unknown":
+            vendor = v
+        elif k == "model name" and model == "unknown":
+            model = v
+        if vendor != "unknown" and model != "unknown":
+            break
+
+    cpu_dirs = sorted(
+        glob.glob("/sys/devices/system/cpu/cpu[0-9]*"),
+        key=lambda item: int(os.path.basename(item)[3:]),
+    )
+    total_cores = len(cpu_dirs)
+    online_cpus: list[int] = []
+    offline_cpus: list[int] = []
+
+    for cdir in cpu_dirs:
+        cid = int(os.path.basename(cdir)[3:])
+        online_file = Path(cdir) / "online"
+        if cid == 0 or not online_file.exists():
+            online_cpus.append(cid)
+        else:
+            val = read_int(online_file)
+            if val == 0:
+                offline_cpus.append(cid)
+            else:
+                online_cpus.append(cid)
+
+    governor = read_text("/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor")
+    epp = read_text("/sys/devices/system/cpu/cpu0/cpufreq/energy_performance_preference")
+
+    boost_enabled: bool | None = None
+    boost_val = read_int("/sys/devices/system/cpu/cpufreq/boost")
+    if boost_val is not None:
+        boost_enabled = boost_val == 1
+    else:
+        no_turbo = read_int("/sys/devices/system/cpu/intel_pstate/no_turbo")
+        if no_turbo is not None:
+            boost_enabled = no_turbo == 0
+        else:
+            cpb = read_int("/sys/devices/system/cpu/amd_pstate/cpb_boost")
+            if cpb is not None:
+                boost_enabled = cpb == 1
+
+    freq_mhz: float | None = None
+    cur_khz = read_int("/sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq")
+    if cur_khz is not None:
+        freq_mhz = round(cur_khz / 1000.0, 1)
+    elif psutil is not None:
+        try:
+            cf = psutil.cpu_freq()
+            if cf:
+                freq_mhz = round(float(cf.current), 1)
+        except Exception:
+            pass
+
+    temp_c = read_cpu_temp()
+
+    return {
+        "vendor": vendor,
+        "model": model,
+        "online_cores": len(online_cpus),
+        "total_cores": total_cores,
+        "online_cpus": online_cpus,
+        "parked_cpus": offline_cpus,
+        "governor": governor,
+        "epp": epp,
+        "boost_enabled": boost_enabled,
+        "freq_mhz": freq_mhz,
+        "temp_c": temp_c,
+    }
+
+
+def read_cpu_temp() -> float | None:
+    preferred = ("k10temp", "zenpower", "coretemp", "acpitz", "x86_pkg_temp")
+    candidates: list[tuple[int, float]] = []
+
+    for hwmon in sorted(glob.glob("/sys/class/hwmon/hwmon*")):
+        name = (read_text(Path(hwmon) / "name") or "").lower()
+        prio = preferred.index(name) if name in preferred else len(preferred) + 1
+        for tfile in sorted(glob.glob(f"{hwmon}/temp*_input")):
+            raw = read_int(tfile)
+            if raw is not None and 0 < raw < 150000:
+                candidates.append((prio, round(raw / 1000.0, 1)))
+                break
+
+    if candidates:
+        candidates.sort(key=lambda x: x[0])
+        return candidates[0][1]
+
+    for tz in sorted(glob.glob("/sys/class/thermal/thermal_zone*")):
+        ttype = (read_text(Path(tz) / "type") or "").lower()
+        raw = read_int(Path(tz) / "temp")
+        if raw is not None and 0 < raw < 150000:
+            if any(k in ttype for k in ("x86_pkg", "k10temp", "cpu", "soc", "acpitz")):
+                return round(raw / 1000.0, 1)
+
+    if psutil is not None:
+        try:
+            temps = psutil.sensors_temperatures()
+            for key in preferred:
+                if key in temps and temps[key]:
+                    return round(float(temps[key][0].current), 1)
+        except Exception:
+            pass
+    return None
+
+
+def detect_power_supply() -> dict[str, Any]:
+    ps_root = Path("/sys/class/power_supply")
+    ac_states: list[bool] = []
+    bat_percents: list[float] = []
+    bat_statuses: list[str] = []
+    bat_watts: list[float] = []
+    charge_limits: list[int] = []
+
+    if ps_root.exists():
+        for entry in sorted(ps_root.iterdir()):
+            ptype = (read_text(entry / "type") or "").lower()
+            if ptype == "mains":
+                online = read_int(entry / "online")
+                if online is not None:
+                    ac_states.append(online == 1)
+            elif ptype == "battery":
+                cap = read_int(entry / "capacity")
+                if cap is not None:
+                    bat_percents.append(float(cap))
+                status = read_text(entry / "status")
+                if status:
+                    bat_statuses.append(status)
+                lim = read_int(entry / "charge_control_end_threshold")
+                if lim is not None:
+                    charge_limits.append(lim)
+
+                p_now = read_int(entry / "power_now")
+                if p_now is not None and p_now > 0:
+                    bat_watts.append(round(p_now / 1_000_000.0, 2))
+                else:
+                    c_now = read_int(entry / "current_now")
+                    v_now = read_int(entry / "voltage_now")
+                    if c_now is not None and v_now is not None and c_now > 0 and v_now > 0:
+                        bat_watts.append(round((c_now * v_now) / 1_000_000_000_000.0, 2))
+
+    has_battery = bool(bat_percents or bat_statuses)
+    if psutil is not None and not has_battery:
+        try:
+            pb = psutil.sensors_battery()
+            if pb is not None:
+                has_battery = True
+                bat_percents.append(round(float(pb.percent), 1))
+                ac_states.append(bool(pb.power_plugged))
+        except Exception:
+            pass
+
+    if ac_states:
+        ac_online = any(ac_states)
+    else:
+        ac_online = True
+
+    battery_percent = round(sum(bat_percents) / len(bat_percents), 1) if bat_percents else None
+    battery_status = bat_statuses[0] if bat_statuses else None
+    charge_limit = charge_limits[0] if charge_limits else None
+
+    watts: float | None = None
+    source = "unavailable"
+
+    if bat_watts and not ac_online:
+        watts = round(sum(bat_watts), 2)
+        source = "battery_sysfs"
+    else:
+        rapl_w = sample_rapl_watts()
+        if rapl_w is not None:
+            watts = rapl_w
+            source = "intel_rapl"
+        elif bat_watts:
+            watts = round(sum(bat_watts), 2)
+            source = "battery_sysfs"
+        else:
+            hwmon_w = read_hwmon_watts()
+            if hwmon_w is not None:
+                watts = hwmon_w
+                source = "hwmon"
+
+    return {
+        "watts": watts,
+        "source": source,
+        "ac_online": ac_online,
+        "has_battery": has_battery,
+        "battery_percent": battery_percent,
+        "battery_status": battery_status,
+        "charge_limit_percent": charge_limit,
+    }
+
+
+def sample_rapl_watts() -> float | None:
+    energy_files = sorted(glob.glob("/sys/class/powercap/intel-rapl:*/energy_uj"))
+    if not energy_files:
+        return None
+    t0 = time.monotonic()
+    vals0: dict[str, int] = {}
+    for ef in energy_files:
+        val = read_int(ef)
+        if val is not None:
+            vals0[ef] = val
+    if not vals0:
+        return None
+    time.sleep(0.12)
+    t1 = time.monotonic()
+    dt = max(t1 - t0, 0.01)
+    total_w = 0.0
+    valid = False
+    for ef, v0 in vals0.items():
+        v1 = read_int(ef)
+        if v1 is None or v1 < v0:
+            continue
+        total_w += ((v1 - v0) / 1_000_000.0) / dt
+        valid = True
+    return round(total_w, 2) if valid else None
+
+
+def read_hwmon_watts() -> float | None:
+    total = 0.0
+    found = False
+    for pf in sorted(glob.glob("/sys/class/hwmon/hwmon*/power*_average")):
+        raw = read_int(pf)
+        if raw is not None and raw > 0:
+            total += raw / 1_000_000.0
+            found = True
+    if not found:
+        for pf in sorted(glob.glob("/sys/class/hwmon/hwmon*/power*_input")):
+            raw = read_int(pf)
+            if raw is not None and raw > 0:
+                total += raw / 1_000_000.0
+                found = True
+    return round(total, 2) if found else None
+
+
+def discover_gpus(allow_nvidia_smi: bool = True) -> dict[str, Any]:
+    gpus: list[dict[str, Any]] = []
+    nvidia_present = False
+    nvidia_active = False
+
+    for dev in sorted(glob.glob("/sys/bus/pci/devices/*")):
+        cls = (read_text(Path(dev) / "class") or "").lower()
+        if not cls.startswith("0x03"):
+            continue
+        vendor = (read_text(Path(dev) / "vendor") or "").lower()
+        pci_slot = os.path.basename(dev)
+        runtime_status = read_text(Path(dev) / "power/runtime_status")
+        power_control = read_text(Path(dev) / "power/control")
+
+        vendor_name = "unknown"
+        if vendor == "0x10de":
+            vendor_name = "nvidia"
+            nvidia_present = True
+            if runtime_status != "suspended":
+                nvidia_active = True
+        elif vendor == "0x1002":
+            vendor_name = "amd"
+        elif vendor == "0x8086":
+            vendor_name = "intel"
+
+        temp_c: float | None = None
+        for tf in sorted(glob.glob(f"{dev}/hwmon/hwmon*/temp*_input")):
+            raw = read_int(tf)
+            if raw is not None and 0 < raw < 150000:
+                temp_c = round(raw / 1000.0, 1)
+                break
+
+        gpus.append(
+            {
+                "pci": pci_slot,
+                "vendor": vendor_name,
+                "name": None,
+                "runtime_status": runtime_status,
+                "power_control": power_control,
+                "temp_c": temp_c,
+                "power_watts": None,
+            }
+        )
+
+    # IMPORTANT: Never invoke nvidia-smi when NVIDIA dGPU is D3cold-suspended!
+    if allow_nvidia_smi and nvidia_present and nvidia_active and shutil.which("nvidia-smi"):
+        rc, out, _ = run_cmd(
+            [
+                "nvidia-smi",
+                "--query-gpu=pci.bus_id,name,temperature.gpu,power.draw",
+                "--format=csv,noheader,nounits",
+            ],
+            timeout=2.0,
+        )
+        if rc == 0 and out:
+            rows = [line.strip() for line in out.splitlines() if line.strip()]
+            nv_gpus = [g for g in gpus if g["vendor"] == "nvidia"]
+            for idx, row in enumerate(rows):
+                parts = [p.strip() for p in row.split(",")]
+                if len(parts) < 4:
+                    continue
+                target = nv_gpus[idx] if idx < len(nv_gpus) else None
+                if target is None:
+                    continue
+                target["name"] = parts[1]
+                try:
+                    target["temp_c"] = float(parts[2])
+                except ValueError:
+                    pass
+                try:
+                    target["power_watts"] = round(float(parts[3]), 2)
+                except ValueError:
+                    pass
+
+    return {"nvidia_present": nvidia_present, "gpus": gpus}
+
+
+def collect_status(
+    profile: str = "balanced",
+    auto_switch: bool = True,
+    daemon_running: bool = False,
+    throttled_services: list[str] | None = None,
+    last_applied: str | None = None,
+    notes: list[str] | None = None,
+) -> dict[str, Any]:
+    cpu = parse_cpu_info()
+    power = detect_power_supply()
+    gpu = discover_gpus(allow_nvidia_smi=(profile != "arm"))
+
+    return {
+        "schema_version": "1.0",
+        "profile": profile,
+        "auto_switch": auto_switch,
+        "daemon_running": daemon_running,
+        "power": power,
+        "cpu": cpu,
+        "gpu": gpu,
+        "platform": {
+            "acpi_profile": read_text("/sys/firmware/acpi/platform_profile"),
+            "pcie_aspm": read_text("/sys/module/pcie_aspm/parameters/policy"),
+        },
+        "tools": {
+            "ryzenadj": shutil.which("ryzenadj") is not None,
+            "nvidia_smi": shutil.which("nvidia-smi") is not None,
+            "psutil": psutil is not None,
+        },
+        "throttled_services": throttled_services or [],
+        "last_applied": last_applied,
+        "notes": notes or [],
+    }
+
+
+def list_all_cpus() -> list[int]:
+    dirs = glob.glob("/sys/devices/system/cpu/cpu[0-9]*")
+    return sorted(int(os.path.basename(d)[3:]) for d in dirs)
+
+
+def select_arm_online_cpus(max_physical: int, min_physical: int, park_smt: bool) -> list[int]:
+    all_cpus = list_all_cpus()
+    if not all_cpus:
+        return [0]
+
+    target_physical = max(1, max_physical, min_physical)
+    core_groups: dict[tuple[str, str], list[int]] = {}
+    for cid in all_cpus:
+        pkg = read_text(f"/sys/devices/system/cpu/cpu{cid}/topology/physical_package_id") or "0"
+        core = read_text(f"/sys/devices/system/cpu/cpu{cid}/topology/core_id") or str(cid)
+        core_groups.setdefault((pkg, core), []).append(cid)
+
+    chosen: list[int] = []
+    # Always keep cpu0's core first
+    sorted_groups = sorted(core_groups.items(), key=lambda kv: min(kv[1]))
+    for _, threads in sorted_groups:
+        if len(chosen) >= target_physical:
+            break
+        threads_sorted = sorted(threads)
+        if park_smt:
+            chosen.append(threads_sorted[0])
+        else:
+            chosen.extend(threads_sorted)
+
+    if 0 not in chosen:
+        chosen.insert(0, 0)
+    return sorted(set(chosen))
+
+
+def apply_cpu_online(keep_online: list[int] | None, bring_all_online: bool) -> list[int]:
+    parked: list[int] = []
+    for cid in list_all_cpus():
+        if cid == 0:
+            continue
+        online_file = f"/sys/devices/system/cpu/cpu{cid}/online"
+        if not os.path.exists(online_file):
+            continue
+        if bring_all_online or (keep_online is not None and cid in keep_online):
+            write_sysfs(online_file, "1")
+        else:
+            if write_sysfs(online_file, "0"):
+                parked.append(cid)
+            elif read_int(online_file) == 0:
+                parked.append(cid)
+    return parked
+
+
+def apply_governor_and_epp(preferred_gov: str, epp: str) -> None:
+    for gov_path in sorted(glob.glob("/sys/devices/system/cpu/cpu*/cpufreq/scaling_governor")):
+        avail_path = Path(gov_path).with_name("scaling_available_governors")
+        avail = (read_text(avail_path) or "").split()
+        chosen = preferred_gov
+        if avail and chosen not in avail:
+            for fb in ("schedutil", "ondemand", "powersave", "performance"):
+                if fb in avail:
+                    chosen = fb
+                    break
+        write_sysfs(gov_path, chosen)
+
+    for epp_path in sorted(glob.glob("/sys/devices/system/cpu/cpu*/cpufreq/energy_performance_preference")):
+        write_sysfs(epp_path, epp)
+
+
+def apply_boost(enabled: bool) -> None:
+    write_sysfs("/sys/devices/system/cpu/cpufreq/boost", "1" if enabled else "0")
+    write_sysfs("/sys/devices/system/cpu/intel_pstate/no_turbo", "0" if enabled else "1")
+    write_sysfs("/sys/devices/system/cpu/amd_pstate/cpb_boost", "1" if enabled else "0")
+
+
+def apply_platform_profile(preferred: str) -> None:
+    choices = (read_text("/sys/firmware/acpi/platform_profile_choices") or "").split()
+    if not choices:
+        return
+    if preferred in choices:
+        write_sysfs("/sys/firmware/acpi/platform_profile", preferred)
+
+
+def apply_pcie_aspm(policy: str) -> None:
+    aspm_path = "/sys/module/pcie_aspm/parameters/policy"
+    if os.path.exists(aspm_path):
+        write_sysfs(aspm_path, policy)
+
+
+def apply_nvidia_power_control(control: str) -> list[str]:
+    touched: list[str] = []
+    for dev in sorted(glob.glob("/sys/bus/pci/devices/*")):
+        cls = (read_text(Path(dev) / "class") or "").lower()
+        vendor = (read_text(Path(dev) / "vendor") or "").lower()
+        if cls.startswith("0x03") and vendor == "0x10de":
+            ctrl_path = Path(dev) / "power/control"
+            if write_sysfs(ctrl_path, control):
+                touched.append(os.path.basename(dev))
+    return touched
+
+
+def apply_ryzenadj(settings: dict[str, Any], notes: list[str]) -> None:
+    if not shutil.which("ryzenadj"):
+        return
+    cpu = parse_cpu_info()
+    if "AMD" not in cpu["vendor"] and "AuthenticAMD" not in cpu["vendor"]:
+        return
+
+    cmd = ["ryzenadj"]
+    if "stapm_limit" in settings:
+        cmd.append(f"--stapm-limit={int(settings['stapm_limit'])}")
+    if "fast_limit" in settings:
+        cmd.append(f"--fast-limit={int(settings['fast_limit'])}")
+    if "slow_limit" in settings:
+        cmd.append(f"--slow-limit={int(settings['slow_limit'])}")
+    if "tctl_temp" in settings:
+        cmd.append(f"--tctl-temp={int(settings['tctl_temp'])}")
+    if settings.get("power_saving"):
+        cmd.append("--power-saving")
+    if settings.get("max_performance"):
+        cmd.append("--max-performance")
+
+    if len(cmd) > 1:
+        rc, _, err = run_cmd(cmd, timeout=4.0)
+        if rc != 0:
+            notes.append(f"ryzenadj profil uyarisi: {err or 'uygulanamadi'}")
+
+    co_offset = settings.get("safe_co_offset")
+    if isinstance(co_offset, int) and co_offset > 0:
+        # Signed 20-bit Curve Optimizer negative offset encoding
+        co_val = hex(0x100000 - min(co_offset, 25))
+        rc_co, _, err_co = run_cmd(["ryzenadj", f"--set-coall={co_val}"], timeout=4.0)
+        if rc_co != 0:
+            notes.append(f"ryzenadj CO ayari atlandi: {err_co or 'desteklenmiyor'}")
+
+
+def manage_services(throttle: bool, service_list: list[str], previously_throttled: list[str]) -> list[str]:
+    if not shutil.which("systemctl"):
+        return previously_throttled
+
+    if throttle:
+        stopped = list(previously_throttled)
+        for svc in service_list:
+            if svc in PROTECTED_SERVICES:
+                continue
+            rc, active, _ = run_cmd(["systemctl", "is-active", svc], timeout=3.0)
+            if rc == 0 and active == "active":
+                rc_stop, _, _ = run_cmd(["systemctl", "stop", svc], timeout=5.0)
+                if rc_stop == 0 and svc not in stopped:
+                    stopped.append(svc)
+        return stopped
+
+    remaining: list[str] = []
+    for svc in previously_throttled:
+        if svc in PROTECTED_SERVICES:
+            continue
+        rc_start, _, _ = run_cmd(["systemctl", "start", svc], timeout=5.0)
+        if rc_start != 0:
+            remaining.append(svc)
+    return remaining
+
+
+def apply_profile(
+    profile: str,
+    cfg: dict[str, Any],
+    state: dict[str, Any],
+) -> tuple[bool, str, dict[str, Any]]:
+    profile = profile.lower().strip()
+    if profile not in ("arm", "balanced", "turbo"):
+        return False, f"Gecersiz guc profili: {profile} (arm, balanced veya turbo olmali)", state
+
+    power = detect_power_supply()
+    notes: list[str] = []
+
+    if profile == "turbo":
+        require_ac = bool(cfg["turbo"].get("require_ac", True))
+        if require_ac and not power["ac_online"]:
+            return (
+                False,
+                "Börü Turbo Modu yalnızca AC adaptör bağlıyken etkinleştirilebilir; pil modunda reddedildi.",
+                state,
+            )
+
+    prev_throttled = list(state.get("throttled_services") or [])
+
+    if profile == "arm":
+        arm_cfg = cfg["arm"]
+        apply_nvidia_power_control(str(arm_cfg.get("nvidia_rtd3", "auto")))
+        apply_pcie_aspm(str(arm_cfg.get("pcie_aspm", "powersupersave")))
+        apply_boost(bool(arm_cfg.get("boost", False)))
+        apply_governor_and_epp(str(arm_cfg.get("governor", "powersave")), str(arm_cfg.get("epp", "power")))
+        keep = select_arm_online_cpus(
+            int(arm_cfg.get("max_online_physical_cores", 2)),
+            int(arm_cfg.get("min_online_physical_cores", 2)),
+            bool(arm_cfg.get("park_smt", True)),
+        )
+        apply_cpu_online(keep_online=keep, bring_all_online=False)
+        apply_platform_profile(str(arm_cfg.get("platform_profile", "low-power")))
+        throttled = manage_services(True, list(arm_cfg.get("throttle_services", [])), prev_throttled)
+        apply_ryzenadj(arm_cfg.get("ryzenadj", {}), notes)
+
+    elif profile == "balanced":
+        bal_cfg = cfg["balanced"]
+        apply_cpu_online(keep_online=None, bring_all_online=True)
+        apply_nvidia_power_control(str(bal_cfg.get("nvidia_rtd3", "auto")))
+        apply_pcie_aspm(str(bal_cfg.get("pcie_aspm", "default")))
+        apply_boost(bool(bal_cfg.get("boost", True)))
+        apply_governor_and_epp(
+            str(bal_cfg.get("governor", "schedutil")),
+            str(bal_cfg.get("epp", "balance_performance")),
+        )
+        apply_platform_profile(str(bal_cfg.get("platform_profile", "balanced")))
+        throttled = manage_services(False, [], prev_throttled)
+        apply_ryzenadj(bal_cfg.get("ryzenadj", {}), notes)
+
+    else:  # turbo
+        turbo_cfg = cfg["turbo"]
+        apply_cpu_online(keep_online=None, bring_all_online=True)
+        nv_touched = apply_nvidia_power_control(str(turbo_cfg.get("nvidia_rtd3", "on")))
+        apply_pcie_aspm(str(turbo_cfg.get("pcie_aspm", "performance")))
+        apply_boost(bool(turbo_cfg.get("boost", True)))
+        apply_governor_and_epp(
+            str(turbo_cfg.get("governor", "performance")),
+            str(turbo_cfg.get("epp", "performance")),
+        )
+        apply_platform_profile(str(turbo_cfg.get("platform_profile", "performance")))
+        throttled = manage_services(False, [], prev_throttled)
+        apply_ryzenadj(turbo_cfg.get("ryzenadj", {}), notes)
+
+        if nv_touched and shutil.which("nvidia-smi"):
+            run_cmd(["nvidia-smi", "-pm", "1"], timeout=3.0)
+            rc_lim, lim_out, _ = run_cmd(
+                ["nvidia-smi", "--query-gpu=power.max_limit", "--format=csv,noheader,nounits"],
+                timeout=3.0,
+            )
+            if rc_lim == 0 and lim_out:
+                first_lim = lim_out.splitlines()[0].strip()
+                try:
+                    max_w = int(float(first_lim))
+                    if max_w > 0:
+                        run_cmd(["nvidia-smi", "-pl", str(max_w)], timeout=3.0)
+                except ValueError:
+                    pass
+
+    new_state = dict(state)
+    new_state["profile"] = profile
+    new_state["throttled_services"] = throttled
+    new_state["last_applied"] = now_iso()
+    new_state["notes"] = notes
+    return True, f"Guc profili '{profile}' uygulandi.", new_state
+
+
+def load_saved_state(default_cfg: dict[str, Any]) -> dict[str, Any]:
+    for candidate in (RUN_STATE_PATH, VAR_STATE_PATH):
+        p = Path(candidate)
+        if p.exists():
+            try:
+                data = json.loads(p.read_text(encoding="utf-8"))
+                if isinstance(data, dict):
+                    return data
+            except (OSError, json.JSONDecodeError):
+                pass
+    power = detect_power_supply()
+    initial_profile = (
+        str(default_cfg.get("default_ac_profile", "balanced"))
+        if power["ac_online"]
+        else str(default_cfg.get("default_battery_profile", "arm"))
+    )
+    return {
+        "profile": initial_profile,
+        "auto_switch": bool(default_cfg.get("auto_switch", True)),
+        "throttled_services": [],
+        "last_applied": None,
+        "notes": [],
+    }
+
+
+def save_state(state: dict[str, Any]) -> None:
+    payload = json.dumps(state, indent=2, ensure_ascii=False) + "\n"
+    for target in (RUN_STATE_PATH, VAR_STATE_PATH):
+        p = Path(target)
+        try:
+            p.parent.mkdir(parents=True, exist_ok=True)
+            tmp = p.with_suffix(".tmp")
+            tmp.write_text(payload, encoding="utf-8")
+            os.replace(tmp, p)
+        except OSError:
+            pass
+
+
+def is_peer_authorized(conn: socket.socket) -> bool:
+    try:
+        ucred = conn.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i"))
+        _, uid, gid = struct.unpack("3i", ucred)
+    except OSError:
+        return False
+
+    if uid == 0:
+        return True
+    try:
+        wheel = grp.getgrnam("wheel")
+        if gid == wheel.gr_gid:
+            return True
+        user_name = pwd.getpwuid(uid).pw_name
+        return user_name in wheel.gr_mem
+    except KeyError:
+        return False
+
+
+class PowerDaemon:
+    def __init__(self, config_path: str) -> None:
+        self.config_path = config_path
+        self.cfg = load_config(config_path)
+        self.state = load_saved_state(self.cfg)
+        self.lock = threading.Lock()
+        self.stop_event = threading.Event()
+        self.wake_event = threading.Event()
+        self.last_ac_online: bool | None = None
+        self.sock: socket.socket | None = None
+
+    def apply_initial(self) -> None:
+        with self.lock:
+            power = detect_power_supply()
+            self.last_ac_online = bool(power["ac_online"])
+            target = str(self.state.get("profile", "balanced"))
+            if not power["ac_online"] and self.state.get("auto_switch", True):
+                target = str(self.cfg.get("default_battery_profile", "arm"))
+            elif target == "turbo" and not power["ac_online"]:
+                target = "arm"
+            ok, _, new_state = apply_profile(target, self.cfg, self.state)
+            if ok:
+                self.state = new_state
+            save_state(self.state)
+
+    def check_ac_transition(self) -> None:
+        with self.lock:
+            power = detect_power_supply()
+            ac_now = bool(power["ac_online"])
+            if self.last_ac_online is None:
+                self.last_ac_online = ac_now
+                return
+            if ac_now == self.last_ac_online:
+                return
+
+            self.last_ac_online = ac_now
+            auto_on = bool(self.state.get("auto_switch", True))
+            cur_profile = str(self.state.get("profile", "balanced"))
+
+            target: str | None = None
+            if not ac_now:
+                if auto_on or cur_profile == "turbo":
+                    target = str(self.cfg.get("default_battery_profile", "arm"))
+            else:
+                if auto_on and cur_profile == "arm":
+                    target = str(self.cfg.get("default_ac_profile", "balanced"))
+
+            if target and target != cur_profile:
+                ok, _, new_state = apply_profile(target, self.cfg, self.state)
+                if ok:
+                    self.state = new_state
+                    save_state(self.state)
+
+    def handle_request(self, req: dict[str, Any], authorized: bool) -> dict[str, Any]:
+        action = str(req.get("action", "")).strip()
+        if action == "status":
+            with self.lock:
+                st = collect_status(
+                    profile=str(self.state.get("profile", "balanced")),
+                    auto_switch=bool(self.state.get("auto_switch", True)),
+                    daemon_running=True,
+                    throttled_services=list(self.state.get("throttled_services") or []),
+                    last_applied=self.state.get("last_applied"),
+                    notes=list(self.state.get("notes") or []),
+                )
+                return {"ok": True, "status": st}
+
+        if action == "notify_ac":
+            self.wake_event.set()
+            return {"ok": True, "message": "AC kontrolu tetiklendi."}
+
+        if not authorized:
+            return {"ok": False, "code": 1, "error": "Yetkisiz istek: root veya wheel grubu gerekir."}
+
+        if action == "set":
+            profile = str(req.get("profile", "")).strip().lower()
+            with self.lock:
+                ok, msg, new_state = apply_profile(profile, self.cfg, self.state)
+                if ok:
+                    self.state = new_state
+                    save_state(self.state)
+                    return {"ok": True, "message": msg, "profile": profile}
+                return {"ok": False, "code": 3, "error": msg}
+
+        if action == "auto":
+            enabled = bool(req.get("enabled", True))
+            with self.lock:
+                self.state["auto_switch"] = enabled
+                save_state(self.state)
+            return {
+                "ok": True,
+                "auto_switch": enabled,
+                "message": f"Otomatik AC/Pil gecisi {'acildi' if enabled else 'kapatildi'}.",
+            }
+
+        return {"ok": False, "code": 2, "error": f"Bilinmeyen islem: {action}"}
+
+    def serve_socket(self) -> None:
+        sock_path = Path(SOCKET_PATH)
+        sock_path.parent.mkdir(parents=True, exist_ok=True)
+        if sock_path.exists():
+            sock_path.unlink()
+
+        srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        srv.bind(str(sock_path))
+        os.chmod(sock_path, 0o666)
+        srv.listen(16)
+        srv.settimeout(1.0)
+        self.sock = srv
+
+        while not self.stop_event.is_set():
+            try:
+                conn, _ = srv.accept()
+            except socket.timeout:
+                continue
+            except OSError:
+                break
+
+            with conn:
+                authorized = is_peer_authorized(conn)
+                try:
+                    raw = conn.recv(8192).decode("utf-8", errors="replace").strip()
+                    req = json.loads(raw) if raw else {}
+                    resp = self.handle_request(req, authorized)
+                except Exception as exc:
+                    resp = {"ok": False, "code": 1, "error": str(exc)}
+                try:
+                    conn.sendall((json.dumps(resp, ensure_ascii=False) + "\n").encode("utf-8"))
+                except OSError:
+                    pass
+
+        try:
+            srv.close()
+        except OSError:
+            pass
+        if sock_path.exists():
+            try:
+                sock_path.unlink()
+            except OSError:
+                pass
+
+    def run_forever(self) -> int:
+        self.apply_initial()
+        sock_thread = threading.Thread(target=self.serve_socket, daemon=True)
+        sock_thread.start()
+
+        poll_interval = float(self.cfg.get("poll_interval_seconds", 2.0))
+        while not self.stop_event.is_set():
+            self.wake_event.wait(timeout=poll_interval)
+            self.wake_event.clear()
+            if not self.stop_event.is_set():
+                self.check_ac_transition()
+
+        sock_thread.join(timeout=2.0)
+        return 0
+
+
+def parse_args(argv: list[str]) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        prog="boru-powerd",
+        description="Boru OS Guc, Termal ve Performans Daemon Motoru",
+    )
+    parser.add_argument("--foreground", action="store_true", help="Daemon'i on planda calistir")
+    parser.add_argument("--once", action="store_true", help="Baslangic profilini tek sefer uygula ve cik")
+    parser.add_argument("--check-config", action="store_true", help="Yapilandirma dosyasini dogrula ve cik")
+    parser.add_argument("--status-json", action="store_true", help="Mevcut telemetri durumunu JSON olarak bas")
+    parser.add_argument("--config", default=DEFAULT_CONFIG_PATH, help="power.conf dosya yolu")
+    return parser.parse_args(argv)
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parse_args(argv if argv is not None else sys.argv[1:])
+
+    try:
+        cfg = load_config(args.config)
+    except Exception as exc:
+        print(f"[boru-powerd] Yapilandirma hatasi: {exc}", file=sys.stderr)
+        return 1
+
+    if args.check_config:
+        print(json.dumps({"ok": True, "config": args.config, "profiles": ["arm", "balanced", "turbo"]}))
+        return 0
+
+    if args.status_json:
+        state = load_saved_state(cfg)
+        st = collect_status(
+            profile=str(state.get("profile", "balanced")),
+            auto_switch=bool(state.get("auto_switch", True)),
+            daemon_running=Path(SOCKET_PATH).exists(),
+            throttled_services=list(state.get("throttled_services") or []),
+            last_applied=state.get("last_applied"),
+            notes=list(state.get("notes") or []),
+        )
+        print(json.dumps(st, indent=2, ensure_ascii=False))
+        return 0
+
+    daemon = PowerDaemon(args.config)
+    if args.once:
+        daemon.apply_initial()
+        return 0
+
+    def _on_stop(_signum: int, _frame: Any) -> None:
+        daemon.stop_event.set()
+        daemon.wake_event.set()
+
+    def _on_ac(_signum: int, _frame: Any) -> None:
+        daemon.wake_event.set()
+
+    signal.signal(signal.SIGTERM, _on_stop)
+    signal.signal(signal.SIGINT, _on_stop)
+    signal.signal(signal.SIGUSR1, _on_ac)
+
+    return daemon.run_forever()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
