@@ -1,0 +1,8 @@
+[Plymouth Theme]
+Name=Boru Splash
+Description=Boru OS fullscreen minimal boot splash theme
+ModuleName=script
+
+[script]
+ImageDir=/usr/share/plymouth/themes/boru-splash
+ScriptFile=/usr/share/plymouth/themes/boru-splash/boru-splash.script

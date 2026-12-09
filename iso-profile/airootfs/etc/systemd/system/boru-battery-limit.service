@@ -1,0 +1,12 @@
+[Unit]
+Description=Boru OS Battery Charge Limit (80%)
+Documentation=https://www.kernel.org/doc/Documentation/ABI/testing/sysfs-class-power
+After=multi-user.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/bash -c 'shopt -s nullglob; applied=0; for threshold in /sys/class/power_supply/BAT*/charge_control_end_threshold; do if [ -w "$threshold" ]; then if echo 80 > "$threshold" 2>/dev/null; then echo "[boru-battery-limit] Set $threshold to 80%"; applied=$((applied + 1)); else echo "[boru-battery-limit] Hardware rejected write to $threshold"; fi; fi; done; if [ "$applied" -eq 0 ]; then echo "[boru-battery-limit] No supported battery charge threshold interfaces found."; fi'
+
+[Install]
+WantedBy=multi-user.target

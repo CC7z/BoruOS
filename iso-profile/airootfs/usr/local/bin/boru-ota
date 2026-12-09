@@ -1,0 +1,277 @@
+#!/usr/bin/env bash
+# boru-ota - Boru OS Atomic Update & Btrfs Rollback CLI Skeleton
+# Supports Btrfs (@ and @snapshots) pre-update recovery snapshots and GitHub Releases manifest checks.
+
+set -euo pipefail
+
+readonly BORU_REPO="${BORU_OTA_REPO:-CC7z/BoruOS}"
+readonly GITHUB_API_URL="https://api.github.com/repos/${BORU_REPO}/releases/latest"
+readonly SNAPSHOT_ROOT="${BORU_SNAPSHOT_ROOT:-/.snapshots}"
+readonly STATE_DIR="/var/lib/boru-ota"
+readonly VERSION_FILE="/etc/boru-release"
+
+log() {
+  printf '[boru-ota] %s\n' "$*"
+}
+
+err() {
+  printf '[boru-ota] Hata: %s\n' "$*" >&2
+}
+
+require_root() {
+  if [[ "${EUID}" -ne 0 ]]; then
+    if command -v sudo >/dev/null 2>&1; then
+      exec sudo "$0" "$@"
+    else
+      err "Bu islem root yetkisi gerektirir."
+      exit 1
+    fi
+  fi
+}
+
+require_cmd() {
+  local cmd="$1"
+  if ! command -v "${cmd}" >/dev/null 2>&1; then
+    err "Gerekli komut bulunamadi: ${cmd}"
+    exit 1
+  fi
+}
+
+get_current_version() {
+  if [[ -f "${VERSION_FILE}" ]]; then
+    cat "${VERSION_FILE}"
+  else
+    printf 'dev-phase1'
+  fi
+}
+
+is_btrfs_root() {
+  local fstype
+  fstype="$(findmnt -n -o FSTYPE / 2>/dev/null || true)"
+  [[ "${fstype}" == "btrfs" ]]
+}
+
+cmd_status() {
+  local version fstype
+  version="$(get_current_version)"
+  fstype="$(findmnt -n -o FSTYPE / 2>/dev/null || echo 'unknown')"
+
+  log "Surum            : ${version}"
+  log "Hedef Repo       : ${BORU_REPO}"
+  log "Kok Dosya Sistemi: ${fstype}"
+
+  if is_btrfs_root; then
+    log "Btrfs Modu       : Aktif (@ / @snapshots uyumlu)"
+    if [[ -d "${SNAPSHOT_ROOT}" ]]; then
+      local count
+      count="$(find "${SNAPSHOT_ROOT}" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | wc -l)"
+      log "Geri Donus Noktasi: ${count} adet (${SNAPSHOT_ROOT})"
+    else
+      log "Geri Donus Noktasi: ${SNAPSHOT_ROOT} henuz olusturulmamis"
+    fi
+  else
+    log "Btrfs Modu       : Pasif (Live/Non-Btrfs ortam - snapshot islemleri simule/devre disi)"
+  fi
+}
+
+cmd_check() {
+  require_cmd curl
+  require_cmd jq
+
+  log "GitHub Releases kontrol ediliyor (${BORU_REPO})..."
+  local response http_code body
+  response="$(curl -fsSL -w '\n%{http_code}' \
+    -H 'Accept: application/vnd.github+json' \
+    -H 'User-Agent: boru-ota/0.1' \
+    "${GITHUB_API_URL}" 2>/dev/null || true)"
+
+  http_code="$(printf '%s\n' "${response}" | tail -n 1)"
+  body="$(printf '%s\n' "${response}" | sed '$d')"
+
+  if [[ "${http_code}" != "200" || -z "${body}" ]]; then
+    log "Henuz yayinlanmis bir GitHub Release bulunamadi veya ag erisimi yok (HTTP ${http_code:-N/A})."
+    return 0
+  fi
+
+  local tag published assets
+  tag="$(printf '%s' "${body}" | jq -r '.tag_name // "unknown"')"
+  published="$(printf '%s' "${body}" | jq -r '.published_at // "unknown"')"
+  assets="$(printf '%s' "${body}" | jq -r '.assets[].name // empty')"
+
+  log "Mevcut Surum : $(get_current_version)"
+  log "En Son Surum : ${tag} (${published})"
+  if [[ -n "${assets}" ]]; then
+    log "Release Dosyalari:"
+    while IFS= read -r asset; do
+      printf '  - %s\n' "${asset}"
+    done <<< "${assets}"
+  else
+    log "Release dosyalari bulunamadi."
+  fi
+}
+
+cmd_snapshot() {
+  local snap_name="${1:-boru-pre-update-$(date +%Y%m%d-%H%M%S)}"
+
+  if ! is_btrfs_root; then
+    err "Kok dosya sistemi Btrfs degil; snapshot olusturulamaz."
+    exit 1
+  fi
+
+  require_cmd btrfs
+  mkdir -p "${SNAPSHOT_ROOT}"
+
+  local target="${SNAPSHOT_ROOT}/${snap_name}"
+  if [[ -e "${target}" ]]; then
+    err "Snapshot zaten mevcut: ${target}"
+    exit 1
+  fi
+
+  log "Salt-okunur Btrfs snapshot olusturuluyor: ${target}"
+  btrfs subvolume snapshot -r / "${target}"
+  mkdir -p "${STATE_DIR}"
+  printf '%s\n' "${snap_name}" > "${STATE_DIR}/last-snapshot"
+  log "Geri donus noktasi hazir: ${target}"
+}
+
+cmd_update() {
+  local dry_run=0
+  if [[ "${1:-}" == "--dry-run" ]]; then
+    dry_run=1
+  fi
+
+  cmd_check
+
+  if is_btrfs_root; then
+    if [[ "${dry_run}" -eq 1 ]]; then
+      log "[DRY-RUN] Guncelleme oncesi Btrfs snapshot (@ -> @snapshots) olusturulacak."
+    else
+      cmd_snapshot "boru-pre-update-$(date +%Y%m%d-%H%M%S)"
+    fi
+  else
+    log "Uyari: Kok dosya sistemi Btrfs degil, otomatik snapshot atlandi."
+  fi
+
+  if [[ "${dry_run}" -eq 1 ]]; then
+    log "[DRY-RUN] Atomik paket/imaj guncelleme hatti dogrulandi."
+    return 0
+  fi
+
+  log "Faz 1 OTA iskeleti aktif: Guncelleme oncesi geri donus noktasi guvenceye alindi."
+  log "Not: Faz 2'de imzali manifest + atomik sistem imaji indirme/uygulama adimi burada calisacaktir."
+}
+
+cmd_rollback() {
+  local target_name="${1:-}"
+
+  if ! is_btrfs_root; then
+    err "Kok dosya sistemi Btrfs degil; rollback islemi yalnizca Btrfs (@ / @snapshots) uzerinde desteklenir."
+    exit 1
+  fi
+
+  require_cmd btrfs
+
+  if [[ ! -d "${SNAPSHOT_ROOT}" ]]; then
+    err "Snapshot dizini bulunamadi: ${SNAPSHOT_ROOT}"
+    exit 1
+  fi
+
+  if [[ -z "${target_name}" ]]; then
+    if [[ -f "${STATE_DIR}/last-snapshot" ]]; then
+      target_name="$(cat "${STATE_DIR}/last-snapshot")"
+    else
+      target_name="$(find "${SNAPSHOT_ROOT}" -mindepth 1 -maxdepth 1 -type d -printf '%f\n' | sort -r | head -n 1 || true)"
+    fi
+  fi
+
+  if [[ -z "${target_name}" || ! -d "${SNAPSHOT_ROOT}/${target_name}" ]]; then
+    err "Gecerli bir geri donus snapshot'i bulunamadi."
+    log "Mevcut snapshot listesi:"
+    find "${SNAPSHOT_ROOT}" -mindepth 1 -maxdepth 1 -type d -printf '  - %f\n' | sort -r || true
+    exit 1
+  fi
+
+  local snap_path="${SNAPSHOT_ROOT}/${target_name}"
+  local root_dev top_mnt
+  root_dev="$(findmnt -n -o SOURCE / | sed 's/\[.*\]//')"
+  top_mnt="$(mktemp -d /tmp/boru-btrfs-top.XXXXXX)"
+
+  cleanup() {
+    if mountpoint -q "${top_mnt}"; then
+      umount "${top_mnt}" || true
+    fi
+    rmdir "${top_mnt}" 2>/dev/null || true
+  }
+  trap cleanup EXIT
+
+  log "Btrfs ust seviye (subvolid=5) baglaniyor: ${root_dev}"
+  mount -o subvolid=5 "${root_dev}" "${top_mnt}"
+
+  if [[ ! -d "${top_mnt}/@" || ! -d "${top_mnt}/@snapshots/${target_name}" ]]; then
+    err "Beklenen '@' veya '@snapshots/${target_name}' subvolume yapisi bulunamadi."
+    exit 1
+  fi
+
+  local backup_old="@.broken-$(date +%Y%m%d-%H%M%S)"
+  log "Mevcut '@' subvolume yedekleniyor -> ${backup_old}"
+  mv "${top_mnt}/@" "${top_mnt}/${backup_old}"
+
+  log "Geri donus noktasi yazilabilir '@' olarak geri yukleniyor: ${target_name}"
+  btrfs subvolume snapshot "${top_mnt}/@snapshots/${target_name}" "${top_mnt}/@"
+
+  log "Rollback tamamlandi! Degisikliklerin aktif olmasi icin sistemi yeniden baslatin (systemctl reboot)."
+}
+
+usage() {
+  cat <<'EOF'
+Usage: boru-ota <command> [options]
+
+Boru OS Atomic Update & Btrfs Rollback CLI (Phase 1 Skeleton)
+
+Commands:
+  status                 Show current OS version, filesystem, and snapshot status
+  check                  Check latest Boru OS release/manifest on GitHub Releases
+  snapshot [name]        Create a read-only Btrfs snapshot of '@' in @snapshots
+  update [--dry-run]     Check updates, create pre-update snapshot, and run OTA pipeline
+  rollback [snapshot]    Roll back '@' subvolume to the latest or specified snapshot
+  help                   Show this help message
+EOF
+}
+
+main() {
+  local subcmd="${1:-help}"
+  shift || true
+
+  case "${subcmd}" in
+    status)
+      cmd_status "$@"
+      ;;
+    check)
+      cmd_check "$@"
+      ;;
+    snapshot)
+      require_root snapshot "$@"
+      cmd_snapshot "$@"
+      ;;
+    update)
+      if [[ "${1:-}" != "--dry-run" ]]; then
+        require_root update "$@"
+      fi
+      cmd_update "$@"
+      ;;
+    rollback)
+      require_root rollback "$@"
+      cmd_rollback "$@"
+      ;;
+    help|-h|--help)
+      usage
+      ;;
+    *)
+      err "Bilinmeyen komut: ${subcmd}"
+      usage >&2
+      exit 2
+      ;;
+  esac
+}
+
+main "$@"

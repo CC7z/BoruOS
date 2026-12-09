@@ -1,0 +1,89 @@
+#!/usr/bin/env bash
+# boru-dontpress - One-click Competitive Mode (UEFI BootNext -> Windows Boot Manager)
+# Finds the Windows Boot Manager hex ID via efibootmgr, sets --bootnext, and reboots immediately.
+
+set -euo pipefail
+
+DRY_RUN=0
+
+usage() {
+  cat <<'EOF'
+Usage: boru-dontpress [--dry-run] [--help]
+
+One-click UEFI reboot into Windows Boot Manager (Competitive Mode).
+  --dry-run   Detect Windows Boot Manager and print actions without rebooting
+  -h, --help  Show this help message
+EOF
+}
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --dry-run)
+      DRY_RUN=1
+      shift
+      ;;
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    *)
+      echo "[boru-dontpress] Hata: Bilinmeyen parametre: $1" >&2
+      usage >&2
+      exit 2
+      ;;
+  esac
+done
+
+# Ensure UEFI environment
+if [[ ! -d /sys/firmware/efi ]]; then
+  echo "[boru-dontpress] Hata: Sistem UEFI modunda baslatilmamis (/sys/firmware/efi bulunamadi)." >&2
+  exit 1
+fi
+
+# Ensure efibootmgr is installed
+if ! command -v efibootmgr >/dev/null 2>&1; then
+  echo "[boru-dontpress] Hata: 'efibootmgr' komutu bulunamadi." >&2
+  exit 1
+fi
+
+# Elevate privileges automatically if needed
+if [[ "${EUID}" -ne 0 ]]; then
+  if command -v sudo >/dev/null 2>&1; then
+    if [[ "${DRY_RUN}" -eq 1 ]]; then
+      exec sudo "$0" --dry-run
+    else
+      exec sudo "$0"
+    fi
+  else
+    echo "[boru-dontpress] Hata: Bu komut root yetkisi gerektirir." >&2
+    exit 1
+  fi
+fi
+
+# Parse efibootmgr output for Windows Boot Manager hex entry (BootXXXX)
+WIN_ENTRY="$(efibootmgr | grep -iE 'Windows Boot Manager' | head -n 1 || true)"
+
+if [[ -z "${WIN_ENTRY}" ]]; then
+  echo "[boru-dontpress] Uyari: UEFI boot girdilerinde 'Windows Boot Manager' bulunamadi." >&2
+  echo "[boru-dontpress] Mevcut UEFI girdileri:" >&2
+  efibootmgr >&2
+  exit 1
+fi
+
+WIN_HEX="$(printf '%s\n' "${WIN_ENTRY}" | sed -nE 's/^Boot([0-9A-Fa-f]{4}).*/\1/p')"
+
+if [[ -z "${WIN_HEX}" ]]; then
+  echo "[boru-dontpress] Hata: Windows Boot Manager hex numarasi ayristirilamadi: ${WIN_ENTRY}" >&2
+  exit 1
+fi
+
+echo "[boru-dontpress] Windows Boot Manager bulundu: Boot${WIN_HEX}"
+
+if [[ "${DRY_RUN}" -eq 1 ]]; then
+  echo "[boru-dontpress] [DRY-RUN] Calistirilacak: efibootmgr --bootnext ${WIN_HEX} && systemctl reboot"
+  exit 0
+fi
+
+efibootmgr --bootnext "${WIN_HEX}" >/dev/null
+echo "[boru-dontpress] BootNext=${WIN_HEX} ayarlandi. Sistem yeniden baslatiliyor..."
+exec systemctl reboot

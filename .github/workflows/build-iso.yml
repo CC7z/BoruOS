@@ -1,0 +1,92 @@
+name: Build Boru OS ISO
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  build-iso:
+    name: Build Boru OS x86_64 ISO
+    runs-on: ubuntu-latest
+    container:
+      image: archlinux:latest
+      options: --privileged
+
+    steps:
+      - name: Checkout BoruOS repository
+        uses: actions/checkout@v4
+
+      - name: Initialize pacman and install archiso
+        run: |
+          set -euo pipefail
+          pacman-key --init
+          pacman-key --populate archlinux
+          pacman -Sy --noconfirm archlinux-keyring
+          pacman -Syu --noconfirm archiso
+
+      - name: Assemble Boru OS archiso profile
+        run: |
+          set -euo pipefail
+          PROFILE_DIR="/tmp/boru-profile"
+          rm -rf "${PROFILE_DIR}"
+          mkdir -p "${PROFILE_DIR}"
+
+          # Base releng template
+          cp -a /usr/share/archiso/configs/releng/. "${PROFILE_DIR}/"
+
+          # Overlay Boru OS custom profile
+          cp -af "${GITHUB_WORKSPACE}/iso-profile/." "${PROFILE_DIR}/"
+
+          # Ensure executable permissions on custom scripts
+          chmod 755 \
+            "${PROFILE_DIR}/airootfs/root/customize_airootfs.sh" \
+            "${PROFILE_DIR}/airootfs/usr/local/bin/boru-dontpress" \
+            "${PROFILE_DIR}/airootfs/usr/local/bin/boru-ota"
+
+          # Enable Plymouth fullscreen splash kernel parameters on UEFI & BIOS boot entries
+          if [ -d "${PROFILE_DIR}/efiboot/loader/entries" ]; then
+            for entry in "${PROFILE_DIR}"/efiboot/loader/entries/*.conf; do
+              if [ -f "${entry}" ] && ! grep -q "splash" "${entry}"; then
+                sed -i '/^options / s/$/ quiet splash loglevel=3 rd.udev.log_level=3 vt.global_cursor_default=0/' "${entry}"
+              fi
+            done
+          fi
+
+          if [ -d "${PROFILE_DIR}/syslinux" ]; then
+            for cfg in "${PROFILE_DIR}"/syslinux/*.cfg; do
+              if [ -f "${cfg}" ] && grep -q "APPEND " "${cfg}" && ! grep -q "splash" "${cfg}"; then
+                sed -i '/APPEND / s/$/ quiet splash loglevel=3 rd.udev.log_level=3 vt.global_cursor_default=0/' "${cfg}"
+              fi
+            done
+          fi
+
+      - name: Build ISO with mkarchiso
+        run: |
+          set -euo pipefail
+          WORK_DIR="/tmp/archiso-work"
+          OUT_DIR="${GITHUB_WORKSPACE}/out"
+          rm -rf "${WORK_DIR}" "${OUT_DIR}"
+          mkdir -p "${OUT_DIR}"
+
+          mkarchiso -v -w "${WORK_DIR}" -o "${OUT_DIR}" /tmp/boru-profile
+
+          # Generate SHA256 checksum for the resulting ISO
+          (
+            cd "${OUT_DIR}"
+            sha256sum *.iso > SHA256SUMS
+            ls -lh
+          )
+
+      - name: Upload BoruOS ISO artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: BoruOS-x86_64-ISO
+          path: |
+            out/*.iso
+            out/SHA256SUMS
+          retention-days: 14

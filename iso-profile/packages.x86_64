@@ -1,0 +1,42 @@
+# Boru OS - Minimal Pure Arch Linux Package List (x86_64)
+# No desktop environment (GNOME/KDE), no legacy Xorg drivers, no live bloat.
+
+# Core System & Kernel
+base
+linux
+linux-firmware
+
+# CPU Microcode (Universal Modern Hardware Support)
+amd-ucode
+intel-ucode
+
+# Archiso Live Boot Requirements
+mkinitcpio
+mkinitcpio-archiso
+syslinux
+
+# Bootloader & UEFI Management
+efibootmgr
+
+# Networking
+networkmanager
+
+# Modern Audio Stack (PipeWire)
+pipewire
+pipewire-pulse
+wireplumber
+
+# Fullscreen Boot Splash
+plymouth
+
+# Storage & Memory Optimization
+btrfs-progs
+zram-generator
+
+# Development & Core CLI Utilities
+base-devel
+git
+sudo
+nano
+curl
+jq
