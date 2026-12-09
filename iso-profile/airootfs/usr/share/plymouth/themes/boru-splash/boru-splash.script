@@ -1,6 +1,6 @@
 # Boru OS - Fullscreen Minimal Plymouth Boot Splash Script
-# Dynamically adapts to any display resolution on a pure black (#000000) canvas.
-# Supports custom fullscreen/scaled logo.png or falls back seamlessly to a white geometric emblem.
+# Renders the centered aspect-ratio-preserved Boru emblem on pure black (#000000)
+# with a smooth fade-in from darkness and continuous breathing glow animation.
 
 # 1. Pure Black (#000000) Background
 Window.SetBackgroundTopColor(0.0, 0.0, 0.0);
@@ -14,14 +14,14 @@ screen.half_h = screen.height / 2;
 # Global animation state
 global.time = 0.0;
 global.progress = 0.0;
+global.fade_duration = 1.6;
 
-# 2. Load logo.png (if present) and scale dynamically to fit fullscreen proportions,
-#    otherwise render a crisp white geometric Boru emblem & wordmark placeholder.
+# 2. Load high-resolution logo.png and scale dynamically while preserving aspect ratio
 logo.raw = Image("logo.png");
 logo.sprite = Sprite();
+logo.sprite.SetOpacity(0.0);
 
 if (logo.raw) {
-    # Scale image to cover/fit fullscreen cleanly while preserving aspect ratio
     raw_w = logo.raw.GetWidth();
     raw_h = logo.raw.GetHeight();
 
@@ -35,46 +35,34 @@ if (logo.raw) {
         }
         target_w = Math.Int(raw_w * scale);
         target_h = Math.Int(raw_h * scale);
+        if (target_w < 1) { target_w = 1; }
+        if (target_h < 1) { target_h = 1; }
         logo.scaled = logo.raw.Scale(target_w, target_h);
     } else {
         logo.scaled = logo.raw.Scale(screen.width, screen.height);
     }
 
     logo.sprite.SetImage(logo.scaled);
-    logo.sprite.SetX(screen.half_w - (logo.scaled.GetWidth() / 2));
-    logo.sprite.SetY(screen.half_h - (logo.scaled.GetHeight() / 2));
+    logo.sprite.SetX(Math.Int((screen.width - logo.scaled.GetWidth()) / 2));
+    logo.sprite.SetY(Math.Int((screen.height - logo.scaled.GetHeight()) / 2));
     logo.sprite.SetZ(10);
 } else {
-    # Placeholder geometric white wolf/crest emblem + wordmark (fault-tolerant without PNG assets)
-    emblem_base = Image.Text("/\\  /\\\n\\ \\/ /\n \\  / \n  \\/  ", 1.0, 1.0, 1.0, 1.0, "Monospace Bold 28");
-    emblem_scale_h = Math.Int(screen.height * 0.22);
-    if (emblem_base.GetHeight() > 0) {
-        emblem_ratio = emblem_scale_h / emblem_base.GetHeight();
-        emblem_scale_w = Math.Int(emblem_base.GetWidth() * emblem_ratio);
-        emblem.scaled = emblem_base.Scale(emblem_scale_w, emblem_scale_h);
-    } else {
-        emblem.scaled = emblem_base;
-    }
-
-    logo.sprite.SetImage(emblem.scaled);
-    logo.sprite.SetX(screen.half_w - (emblem.scaled.GetWidth() / 2));
-    logo.sprite.SetY(screen.half_h - (emblem.scaled.GetHeight() / 2) - Math.Int(screen.height * 0.04));
+    # Fallback minimal vector text placeholder if logo.png is unavailable
+    title.raw = Image.Text("B O R U   O S", 1.0, 1.0, 1.0, 1.0, "Sans Bold 24");
+    logo.sprite.SetImage(title.raw);
+    logo.sprite.SetX(Math.Int(screen.half_w - (title.raw.GetWidth() / 2)));
+    logo.sprite.SetY(Math.Int(screen.half_h - (title.raw.GetHeight() / 2)));
     logo.sprite.SetZ(10);
-
-    title.raw = Image.Text("B O R U   O S", 1.0, 1.0, 1.0, 1.0, "Sans Bold 20");
-    title.sprite = Sprite(title.raw);
-    title.sprite.SetX(screen.half_w - (title.raw.GetWidth() / 2));
-    title.sprite.SetY(logo.sprite.GetY() + emblem.scaled.GetHeight() + Math.Int(screen.height * 0.03));
-    title.sprite.SetZ(10);
 }
 
 # 3. Subtle Minimal Progress Indicator Bar (proportional to screen resolution)
-bar.max_width = Math.Int(screen.width * 0.24);
-bar.height = 3;
-bar.y = Math.Int(screen.height * 0.84);
-bar.x = screen.half_w - (bar.max_width / 2);
+bar.max_width = Math.Int(screen.width * 0.20);
+if (bar.max_width < 80) { bar.max_width = 80; }
+bar.height = Math.Int(screen.height * 0.0025);
+if (bar.height < 2) { bar.height = 2; }
+bar.y = Math.Int(screen.height * 0.90);
+bar.x = Math.Int(screen.half_w - (bar.max_width / 2));
 
-# Create a 1x1 white pixel via text block fallback or scaled bar
 bar.pixel = Image.Text(" ", 1.0, 1.0, 1.0, 1.0, "Sans 1");
 bar.fill_sprite = Sprite();
 bar.fill_sprite.SetX(bar.x);
@@ -85,59 +73,59 @@ bar.fill_sprite.SetOpacity(0.0);
 # Status message sprite (for boot messages / LUKS prompts)
 status.sprite = Sprite();
 status.sprite.SetZ(30);
+status.sprite.SetOpacity(0.0);
 
-# 4. Smooth Breathing / Glow Animation Callback
+# 4. Smooth Fade-In from Darkness + Breathing Glow Refresh Callback (~50 Hz)
 fun refresh_callback() {
-    global.time += 0.05;
+    global.time += 0.02;
 
-    # Smooth sinusoidal breathing pulse modulated by boot progress
-    # Range: ~0.45 to 1.00 opacity
-    pulse = 0.72 + (0.28 * Math.Sin(global.time * 1.4));
-    boost = global.progress * 0.15;
-    opacity = pulse + boost;
-    if (opacity > 1.0) {
-        opacity = 1.0;
-    }
-    if (opacity < 0.35) {
-        opacity = 0.35;
-    }
+    # Smoothstep fade-in envelope from 0.0 (pure darkness) to 1.0
+    u = global.time / global.fade_duration;
+    if (u < 0.0) { u = 0.0; }
+    if (u > 1.0) { u = 1.0; }
+    fade = u * u * (3.0 - (2.0 * u));
+
+    # Continuous sinusoidal breathing modulation (range ~0.62 to 1.00)
+    breathe = 0.81 + (0.19 * Math.Sin((global.time * 1.7) - 1.5707963));
+    progress_boost = global.progress * 0.10;
+
+    opacity = fade * (breathe + progress_boost);
+    if (opacity > 1.0) { opacity = 1.0; }
+    if (opacity < 0.0) { opacity = 0.0; }
 
     logo.sprite.SetOpacity(opacity);
-    if (title.sprite) {
-        title.sprite.SetOpacity(opacity * 0.9);
+
+    if (global.progress > 0.0) {
+        bar_opacity = fade * (0.28 + (0.62 * global.progress));
+        if (bar_opacity > 1.0) { bar_opacity = 1.0; }
+        bar.fill_sprite.SetOpacity(bar_opacity);
     }
 }
 Plymouth.SetRefreshFunction(refresh_callback);
 
 # 5. Boot Progress Callback
 fun progress_callback(duration, progress) {
-    if (progress < 0.0) {
-        progress = 0.0;
-    }
-    if (progress > 1.0) {
-        progress = 1.0;
-    }
+    if (progress < 0.0) { progress = 0.0; }
+    if (progress > 1.0) { progress = 1.0; }
     global.progress = progress;
 
     fill_w = Math.Int(bar.max_width * progress);
-    if (fill_w < 1) {
-        fill_w = 1;
-    }
+    if (fill_w < 1) { fill_w = 1; }
 
     if (bar.pixel) {
         bar.scaled = bar.pixel.Scale(fill_w, bar.height);
         bar.fill_sprite.SetImage(bar.scaled);
-        bar.fill_sprite.SetOpacity(0.35 + (0.65 * progress));
     }
 }
 Plymouth.SetBootProgressFunction(progress_callback);
 
 # 6. Message & Password Prompt Callbacks
 fun message_callback(text) {
-    msg_img = Image.Text(text, 0.85, 0.85, 0.85, 1.0, "Sans 12");
+    msg_img = Image.Text(text, 0.88, 0.88, 0.88, 1.0, "Sans 12");
     status.sprite.SetImage(msg_img);
-    status.sprite.SetX(screen.half_w - (msg_img.GetWidth() / 2));
-    status.sprite.SetY(Math.Int(screen.height * 0.90));
+    status.sprite.SetX(Math.Int(screen.half_w - (msg_img.GetWidth() / 2)));
+    status.sprite.SetY(Math.Int(screen.height * 0.935));
+    status.sprite.SetOpacity(1.0);
 }
 Plymouth.SetMessageFunction(message_callback);
 

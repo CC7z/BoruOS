@@ -33,10 +33,18 @@ if [[ -d /etc/mkinitcpio.conf.d ]]; then
   done
 fi
 
-# Rebuild initramfs so the plymouth hook and boru-splash theme are embedded
+# 3. Render lossless 1920x1080 PNG from vector SVG for Plymouth before building initramfs
+PLYMOUTH_THEME_DIR="/usr/share/plymouth/themes/boru-splash"
+if command -v rsvg-convert >/dev/null 2>&1 && [[ -f "${PLYMOUTH_THEME_DIR}/logo.svg" ]]; then
+  rsvg-convert -w 1920 -h 1080 \
+    "${PLYMOUTH_THEME_DIR}/logo.svg" \
+    -o "${PLYMOUTH_THEME_DIR}/logo.png"
+fi
+
+# 4. Rebuild initramfs so the plymouth hook and boru-splash theme (with logo.png) are embedded
 if command -v mkinitcpio >/dev/null 2>&1; then
   mkinitcpio -P
 fi
 
-# 3. Record initial Boru OS release identifier
+# 5. Record initial Boru OS release identifier
 printf 'BoruOS-Phase1-%s\n' "$(date +%Y.%m.%d)" > /etc/boru-release

@@ -27,7 +27,7 @@ jobs:
           pacman-key --init
           pacman-key --populate archlinux
           pacman -Sy --noconfirm archlinux-keyring
-          pacman -Syu --noconfirm archiso
+          pacman -Syu --noconfirm archiso librsvg
 
       - name: Assemble Boru OS archiso profile
         run: |
@@ -41,6 +41,12 @@ jobs:
 
           # Overlay Boru OS custom profile
           cp -af "${GITHUB_WORKSPACE}/iso-profile/." "${PROFILE_DIR}/"
+
+          # Render lossless 1920x1080 Plymouth splash PNG from vector SVG
+          PLYMOUTH_DIR="${PROFILE_DIR}/airootfs/usr/share/plymouth/themes/boru-splash"
+          if [ -f "${PLYMOUTH_DIR}/logo.svg" ]; then
+            rsvg-convert -w 1920 -h 1080 "${PLYMOUTH_DIR}/logo.svg" -o "${PLYMOUTH_DIR}/logo.png"
+          fi
 
           # Ensure executable permissions on custom scripts
           chmod 755 \

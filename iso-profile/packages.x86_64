@@ -28,6 +28,7 @@ wireplumber
 
 # Fullscreen Boot Splash
 plymouth
+librsvg
 
 # Storage & Memory Optimization
 btrfs-progs
