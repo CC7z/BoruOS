@@ -1,0 +1,191 @@
+#!/usr/bin/env bash
+# boru-session - Boru OS iGPU-First Wayland (Hyprland) Session Launcher
+
+set -euo pipefail
+
+DRM_SYSFS_DIR="${BORU_DRM_SYSFS_DIR:-/sys/class/drm}"
+
+detect_drm_devices() {
+  local -a igpu_boot=()
+  local -a igpu_other=()
+  local -a dgpu_nvidia=()
+  local -a fallback_other=()
+
+  if [[ -d "${DRM_SYSFS_DIR}" ]]; then
+    local -a cards=()
+    local entry base
+    for entry in "${DRM_SYSFS_DIR}"/card*; do
+      [[ -e "${entry}" ]] || continue
+      base="${entry##*/}"
+      if [[ "${base}" =~ ^card[0-9]+$ ]]; then
+        cards+=("${base}")
+      fi
+    done
+
+    if [[ ${#cards[@]} -gt 0 ]]; then
+      mapfile -t cards < <(printf '%s\n' "${cards[@]}" | sort -V)
+      local card vendor boot_vga dev_path
+      for card in "${cards[@]}"; do
+        dev_path="/dev/dri/${card}"
+        vendor=""
+        boot_vga="0"
+        if [[ -r "${DRM_SYSFS_DIR}/${card}/device/vendor" ]]; then
+          vendor="$(tr '[:upper:]' '[:lower:]' < "${DRM_SYSFS_DIR}/${card}/device/vendor" | tr -d '[:space:]')"
+        fi
+        if [[ -r "${DRM_SYSFS_DIR}/${card}/device/boot_vga" ]]; then
+          boot_vga="$(tr -d '[:space:]' < "${DRM_SYSFS_DIR}/${card}/device/boot_vga")"
+        fi
+
+        case "${vendor}" in
+          0x1002|0x8086)
+            if [[ "${boot_vga}" == "1" ]]; then
+              igpu_boot+=("${dev_path}")
+            else
+              igpu_other+=("${dev_path}")
+            fi
+            ;;
+          0x10de)
+            dgpu_nvidia+=("${dev_path}")
+            ;;
+          *)
+            fallback_other+=("${dev_path}")
+            ;;
+        esac
+      done
+    fi
+  fi
+
+  local -a ordered=("${igpu_boot[@]}" "${igpu_other[@]}" "${dgpu_nvidia[@]}" "${fallback_other[@]}")
+  local joined=""
+  local item
+  for item in "${ordered[@]}"; do
+    if [[ -n "${joined}" ]]; then
+      joined="${joined}:${item}"
+    else
+      joined="${item}"
+    fi
+  done
+  printf '%s\n' "${joined}"
+}
+
+if [[ "${1:-}" == "--detect-drm-only" ]]; then
+  if [[ -n "${AQ_DRM_DEVICES:-}" ]]; then
+    printf 'AQ_DRM_DEVICES=%s\n' "${AQ_DRM_DEVICES}"
+  else
+    printf 'AQ_DRM_DEVICES=%s\n' "$(detect_drm_devices)"
+  fi
+  exit 0
+fi
+
+if [[ -z "${AQ_DRM_DEVICES:-}" ]]; then
+  detected_drm="$(detect_drm_devices)"
+  if [[ -n "${detected_drm}" ]]; then
+    export AQ_DRM_DEVICES="${detected_drm}"
+  fi
+fi
+
+# Wayland & Toolkit Environment
+export XDG_CURRENT_DESKTOP="Hyprland"
+export XDG_SESSION_TYPE="wayland"
+export XDG_SESSION_DESKTOP="Hyprland"
+export MOZ_ENABLE_WAYLAND="1"
+export QT_QPA_PLATFORM="wayland;xcb"
+export QT_AUTO_SCREEN_SCALE_FACTOR="1"
+export QT_WAYLAND_DISABLE_WINDOWDECORATION="1"
+export GDK_BACKEND="wayland,x11,*"
+export SDL_VIDEODRIVER="wayland"
+export CLUTTER_BACKEND="wayland"
+
+if [[ -z "${XDG_RUNTIME_DIR:-}" ]]; then
+  export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+fi
+if [[ ! -d "${XDG_RUNTIME_DIR}" ]]; then
+  mkdir -p "${XDG_RUNTIME_DIR}" 2>/dev/null || true
+  chmod 0700 "${XDG_RUNTIME_DIR}" 2>/dev/null || true
+fi
+
+export XDG_CONFIG_HOME="${XDG_CONFIG_HOME:-${HOME}/.config}"
+export XDG_DATA_HOME="${XDG_DATA_HOME:-${HOME}/.local/share}"
+
+# Resolve & sync active theme (light = Kum Beji default, dark = RAL 7016)
+theme_file="${XDG_CONFIG_HOME}/boru-os/theme"
+if [[ -r "${theme_file}" ]]; then
+  active_theme="$(tr '[:upper:]' '[:lower:]' < "${theme_file}" | tr -d '[:space:]')"
+elif [[ -r "/etc/boru-os/theme/default-theme" ]]; then
+  active_theme="$(tr '[:upper:]' '[:lower:]' < /etc/boru-os/theme/default-theme | tr -d '[:space:]')"
+else
+  active_theme="light"
+fi
+if [[ "${active_theme}" != "dark" ]]; then
+  active_theme="light"
+fi
+export BORU_THEME="${active_theme}"
+
+# Ensure user directories & default theme configs exist
+mkdir -p \
+  "${HOME}/BoruDrop" \
+  "${HOME}/Pictures/Screenshots" \
+  "${XDG_CONFIG_HOME}/boru-os" \
+  "${XDG_CONFIG_HOME}/gtk-3.0" \
+  "${XDG_CONFIG_HOME}/gtk-4.0" \
+  "${XDG_CONFIG_HOME}/foot"
+
+if [[ ! -f "${theme_file}" ]]; then
+  printf '%s\n' "${active_theme}" > "${theme_file}"
+fi
+if [[ ! -f "${XDG_CONFIG_HOME}/gtk-3.0/settings.ini" && -f "/etc/gtk-3.0/settings.ini" ]]; then
+  cp /etc/gtk-3.0/settings.ini "${XDG_CONFIG_HOME}/gtk-3.0/settings.ini"
+fi
+if [[ ! -f "${XDG_CONFIG_HOME}/gtk-3.0/gtk.css" && -f "/etc/boru-os/theme/boru-gtk3.css" ]]; then
+  cp /etc/boru-os/theme/boru-gtk3.css "${XDG_CONFIG_HOME}/gtk-3.0/gtk.css"
+fi
+if [[ ! -f "${XDG_CONFIG_HOME}/gtk-4.0/settings.ini" && -f "/etc/gtk-4.0/settings.ini" ]]; then
+  cp /etc/gtk-4.0/settings.ini "${XDG_CONFIG_HOME}/gtk-4.0/settings.ini"
+fi
+if [[ ! -f "${XDG_CONFIG_HOME}/foot/foot.ini" && -f "/etc/xdg/foot/foot.ini" ]]; then
+  cp /etc/xdg/foot/foot.ini "${XDG_CONFIG_HOME}/foot/foot.ini"
+fi
+
+# Version-aware Hyprland configuration selection (.lua on >= 0.57, .conf on <= 0.56)
+select_hypr_config() {
+  if [[ -n "${BORU_HYPR_CONFIG:-}" && -f "${BORU_HYPR_CONFIG}" ]]; then
+    printf '%s\n' "${BORU_HYPR_CONFIG}"
+    return 0
+  fi
+
+  local minor="0"
+  if command -v Hyprland >/dev/null 2>&1; then
+    local ver_raw
+    ver_raw="$(Hyprland --version 2>/dev/null | head -n 1 || true)"
+    if [[ "${ver_raw}" =~ ([0-9]+)\.([0-9]+) ]]; then
+      local major="${BASH_REMATCH[1]}"
+      minor="${BASH_REMATCH[2]}"
+      if (( major > 0 )); then
+        minor=99
+      fi
+    fi
+  fi
+
+  if (( minor >= 57 )) && [[ -f "/etc/boru-os/hypr/hyprland.lua" ]]; then
+    printf '%s\n' "/etc/boru-os/hypr/hyprland.lua"
+  elif command -v start-hyprland >/dev/null 2>&1 && [[ -f "/etc/boru-os/hypr/hyprland.lua" ]] && (( minor == 0 )); then
+    printf '%s\n' "/etc/boru-os/hypr/hyprland.lua"
+  else
+    printf '%s\n' "/etc/boru-os/hypr/hyprland.conf"
+  fi
+}
+
+HYPR_CFG="$(select_hypr_config)"
+export HYPRLAND_CONFIG="${HYPR_CFG}"
+
+if command -v start-hyprland >/dev/null 2>&1; then
+  LAUNCH_CMD=(start-hyprland -- -c "${HYPR_CFG}")
+else
+  LAUNCH_CMD=(Hyprland -c "${HYPR_CFG}")
+fi
+
+if [[ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ]] && command -v dbus-run-session >/dev/null 2>&1; then
+  exec dbus-run-session -- "${LAUNCH_CMD[@]}"
+fi
+
+exec "${LAUNCH_CMD[@]}"

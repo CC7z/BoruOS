@@ -79,3 +79,24 @@ webkit2gtk-4.1
 # Boru OS Local Technical Typography
 ttf-ibm-plex
 ttf-jetbrains-mono
+
+# Phase 3A: Boru Ecosystem (Hyprland + Quickshell + Gecko + Session)
+hyprland
+xdg-desktop-portal-hyprland
+quickshell
+qt6-wayland
+qt6-5compat
+qt6-svg
+firefox
+wl-clipboard
+cliphist
+playerctl
+brightnessctl
+pamixer
+polkit-gnome
+seatd
+greetd
+grim
+slurp
+foot
+

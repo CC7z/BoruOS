@@ -1,0 +1,24 @@
+:root {
+  color-scheme: light;
+  --boru-canvas: #F2E6D8;
+  --boru-surface: #FAF4EC;
+  --boru-border: #E5D5C3;
+  --boru-surface-subtle: #E5D5C3;
+  --boru-text: #2B3033;
+  --boru-text-muted: #636B70;
+  --boru-ctrl-min: #5E8B7E;
+  --boru-ctrl-max: #D49B35;
+  --boru-ctrl-close: #C84B31;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    color-scheme: dark;
+    --boru-canvas: #2B3033;
+    --boru-surface: #383E42;
+    --boru-border: #4A5156;
+    --boru-surface-subtle: #4A5156;
+    --boru-text: #F2E6D8;
+    --boru-text-muted: #BDB3A7;
+  }
+}

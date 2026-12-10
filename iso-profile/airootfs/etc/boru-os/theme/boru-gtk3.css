@@ -1,5 +1,6 @@
 /* Boru OS GTK3 / WebKitGTK Container Frame Stylesheet
- * Matte Kum Beji (light) and RAL 7016 (dark), hairline borders, zero shadows.
+ * Matte Kum Beji (light) and RAL 7016 (dark), hairline borders, zero elevation effects.
+ * Phase 3A Window Decoration Lock: 20px flat titlebar + top-right 14px circular buttons.
  */
 
 window.boru-shell-window,
@@ -16,15 +17,19 @@ window.boru-shell-window.boru-light.background {
   border: 1px solid #E5D5C3;
 }
 
+headerbar,
+.titlebar,
 headerbar.boru-headerbar {
-  min-height: 40px;
-  padding: 0 12px;
+  min-height: 20px;
+  padding: 0 6px;
   background-color: #383E42;
   background-image: none;
   color: #F2E6D8;
   border-bottom: 1px solid #4A5156;
 }
 
+window.boru-shell-window.boru-light headerbar,
+window.boru-shell-window.boru-light .titlebar,
 window.boru-shell-window.boru-light headerbar.boru-headerbar {
   background-color: #FAF4EC;
   background-image: none;
@@ -33,11 +38,13 @@ window.boru-shell-window.boru-light headerbar.boru-headerbar {
 }
 
 headerbar.boru-headerbar button {
+  min-height: 16px;
+  padding: 1px 8px;
   background-color: #383E42;
   background-image: none;
   color: #F2E6D8;
   border: 1px solid #4A5156;
-  border-radius: 4px;
+  border-radius: 3px;
 }
 
 headerbar.boru-headerbar button:hover {
@@ -55,4 +62,38 @@ window.boru-shell-window.boru-light headerbar.boru-headerbar button {
 window.boru-shell-window.boru-light headerbar.boru-headerbar button:hover {
   background-color: #E5D5C3;
   border-color: #2B3033;
+}
+
+/* Phase 3A: 14px circular top-right window control buttons */
+headerbar button.titlebutton,
+.titlebar button.titlebutton {
+  min-width: 14px;
+  min-height: 14px;
+  padding: 0;
+  margin: 0 3px;
+  border-radius: 9999px;
+  border: none;
+  background-image: none;
+  color: transparent;
+  transition: all 160ms cubic-bezier(0.34, 1.32, 0.64, 1.0);
+}
+
+headerbar button.titlebutton:hover,
+.titlebar button.titlebutton:hover {
+  color: #FAF4EC;
+}
+
+headerbar button.titlebutton.minimize,
+.titlebar button.titlebutton.minimize {
+  background-color: #5E8B7E;
+}
+
+headerbar button.titlebutton.maximize,
+.titlebar button.titlebutton.maximize {
+  background-color: #D49B35;
+}
+
+headerbar button.titlebutton.close,
+.titlebar button.titlebutton.close {
+  background-color: #C84B31;
 }

@@ -1,0 +1,3 @@
+singleton Theme 1.0 Theme.qml
+singleton SystemState 1.0 SystemState.qml
+singleton HyprBridge 1.0 HyprBridge.qml

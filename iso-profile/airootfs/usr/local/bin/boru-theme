@@ -1,0 +1,264 @@
+#!/usr/bin/env bash
+# boru-theme - Boru OS Central Theme Controller (Kum Beji light <-> RAL 7016 dark)
+
+set -euo pipefail
+
+CFG_HOME="${XDG_CONFIG_HOME:-${HOME}/.config}"
+DATA_HOME="${XDG_DATA_HOME:-${HOME}/.local/share}"
+STATE_DIR="${CFG_HOME}/boru-os"
+THEME_FILE="${STATE_DIR}/theme"
+DEFAULT_THEME_FILE="/etc/boru-os/theme/default-theme"
+
+read_theme() {
+  local raw=""
+  if [[ -r "${THEME_FILE}" ]]; then
+    raw="$(tr '[:upper:]' '[:lower:]' < "${THEME_FILE}" | tr -d '[:space:]')"
+  elif [[ -r "${DEFAULT_THEME_FILE}" ]]; then
+    raw="$(tr '[:upper:]' '[:lower:]' < "${DEFAULT_THEME_FILE}" | tr -d '[:space:]')"
+  fi
+  if [[ "${raw}" == "dark" ]]; then
+    printf 'dark\n'
+  else
+    printf 'light\n'
+  fi
+}
+
+write_gecko_palette() {
+  local mode="$1"
+  local target="$2"
+  mkdir -p "$(dirname "${target}")"
+  local tmp="${target}.tmp.$$"
+
+  if [[ "${mode}" == "dark" ]]; then
+    cat > "${tmp}" <<'EOF'
+:root {
+  color-scheme: dark;
+  --boru-canvas: #2B3033;
+  --boru-surface: #383E42;
+  --boru-border: #4A5156;
+  --boru-surface-subtle: #4A5156;
+  --boru-text: #F2E6D8;
+  --boru-text-muted: #BDB3A7;
+  --boru-ctrl-min: #5E8B7E;
+  --boru-ctrl-max: #D49B35;
+  --boru-ctrl-close: #C84B31;
+}
+EOF
+  else
+    cat > "${tmp}" <<'EOF'
+:root {
+  color-scheme: light;
+  --boru-canvas: #F2E6D8;
+  --boru-surface: #FAF4EC;
+  --boru-border: #E5D5C3;
+  --boru-surface-subtle: #E5D5C3;
+  --boru-text: #2B3033;
+  --boru-text-muted: #636B70;
+  --boru-ctrl-min: #5E8B7E;
+  --boru-ctrl-max: #D49B35;
+  --boru-ctrl-close: #C84B31;
+}
+EOF
+  fi
+  mv -f "${tmp}" "${target}"
+}
+
+sync_gtk_settings() {
+  local mode="$1"
+  local prefer_dark="0"
+  [[ "${mode}" == "dark" ]] && prefer_dark="1"
+
+  local ver ini tmp
+  for ver in gtk-3.0 gtk-4.0; do
+    ini="${CFG_HOME}/${ver}/settings.ini"
+    mkdir -p "${CFG_HOME}/${ver}"
+    tmp="${ini}.tmp.$$"
+    cat > "${tmp}" <<EOF
+[Settings]
+gtk-font-name=IBM Plex Sans 10
+gtk-decoration-layout=:minimize,maximize,close
+gtk-application-prefer-dark-theme=${prefer_dark}
+EOF
+    mv -f "${tmp}" "${ini}"
+  done
+}
+
+sync_foot_theme() {
+  local mode="$1"
+  local foot_ini="${CFG_HOME}/foot/foot.ini"
+  mkdir -p "${CFG_HOME}/foot"
+  local tmp="${foot_ini}.tmp.$$"
+
+  if [[ "${mode}" == "dark" ]]; then
+    cat > "${tmp}" <<'EOF'
+[main]
+term=xterm-256color
+font=JetBrains Mono:size=10.5
+pad=10x10 center
+bold-text-in-bright=no
+
+[colors]
+alpha=1.0
+background=2B3033
+foreground=F2E6D8
+cursor=2B3033 F2E6D8
+selection-foreground=2B3033
+selection-background=F2E6D8
+regular0=2B3033
+regular1=D97A73
+regular2=7FB39E
+regular3=D9A76A
+regular4=88AEC7
+regular5=BDB3A7
+regular6=5E8B7E
+regular7=F2E6D8
+bright0=4A5156
+bright1=C84B31
+bright2=7FB39E
+bright3=D49B35
+bright4=88AEC7
+bright5=F2E6D8
+bright6=5E8B7E
+bright7=FAF4EC
+EOF
+  else
+    cat > "${tmp}" <<'EOF'
+[main]
+term=xterm-256color
+font=JetBrains Mono:size=10.5
+pad=10x10 center
+bold-text-in-bright=no
+
+[colors]
+alpha=1.0
+background=F2E6D8
+foreground=2B3033
+cursor=FAF4EC 2B3033
+selection-foreground=FAF4EC
+selection-background=2B3033
+regular0=2B3033
+regular1=8F342E
+regular2=2E5E4E
+regular3=8C5A2B
+regular4=35536B
+regular5=636B70
+regular6=5E8B7E
+regular7=E5D5C3
+bright0=636B70
+bright1=C84B31
+bright2=7FB39E
+bright3=D49B35
+bright4=88AEC7
+bright5=BDB3A7
+bright6=5E8B7E
+bright7=FAF4EC
+EOF
+  fi
+  mv -f "${tmp}" "${foot_ini}"
+}
+
+sync_hyprland_live() {
+  local mode="$1"
+  [[ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ]] || return 0
+  command -v hyprctl >/dev/null 2>&1 || return 0
+
+  if [[ "${mode}" == "dark" ]]; then
+    if hyprctl eval 'hl.config({ general = { col = { active_border = "rgb(BDB3A7)", inactive_border = "rgb(4A5156)" } }, misc = { background_color = "0xFF2B3033" }, group = { col = { border_active = "rgb(BDB3A7)", border_inactive = "rgb(4A5156)", border_locked_active = "rgb(D9A76A)", border_locked_inactive = "rgb(4A5156)" }, groupbar = { text_color = "rgb(F2E6D8)", text_color_inactive = "rgb(BDB3A7)", col = { active = "rgb(383E42)", inactive = "rgb(2B3033)", locked_active = "rgb(4A5156)", locked_inactive = "rgb(2B3033)" } } } })' >/dev/null 2>&1; then
+      return 0
+    fi
+    hyprctl --batch \
+      "keyword general:col.active_border rgb(BDB3A7); keyword general:col.inactive_border rgb(4A5156); keyword misc:background_color 0x2B3033; keyword group:col.border_active rgb(BDB3A7); keyword group:col.border_inactive rgb(4A5156); keyword group:col.border_locked_active rgb(D9A76A); keyword group:groupbar:text_color rgb(F2E6D8); keyword group:groupbar:text_color_inactive rgb(BDB3A7); keyword group:groupbar:col.active rgb(383E42); keyword group:groupbar:col.inactive rgb(2B3033); keyword group:groupbar:col.locked_active rgb(4A5156); keyword group:groupbar:col.locked_inactive rgb(2B3033)" \
+      >/dev/null 2>&1 || true
+  else
+    if hyprctl eval 'hl.config({ general = { col = { active_border = "rgb(636B70)", inactive_border = "rgb(E5D5C3)" } }, misc = { background_color = "0xFFF2E6D8" }, group = { col = { border_active = "rgb(636B70)", border_inactive = "rgb(E5D5C3)", border_locked_active = "rgb(8C5A2B)", border_locked_inactive = "rgb(E5D5C3)" }, groupbar = { text_color = "rgb(2B3033)", text_color_inactive = "rgb(636B70)", col = { active = "rgb(FAF4EC)", inactive = "rgb(F2E6D8)", locked_active = "rgb(E5D5C3)", locked_inactive = "rgb(F2E6D8)" } } } })' >/dev/null 2>&1; then
+      return 0
+    fi
+    hyprctl --batch \
+      "keyword general:col.active_border rgb(636B70); keyword general:col.inactive_border rgb(E5D5C3); keyword misc:background_color 0xF2E6D8; keyword group:col.border_active rgb(636B70); keyword group:col.border_inactive rgb(E5D5C3); keyword group:col.border_locked_active rgb(8C5A2B); keyword group:groupbar:text_color rgb(2B3033); keyword group:groupbar:text_color_inactive rgb(636B70); keyword group:groupbar:col.active rgb(FAF4EC); keyword group:groupbar:col.inactive rgb(F2E6D8); keyword group:groupbar:col.locked_active rgb(E5D5C3); keyword group:groupbar:col.locked_inactive rgb(F2E6D8)" \
+      >/dev/null 2>&1 || true
+  fi
+}
+
+apply_theme() {
+  local mode="$1"
+  mkdir -p "${STATE_DIR}"
+  local tmp="${THEME_FILE}.tmp.$$"
+  printf '%s\n' "${mode}" > "${tmp}"
+  mv -f "${tmp}" "${THEME_FILE}"
+
+  write_gecko_palette "${mode}" "${STATE_DIR}/gecko-palette.css"
+
+  if [[ -d "${DATA_HOME}/boru-os" ]]; then
+    local prof
+    for prof in "${DATA_HOME}/boru-os"/gecko-app*; do
+      if [[ -d "${prof}" ]]; then
+        write_gecko_palette "${mode}" "${prof}/chrome/boru-palette.css"
+      fi
+    done
+  fi
+
+  sync_gtk_settings "${mode}"
+  sync_foot_theme "${mode}"
+  sync_hyprland_live "${mode}"
+}
+
+print_status() {
+  local mode="$1"
+  local as_json="${2:-false}"
+  local label="Kum Beji"
+  [[ "${mode}" == "dark" ]] && label="RAL 7016"
+  if [[ "${as_json}" == "true" ]]; then
+    printf '{"mode":"%s","name":"%s","is_dark":%s}\n' \
+      "${mode}" "${label}" "$([[ "${mode}" == "dark" ]] && echo true || echo false)"
+  else
+    printf '%s (%s)\n' "${mode}" "${label}"
+  fi
+}
+
+usage() {
+  cat <<'EOF'
+Kullanim: boru-theme <get|set <light|dark>|toggle|status [--json]>
+EOF
+}
+
+cmd="${1:-get}"
+case "${cmd}" in
+  get)
+    read_theme
+    ;;
+  set)
+    target="${2:-}"
+    target="$(printf '%s' "${target}" | tr '[:upper:]' '[:lower:]')"
+    if [[ "${target}" != "light" && "${target}" != "dark" ]]; then
+      echo "[boru-theme] Gecersiz tema: '${target}' (light veya dark olmali)" >&2
+      exit 2
+    fi
+    apply_theme "${target}"
+    printf '%s\n' "${target}"
+    ;;
+  toggle)
+    cur="$(read_theme)"
+    if [[ "${cur}" == "dark" ]]; then
+      next="light"
+    else
+      next="dark"
+    fi
+    apply_theme "${next}"
+    printf '%s\n' "${next}"
+    ;;
+  status)
+    cur="$(read_theme)"
+    if [[ "${2:-}" == "--json" ]]; then
+      print_status "${cur}" "true"
+    else
+      print_status "${cur}" "false"
+    fi
+    ;;
+  -h|--help|help)
+    usage
+    ;;
+  *)
+    usage >&2
+    exit 2
+    ;;
+esac

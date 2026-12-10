@@ -1,0 +1,9 @@
+[Desktop Entry]
+Name=BörüWeb (Gecko)
+Comment=Börü OS Gecko Tabanlı Sade Web Kapsayıcısı
+Exec=/usr/local/bin/boru-web %u
+Terminal=false
+Type=Application
+Categories=Network;WebBrowser;
+MimeType=text/html;x-scheme-handler/http;x-scheme-handler/https;
+StartupWMClass=boru-web

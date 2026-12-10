@@ -60,7 +60,7 @@ jobs:
           "${PROFILE_DIR}/airootfs/usr/local/bin/boru-stage-pwsh" \
             --root "${PROFILE_DIR}/airootfs"
 
-          # Verify umu-launcher availability in Arch multilib (fallback to GitHub zipapp if ever absent)
+          # Verify umu-launcher & Phase 3A package availability in Arch repos (with AUR fallback for quickshell-git if ever absent)
           UMU_CHECK_DB="/tmp/boru-umu-db"
           rm -rf "${UMU_CHECK_DB}"
           mkdir -p "${UMU_CHECK_DB}"
@@ -81,6 +81,27 @@ jobs:
             rm -rf "${UMU_TMP}"
           else
             echo "[build-iso] umu-launcher resmi Arch multilib deposunda dogrulandi."
+          fi
+
+          for p3_pkg in hyprland xdg-desktop-portal-hyprland firefox greetd seatd; do
+            pacman --config "${PROFILE_DIR}/pacman.conf" --dbpath "${UMU_CHECK_DB}" -Si "${p3_pkg}" >/dev/null 2>&1
+          done
+
+          if pacman --config "${PROFILE_DIR}/pacman.conf" --dbpath "${UMU_CHECK_DB}" -Si quickshell >/dev/null 2>&1; then
+            echo "[build-iso] Phase 3A resmi [extra] paketleri dogrulandi (hyprland, quickshell, firefox, greetd, seatd)."
+          else
+            echo "[build-iso] quickshell resmi depoda bulunamadi; AUR quickshell-git yerel repoya derleniyor..."
+            id -u builder >/dev/null 2>&1 || useradd -m builder
+            printf 'builder ALL=(ALL) NOPASSWD: ALL\n' > /etc/sudoers.d/builder-aur
+            chmod 0440 /etc/sudoers.d/builder-aur
+            QS_AUR_DIR="/tmp/boru-quickshell-aur"
+            rm -rf "${QS_AUR_DIR}"
+            git clone --depth=1 https://aur.archlinux.org/quickshell-git.git "${QS_AUR_DIR}"
+            chown -R builder:builder "${QS_AUR_DIR}"
+            su - builder -c "cd '${QS_AUR_DIR}' && makepkg -s --noconfirm --needed"
+            cp "${QS_AUR_DIR}"/*.pkg.tar.zst "${ARTCRAFT_REPO}/"
+            sed -i 's/^quickshell$/quickshell-git/' "${PROFILE_DIR}/packages.x86_64"
+            rm -rf "${QS_AUR_DIR}" /etc/sudoers.d/builder-aur
           fi
           rm -rf "${UMU_CHECK_DB}"
 

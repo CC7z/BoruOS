@@ -50,3 +50,15 @@ Bu belge Börü OS'un tüm görsel katmanları (sistem kabuğu, paneller, Börü
 10. **Tutarsız İllüstrasyon Yok:** Çizgi kalınlığı ve paletle uyumsuz vektörler veya 3D soyut şekiller eklenmez.
 11. **Sadece Happy Path Tasarımı Yok:** Uzun metin taşmaları, Empty State ve Error State tüm arayüzlerde ve CLI çıktılarında tasarlanır.
 12. **Mekanik Mikro Etkileşimler Yok:** Yalnızca opaklık değişimi yerine yay/ivme karakterli `cubic-bezier` hareket tepkileri uygulanır.
+
+---
+
+## 4. Faz 3A Pencere Dekorasyon Kilidi (Ultra İnce Başlık Çubuğu & Yuvarlak Tuşlar)
+
+- **Başlık Çubuğu Yüksekliği (`titlebarHeight`):** `20px` (Windows kalınlığının yarısı), tamamen düz, gölgesiz ve katman ayrımı yalnızca yüzey rengi + `1px` alt çizgi (`#E5D5C3` / `#4A5156`) ile sağlanır.
+- **Pencere Kontrol Tuşları (`controlPosition: top-right`):** Sağ üst köşede soldan sağa **`14px × 14px` tam yuvarlak daireler** halinde yer alır:
+  - **Küçült (`minimize`):** `#5E8B7E`
+  - **Büyüt / Tam Ekran (`maximize`):** `#D49B35`
+  - **Kapat (`close`):** `#C84B31`
+- **Mikro Etkileşim:** Varsayılan durumda temiz mat daireler görünür; imleç üzerine geldiğinde fiziksel yay ivmesiyle (`cubic-bezier(0.34, 1.32, 0.64, 1.0)`) içlerinde ince geometrik simgeler (`−`, `□`, `×`) belirir.
+

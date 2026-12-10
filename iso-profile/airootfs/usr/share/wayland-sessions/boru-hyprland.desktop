@@ -1,0 +1,6 @@
+[Desktop Entry]
+Name=Börü OS (Hyprland)
+Comment=Börü Ekosistemi — iGPU Öncelikli Hyprland + Quickshell BörüKontrols
+Exec=/usr/local/bin/boru-session
+Type=Application
+DesktopNames=Hyprland

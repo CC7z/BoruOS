@@ -27,6 +27,16 @@ Bu fazda Börü OS'un minimal çekirdek yapısı, bulut ISO derleme hattı, tam 
 - **BörüVaults (`boru-vault`)**: `bubblewrap` (`bwrap`) ile izole `$HOME` ve `/tmp`, salt-okunur sistem bağlamaları, paylaşımlı `/srv/boru-shared/SteamLibrary` ve `--no-net` seçeneğiyle çakışmasız çoklu hesap kasaları.
 - **BörüNode (`boru-node`)**: GPU'ya hiç dokunmadan (`PrivateDevices=yes`, temizlenmiş GPU ortamı) `cgroups v2` (`systemd-run`, `boru-node.slice`) üzerinden dinamik 4–16 GB RAM ve `AllowedCPUs` ile sunucu/servis yönetimi.
 
+## Faz 3A: Börü Ekosistemi (Hyprland + Quickshell) ve BörüKontrols
+
+- **Oturum ve iGPU Öncelikli Başlatma ([`boru-session`](iso-profile/airootfs/usr/local/bin/boru-session), [`greetd/config.toml`](iso-profile/airootfs/etc/greetd/config.toml))**: `seatd` + `greetd` ile doğrudan Börü OS Hyprland oturumuna açılır; `/sys/class/drm/card*` taramasıyla AMD/Intel iGPU'yu (`0x1002` / `0x8086`) birincil, NVIDIA dGPU'yu (`0x10de`) ikincil sıraya koyarak `AQ_DRM_DEVICES` değişkenini ayarlar (`boru-power set arm` modunda `0.0W` D3cold uyku korunur).
+- **Tek Havuz & Pencere-Sekme Birleştirme ([`hyprland.conf`](iso-profile/airootfs/etc/boru-os/hypr/hyprland.conf) & [`hyprland.lua`](iso-profile/airootfs/etc/boru-os/hypr/hyprland.lua))**: Gölgesiz, blürsüz, gradyansız `1px` mat çerçeveli tek çalışma alanı akışı; Linux, Waydroid, BörüWin ve BörüWeb pencerelerini `Super+G` ile `20px` ince sekme çubuğunda birleştirir.
+- **Gecko Web Kapsayıcısı ([`boru-web`](iso-profile/airootfs/usr/local/bin/boru-web) & [`userChrome.css`](iso-profile/airootfs/etc/boru-os/gecko-app/chrome/userChrome.css))**: Chromium olmadan Firefox Gecko motoru üzerinde `20px` ultra ince başlık çubuğu, sağ üstte `14px` yuvarlak pencere düğmeleri (`#5E8B7E`, `#D49B35`, `#C84B31`) ve DuckDuckGo varsayılanıyla sade web uygulaması deneyimi.
+- **BörüKontrols ([`shell.qml`](iso-profile/airootfs/etc/boru-os/quickshell/shell.qml), [`TopBar.qml`](iso-profile/airootfs/etc/boru-os/quickshell/TopBar.qml), [`LeftPanel.qml`](iso-profile/airootfs/etc/boru-os/quickshell/LeftPanel.qml))**:
+  - `28px` tam ekranda otomatik gizlenen Akıllı Üst Bar: çalışma alanları, aktif pencere, `playerctl` canlı medya kapsülü, anlık watt + `ARM`/`Balanced`/`Turbo` BörüPower seçici, BörüNode sunucu anahtarı, ağ/ses/batarya ve Kum Beji $\leftrightarrow$ RAL 7016 tema düğmesi.
+  - İki kademeli Zen Sol Panel (`4px` tetik şeridi $\to$ `44px` ikon şeridi $\to$ `260px` Zen paneli): çalışma alanları, parlaklık (`brightnessctl`), ses (`pamixer`), tema değiştirici, ekran kesiti (`boru-shot`) ve BörüDrop/hızlı not.
+
 ## Bulutta ISO Derleme
 
 `main` dalına push yapıldığında veya GitHub Actions sekmesinden **Build Boru OS ISO** iş akışı manuel (`workflow_dispatch`) tetiklendiğinde ISO otomatik olarak derlenir ve **Artifacts** bölümünde `BoruOS-x86_64-ISO` adıyla indirilebilir hale gelir.
+

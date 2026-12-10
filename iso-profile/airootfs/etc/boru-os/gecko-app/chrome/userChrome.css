@@ -1,0 +1,182 @@
+/* Börü OS Gecko Web App Container Stylesheet
+ * Enforces 20px flat titlebar + top-right 14px circular window controls.
+ * Hides classic browser tabs/address clutter; Ctrl+L reveals address bar on focus.
+ */
+
+@import url("boru-palette.css");
+
+:root {
+  --boru-font-sans: "IBM Plex Sans", "Liberation Sans", sans-serif;
+  --boru-font-mono: "JetBrains Mono", "DejaVu Sans Mono", monospace;
+  --boru-ease-snap: cubic-bezier(0.34, 1.32, 0.64, 1.0);
+  --boru-ease-spring: cubic-bezier(0.22, 1.0, 0.36, 1.0);
+}
+
+#main-window {
+  background-color: var(--boru-canvas) !important;
+  color: var(--boru-text) !important;
+  font-family: var(--boru-font-sans) !important;
+}
+
+#navigator-toolbox {
+  background-color: var(--boru-surface) !important;
+  background-image: none !important;
+  border-bottom: 1px solid var(--boru-border) !important;
+}
+
+/* Collapse traditional browser tabs, bookmarks, and clutter */
+#tabbrowser-tabs,
+#TabsToolbar-customization-target,
+#alltabs-button,
+#tabs-newtab-button,
+#new-tab-button,
+#firefox-view-button,
+#PersonalToolbar,
+.titlebar-spacer,
+.private-browsing-indicator-with-label {
+  display: none !important;
+  visibility: collapse !important;
+}
+
+/* Ultra-slim 20px flat titlebar */
+#titlebar,
+#TabsToolbar {
+  height: 20px !important;
+  min-height: 20px !important;
+  max-height: 20px !important;
+  margin: 0 !important;
+  padding: 0 6px !important;
+  background-color: var(--boru-surface) !important;
+  background-image: none !important;
+  border: 0 !important;
+  display: flex !important;
+  align-items: center !important;
+  justify-content: flex-end !important;
+}
+
+/* Hide URL navigation bar at rest; reveal on Ctrl+L focus */
+#nav-bar {
+  min-height: 0 !important;
+  max-height: 0 !important;
+  height: 0 !important;
+  padding: 0 !important;
+  margin: 0 !important;
+  border: 0 !important;
+  opacity: 0 !important;
+  overflow: hidden !important;
+  background-color: var(--boru-surface) !important;
+  background-image: none !important;
+  transition: max-height 180ms var(--boru-ease-spring), opacity 140ms var(--boru-ease-spring);
+}
+
+#nav-bar:focus-within {
+  max-height: 32px !important;
+  height: 32px !important;
+  padding: 3px 8px !important;
+  opacity: 1 !important;
+  border-top: 1px solid var(--boru-border) !important;
+}
+
+#urlbar-background {
+  background-color: var(--boru-canvas) !important;
+  border: 1px solid var(--boru-border) !important;
+  border-radius: 3px !important;
+}
+
+#urlbar-input {
+  color: var(--boru-text) !important;
+  font-family: var(--boru-font-mono) !important;
+  font-size: 12px !important;
+}
+
+/* Top-right 14px circular window control buttons */
+.titlebar-buttonbox-container {
+  display: flex !important;
+  align-items: center !important;
+  margin-inline-start: auto !important;
+  padding: 0 !important;
+}
+
+.titlebar-buttonbox {
+  display: flex !important;
+  align-items: center !important;
+  gap: 6px !important;
+  margin: 0 !important;
+  padding: 0 !important;
+}
+
+.titlebar-button {
+  appearance: none !important;
+  -moz-appearance: none !important;
+  width: 14px !important;
+  height: 14px !important;
+  min-width: 14px !important;
+  min-height: 14px !important;
+  max-width: 14px !important;
+  max-height: 14px !important;
+  padding: 0 !important;
+  margin: 0 !important;
+  border-radius: 9999px !important;
+  border: none !important;
+  background-image: none !important;
+  position: relative !important;
+  display: inline-flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  cursor: pointer !important;
+  transition: transform 160ms var(--boru-ease-snap) !important;
+}
+
+.titlebar-button > .toolbarbutton-icon {
+  display: none !important;
+}
+
+.titlebar-min {
+  background-color: var(--boru-ctrl-min, #5E8B7E) !important;
+}
+
+.titlebar-max,
+.titlebar-restore {
+  background-color: var(--boru-ctrl-max, #D49B35) !important;
+}
+
+.titlebar-close {
+  background-color: var(--boru-ctrl-close, #C84B31) !important;
+}
+
+.titlebar-button::after {
+  font-family: var(--boru-font-mono) !important;
+  font-size: 10px !important;
+  font-weight: 700 !important;
+  line-height: 1 !important;
+  color: #FAF4EC !important;
+  opacity: 0 !important;
+  transform: scale(0.55) !important;
+  transition: opacity 150ms var(--boru-ease-snap), transform 150ms var(--boru-ease-snap) !important;
+}
+
+.titlebar-min::after {
+  content: "−";
+}
+
+.titlebar-max::after,
+.titlebar-restore::after {
+  content: "□";
+}
+
+.titlebar-close::after {
+  content: "×";
+}
+
+.titlebar-buttonbox:hover .titlebar-button::after {
+  opacity: 1 !important;
+  transform: scale(1) !important;
+}
+
+.titlebar-button:hover {
+  transform: scale(1.1) !important;
+}
+
+.titlebar-button:active {
+  transform: scale(0.92) !important;
+}

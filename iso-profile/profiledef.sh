@@ -36,6 +36,11 @@ file_permissions=(
   ["/usr/local/bin/boru-win"]="0:0:755"
   ["/usr/local/bin/boru-wincmd"]="0:0:755"
   ["/usr/local/bin/boru-stage-pwsh"]="0:0:755"
+  ["/etc/sudoers.d/10-boru-wheel"]="0:0:440"
+  ["/usr/local/bin/boru-session"]="0:0:755"
+  ["/usr/local/bin/boru-web"]="0:0:755"
+  ["/usr/local/bin/boru-theme"]="0:0:755"
+  ["/usr/local/bin/boru-shot"]="0:0:755"
   ["/usr/local/bin/ryzenadj"]="0:0:755"
   ["/opt/microsoft/powershell/7/pwsh"]="0:0:755"
 )

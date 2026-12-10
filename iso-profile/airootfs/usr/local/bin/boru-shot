@@ -1,0 +1,57 @@
+#!/usr/bin/env bash
+# boru-shot - Boru OS Wayland Screenshot & Snipping Utility (grim + slurp + wl-copy)
+
+set -euo pipefail
+
+SHOT_DIR="${BORU_SHOT_DIR:-${HOME}/Pictures/Screenshots}"
+
+usage() {
+  cat <<'EOF'
+Kullanim: boru-shot [area|full]
+  area   Ekran bolgesi secerek PNG kaydeder ve panoya kopyalar (varsayilan)
+  full   Tum ekrani yakalar, kaydeder ve panoya kopyalar
+EOF
+}
+
+mode="${1:-area}"
+case "${mode}" in
+  -h|--help|help)
+    usage
+    exit 0
+    ;;
+  area|full)
+    ;;
+  *)
+    echo "[boru-shot] Gecersiz mod: ${mode}" >&2
+    usage >&2
+    exit 2
+    ;;
+esac
+
+if ! command -v grim >/dev/null 2>&1; then
+  echo "[boru-shot] Hata: grim komutu bulunamadi." >&2
+  exit 1
+fi
+
+mkdir -p "${SHOT_DIR}"
+out_file="${SHOT_DIR}/boru-$(date +%Y%m%d-%H%M%S).png"
+
+if [[ "${mode}" == "area" ]]; then
+  if ! command -v slurp >/dev/null 2>&1; then
+    echo "[boru-shot] Hata: alan secimi icin slurp komutu bulunamadi." >&2
+    exit 1
+  fi
+  geom="$(slurp -b '#2B303344' -c '#FAF4ECFF' -s '#E5D5C322' -w 1 || true)"
+  if [[ -z "${geom}" ]]; then
+    exit 0
+  fi
+  grim -g "${geom}" "${out_file}"
+else
+  grim "${out_file}"
+fi
+
+if command -v wl-copy >/dev/null 2>&1 && [[ -f "${out_file}" ]]; then
+  wl-copy --type image/png < "${out_file}" || true
+fi
+
+printf '%s\n' "${out_file}"

@@ -1,0 +1,23 @@
+import QtQuick
+import Quickshell
+
+ShellRoot {
+    id: root
+
+    Variants {
+        model: Quickshell.screens
+
+        delegate: Scope {
+            id: screenScope
+            required property var modelData
+
+            TopBar {
+                modelData: screenScope.modelData
+            }
+
+            LeftPanel {
+                modelData: screenScope.modelData
+            }
+        }
+    }
+}
