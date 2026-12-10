@@ -58,7 +58,17 @@ jobs:
             -keyalg RSA -keysize 2048 -validity 10000 \
             -dname "CN=Boru OS, OU=BoruKopru, O=BoruOS, L=Ankara, C=TR"
 
-          gradle -p "${GITHUB_WORKSPACE}/android/boru-kopru-app" assembleRelease --no-daemon
+          for attempt in 1 2 3; do
+            if gradle -p "${GITHUB_WORKSPACE}/android/boru-kopru-app" assembleRelease --no-daemon --max-workers=2 -Dorg.gradle.internal.http.socketTimeout=60000 -Dorg.gradle.internal.http.connectionTimeout=60000; then
+              break
+            fi
+            if [ "${attempt}" -eq 3 ]; then
+              echo "ERROR: Gradle build failed after 3 attempts" >&2
+              exit 1
+            fi
+            echo "[build-android-apk] Retrying Gradle build in 20s (attempt ${attempt}/3)..."
+            sleep 20
+          done
 
           APK_SRC="${GITHUB_WORKSPACE}/android/boru-kopru-app/app/build/outputs/apk/release/app-release.apk"
           if [ ! -s "${APK_SRC}" ]; then

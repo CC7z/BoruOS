@@ -428,7 +428,9 @@ class MainActivity : AppCompatActivity(), KopruClient.Listener {
     }
 
     override fun onRemoteDrawEvent(msg: JSONObject) {
-        stylusView.applyRemoteEvent(msg)
+        runOnUiThread {
+            stylusView.applyRemoteEvent(msg)
+        }
     }
 
     override fun onMdnsFound(host: String, port: Int, udpPort: Int) {
