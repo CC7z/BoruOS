@@ -210,6 +210,8 @@ hl.window_rule({
 
 -- Core Applications & Theme
 hl.bind("SUPER + Return", hl.dsp.exec_cmd("foot"))
+hl.bind("SUPER + Space", hl.dsp.exec_cmd("qs ipc -p /etc/boru-os/quickshell/shell.qml call boru toggleFastTerminal"))
+hl.bind("SUPER + V", hl.dsp.exec_cmd("qs ipc -p /etc/boru-os/quickshell/shell.qml call boru toggleDrop"))
 hl.bind("SUPER + B", hl.dsp.exec_cmd("boru-web"))
 hl.bind("SUPER + W", hl.dsp.exec_cmd("boru-web"))
 hl.bind("SUPER + SHIFT + T", hl.dsp.exec_cmd("boru-theme toggle"))
@@ -218,7 +220,7 @@ hl.bind("SUPER + Print", hl.dsp.exec_cmd("boru-shot full"))
 
 -- Window & Group (Unified Tabbing) Controls
 hl.bind("SUPER + Q", hl.dsp.window.close())
-hl.bind("SUPER + V", hl.dsp.window.float())
+hl.bind("SUPER + SHIFT + V", hl.dsp.window.float())
 hl.bind("SUPER + F", hl.dsp.window.fullscreen({ mode = "fullscreen", action = "toggle" }))
 hl.bind("SUPER + M", hl.dsp.window.fullscreen({ mode = "maximized", action = "toggle" }))
 hl.bind("SUPER + G", hl.dsp.group.toggle())
@@ -271,5 +273,6 @@ hl.on("hyprland.start", function()
     hl.exec_cmd("/usr/lib/polkit-gnome/polkit-gnome-authentication-agent-1")
     hl.exec_cmd("wl-paste --type text --watch cliphist store")
     hl.exec_cmd("wl-paste --type image --watch cliphist store")
+    hl.exec_cmd("boru-dropd watch")
     hl.exec_cmd("quickshell -p /etc/boru-os/quickshell/shell.qml")
 end)

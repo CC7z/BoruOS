@@ -140,6 +140,59 @@ PanelWindow {
                 }
             }
 
+            // BörüFastTerminal Search Trigger (Super+Space)
+            Rectangle {
+                id: fastTermBtn
+                Layout.preferredHeight: 20
+                Layout.preferredWidth: fastBtnRow.implicitWidth + 12
+                radius: 3
+                color: ShellControl.fastTerminalOpen ? Theme.accent : (fastBtnMa.containsMouse ? Theme.surfaceSubtle : Theme.canvas)
+                border.width: 1
+                border.color: ShellControl.fastTerminalOpen ? Theme.accent : Theme.border
+
+                Behavior on color {
+                    ColorAnimation {
+                        duration: Theme.durFast
+                        easing.type: Easing.OutCubic
+                    }
+                }
+
+                RowLayout {
+                    id: fastBtnRow
+                    anchors.centerIn: parent
+                    spacing: 4
+
+                    Text {
+                        text: "⌕"
+                        font.family: Theme.fontMono
+                        font.pixelSize: 11
+                        font.weight: Font.Bold
+                        color: ShellControl.fastTerminalOpen ? Theme.accentContrast : Theme.accent
+                    }
+
+                    Text {
+                        text: "ARA"
+                        font.family: Theme.fontSans
+                        font.pixelSize: 10
+                        font.weight: Font.Bold
+                        color: ShellControl.fastTerminalOpen ? Theme.accentContrast : Theme.textPrimary
+                    }
+                }
+
+                MouseArea {
+                    id: fastBtnMa
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: {
+                        appMenu.visible = false;
+                        powerMenu.visible = false;
+                        nodeMenu.visible = false;
+                        ShellControl.toggleFastTerminal(root.screen ? root.screen.name : "");
+                    }
+                }
+            }
+
             // Workspaces Indicator
             Rectangle {
                 height: 20

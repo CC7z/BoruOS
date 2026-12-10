@@ -36,6 +36,14 @@ Bu fazda Börü OS'un minimal çekirdek yapısı, bulut ISO derleme hattı, tam 
   - `28px` tam ekranda otomatik gizlenen Akıllı Üst Bar: çalışma alanları, aktif pencere, `playerctl` canlı medya kapsülü, anlık watt + `ARM`/`Balanced`/`Turbo` BörüPower seçici, BörüNode sunucu anahtarı, ağ/ses/batarya ve Kum Beji $\leftrightarrow$ RAL 7016 tema düğmesi.
   - İki kademeli Zen Sol Panel (`4px` tetik şeridi $\to$ `44px` ikon şeridi $\to$ `260px` Zen paneli): çalışma alanları, parlaklık (`brightnessctl`), ses (`pamixer`), tema değiştirici, ekran kesiti (`boru-shot`) ve BörüDrop/hızlı not.
 
+## Faz 3B: BörüFastTerminal ve BörüDrop
+
+- **BörüFastTerminal ([`FastTerminal.qml`](iso-profile/airootfs/etc/boru-os/quickshell/FastTerminal.qml) & [`boru-launcher-index`](iso-profile/airootfs/usr/local/bin/boru-launcher-index))**: `Super+Space` veya Üst Bar'daki `ARA` tuşuyla açılan klavye odaklı Süper Arama ve Hızlı Terminal penceresi.
+  - **Klasör Kilitleme (`Tab` Mekaniği)**: Yerel veya sanal `C:` Windows dizinleri `Tab` ile arama çubuğunun solunda renkli sabit etikete (Pinned Directory Pill) kilitlenir (`Backspace` ile açılır); kilitliyken girilen kabuk komutları doğrudan o çalışma dizininde çalışıp `JetBrains Mono` çıktısı gösterir veya `Shift+Enter` ile `foot` penceresinde açılır.
+  - **Birleşik Arama**: `.desktop` uygulamaları (17 ArtCraft aracı, BörüWin, `boru-web`), URL veya `?` ile Gecko DuckDuckGo araması, `=` veya doğrudan matematik/HEX/döviz dönüşümü ve `>` kabuk komutu çalıştırma.
+- **BörüDrop ([`BoruDrop.qml`](iso-profile/airootfs/etc/boru-os/quickshell/BoruDrop.qml) & [`boru-dropd`](iso-profile/airootfs/usr/local/bin/boru-dropd))**: `Super+V` veya sol üst `8×8px` sıcak köşeden açılan `20px` başlık çubuklu çok katmanlı pano rafı (`maksimum 25 katman`, sabitleme/pinleme destekli).
+  - `wl-paste --watch` ve [`boru-shot`](iso-profile/airootfs/usr/local/bin/boru-shot) ekran kesitleriyle senkronize olur; metin/kod, dosya yığını, görsel/ekran kesiti ve HEX/RGB renk katmanlarını tek tıkla panoya aktarır ya da sürükle-bırak (`text/uri-list`) ile açık uygulamalara taşır.
+
 ## Bulutta ISO Derleme
 
 `main` dalına push yapıldığında veya GitHub Actions sekmesinden **Build Boru OS ISO** iş akışı manuel (`workflow_dispatch`) tetiklendiğinde ISO otomatik olarak derlenir ve **Artifacts** bölümünde `BoruOS-x86_64-ISO` adıyla indirilebilir hale gelir.

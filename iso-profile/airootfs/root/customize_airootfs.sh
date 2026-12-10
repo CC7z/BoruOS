@@ -146,15 +146,20 @@ for req_file in \
   /etc/boru-os/gecko-app/user.js \
   /etc/boru-os/gecko-app/chrome/userChrome.css \
   /etc/boru-os/quickshell/shell.qml \
+  /etc/boru-os/quickshell/ShellControl.qml \
   /etc/boru-os/quickshell/TopBar.qml \
   /etc/boru-os/quickshell/LeftPanel.qml \
+  /etc/boru-os/quickshell/FastTerminal.qml \
+  /etc/boru-os/quickshell/BoruDrop.qml \
   /etc/greetd/config.toml \
   /usr/local/bin/boru-session \
   /usr/local/bin/boru-web \
   /usr/local/bin/boru-theme \
-  /usr/local/bin/boru-shot; do
+  /usr/local/bin/boru-shot \
+  /usr/local/bin/boru-launcher-index \
+  /usr/local/bin/boru-dropd; do
   if [[ ! -f "${req_file}" ]]; then
-    echo "[customize_airootfs] ERROR: Missing Phase 3A file: ${req_file}" >&2
+    echo "[customize_airootfs] ERROR: Missing Phase 3A/3B file: ${req_file}" >&2
     exit 1
   fi
 done
@@ -213,5 +218,5 @@ if command -v mkinitcpio >/dev/null 2>&1; then
 fi
 
 # 10. Record Boru OS release identifier
-printf 'BoruOS-Phase3A-%s\n' "$(date +%Y.%m.%d)" > /etc/boru-release
+printf 'BoruOS-Phase3B-%s\n' "$(date +%Y.%m.%d)" > /etc/boru-release
 

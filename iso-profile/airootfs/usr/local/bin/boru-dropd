@@ -1,0 +1,703 @@
+#!/usr/bin/env python3
+"""boru-dropd - BörüDrop: Multi-Layer Wayland Clipboard & Drop Shelf Engine."""
+
+from __future__ import annotations
+
+import argparse
+import fcntl
+import hashlib
+import json
+import os
+import re
+import shutil
+import signal
+import struct
+import subprocess
+import sys
+import time
+import urllib.parse
+import uuid
+from contextlib import contextmanager
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Iterator
+
+MAX_LAYERS = 25
+IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif"}
+HEX_COLOR_RE = re.compile(r"^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$")
+RGB_COLOR_RE = re.compile(
+    r"^rgba?\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})(?:\s*,\s*[\d.]+)?\s*\)$",
+    re.IGNORECASE,
+)
+
+
+def now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def shelf_root() -> Path:
+    env_dir = os.environ.get("BORU_DROP_DIR", "").strip()
+    if env_dir:
+        return Path(env_dir)
+    runtime_dir = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
+    return Path(runtime_dir) / "boru-drop"
+
+
+def shelf_json_path() -> Path:
+    return shelf_root() / "shelf.json"
+
+
+def assets_dir() -> Path:
+    return shelf_root() / "assets"
+
+
+def lock_file_path() -> Path:
+    return shelf_root() / ".shelf.lock"
+
+
+def stamp_file_path() -> Path:
+    return shelf_root() / ".restore.stamp"
+
+
+@contextmanager
+def shelf_lock() -> Iterator[None]:
+    root = shelf_root()
+    root.mkdir(parents=True, exist_ok=True)
+    assets_dir().mkdir(parents=True, exist_ok=True)
+    with open(lock_file_path(), "a+", encoding="utf-8") as lf:
+        fcntl.flock(lf.fileno(), fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(lf.fileno(), fcntl.LOCK_UN)
+
+
+def load_shelf_unlocked() -> dict[str, Any]:
+    fp = shelf_json_path()
+    if fp.is_file():
+        try:
+            data = json.loads(fp.read_text(encoding="utf-8"))
+            if isinstance(data, dict) and isinstance(data.get("items"), list):
+                return data
+        except (OSError, json.JSONDecodeError):
+            pass
+    return {"schema_version": "1.0", "max_layers": MAX_LAYERS, "updated_at": now_iso(), "items": []}
+
+
+def _prune_and_save_unlocked(data: dict[str, Any]) -> dict[str, Any]:
+    items = list(data.get("items") or [])
+    if len(items) > MAX_LAYERS:
+        kept: list[dict[str, Any]] = []
+        evicted: list[dict[str, Any]] = []
+        # Keep newest items and protect pinned entries from eviction
+        pinned_count = sum(1 for it in items if it.get("pinned"))
+        unpinned_budget = max(0, MAX_LAYERS - pinned_count)
+        unpinned_seen = 0
+        for it in items:
+            if it.get("pinned"):
+                kept.append(it)
+            elif unpinned_seen < unpinned_budget:
+                kept.append(it)
+                unpinned_seen += 1
+            else:
+                evicted.append(it)
+        items = kept
+        for old in evicted:
+            _delete_item_asset(old)
+
+    data["max_layers"] = MAX_LAYERS
+    data["updated_at"] = now_iso()
+    data["items"] = items
+
+    fp = shelf_json_path()
+    fp.parent.mkdir(parents=True, exist_ok=True)
+    tmp = fp.with_name(f"shelf.json.tmp.{os.getpid()}")
+    tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    os.replace(tmp, fp)
+    return data
+
+
+def _delete_item_asset(item: dict[str, Any]) -> None:
+    img_path = item.get("image_path")
+    if not img_path:
+        return
+    try:
+        p = Path(str(img_path)).resolve()
+        adir = assets_dir().resolve()
+        if p.parent == adir and p.is_file():
+            p.unlink()
+    except OSError:
+        pass
+
+
+def format_size(num_bytes: int | None) -> str:
+    if num_bytes is None or num_bytes < 0:
+        return "0 B"
+    if num_bytes < 1024:
+        return f"{num_bytes} B"
+    if num_bytes < 1024 * 1024:
+        return f"{num_bytes / 1024:.1f} KB"
+    if num_bytes < 1024 * 1024 * 1024:
+        return f"{num_bytes / (1024 * 1024):.1f} MB"
+    return f"{num_bytes / (1024 * 1024 * 1024):.2f} GB"
+
+
+def parse_image_dimensions(raw: bytes) -> tuple[int | None, int | None]:
+    # PNG IHDR
+    if len(raw) >= 24 and raw[:8] == b"\x89PNG\r\n\x1a\n" and raw[12:16] == b"IHDR":
+        w, h = struct.unpack(">II", raw[16:24])
+        return int(w), int(h)
+    # JPEG SOF0..SOF3
+    if len(raw) >= 4 and raw[:2] == b"\xff\xd8":
+        idx = 2
+        while idx + 4 < len(raw):
+            if raw[idx] != 0xFF:
+                idx += 1
+                continue
+            marker = raw[idx + 1]
+            if marker in (0xC0, 0xC1, 0xC2, 0xC3) and idx + 9 < len(raw):
+                h, w = struct.unpack(">HH", raw[idx + 5 : idx + 9])
+                return int(w), int(h)
+            if marker in (0xD8, 0xD9, 0x00):
+                idx += 2
+                continue
+            seg_len = struct.unpack(">H", raw[idx + 2 : idx + 4])[0]
+            if seg_len < 2:
+                break
+            idx += 2 + seg_len
+    return None, None
+
+
+def parse_color_token(text: str) -> tuple[str, str] | None:
+    s = text.strip()
+    if not s or len(s) > 40 or "\n" in s:
+        return None
+    m_hex = HEX_COLOR_RE.match(s)
+    if m_hex:
+        body = m_hex.group(1).upper()
+        if len(body) == 3:
+            body = "".join(ch * 2 for ch in body)
+        elif len(body) == 8:
+            body = body[:6]
+        return f"#{body}", s
+
+    m_rgb = RGB_COLOR_RE.match(s)
+    if m_rgb:
+        vals = [int(m_rgb.group(i)) for i in (1, 2, 3)]
+        if all(0 <= v <= 255 for v in vals):
+            return f"#{vals[0]:02X}{vals[1]:02X}{vals[2]:02X}", s
+    return None
+
+
+def notify_quickshell_refresh() -> None:
+    if shutil.which("qs") is None or not os.environ.get("WAYLAND_DISPLAY"):
+        return
+    try:
+        subprocess.run(
+            ["qs", "ipc", "-p", "/etc/boru-os/quickshell/shell.qml", "call", "boru", "refreshDrop"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=0.5,
+            check=False,
+        )
+    except Exception:
+        pass
+
+
+def _should_suppress_restore(digest: str) -> bool:
+    sp = stamp_file_path()
+    if not sp.is_file():
+        return False
+    try:
+        info = json.loads(sp.read_text(encoding="utf-8"))
+        ts = float(info.get("ts", 0.0))
+        if time.time() - ts <= 1.5 and info.get("digest") == digest:
+            return True
+    except (OSError, json.JSONDecodeError, ValueError):
+        pass
+    return False
+
+
+def _insert_item(new_item: dict[str, Any], from_watch: bool = False) -> dict[str, Any]:
+    with shelf_lock():
+        if from_watch and _should_suppress_restore(str(new_item.get("digest", ""))):
+            return new_item
+        data = load_shelf_unlocked()
+        items = list(data.get("items") or [])
+        digest = new_item.get("digest")
+        if digest and items and items[0].get("digest") == digest:
+            return items[0]
+        # Deduplicate unpinned identical digests further down while keeping pinned items intact
+        deduped: list[dict[str, Any]] = []
+        for it in items:
+            if digest and it.get("digest") == digest and not it.get("pinned"):
+                _delete_item_asset(it)
+                continue
+            deduped.append(it)
+        deduped.insert(0, new_item)
+        data["items"] = deduped
+        _prune_and_save_unlocked(data)
+    notify_quickshell_refresh()
+    return new_item
+
+
+def _ingest_text_value(text: str, source: str = "clipboard", from_watch: bool = False) -> dict[str, Any] | None:
+    if not text or not text.strip():
+        return None
+    clean = text.rstrip("\r\n") if text.count("\n") <= 1 else text
+    color_info = parse_color_token(clean)
+    digest = hashlib.sha256(clean.encode("utf-8", errors="replace")).hexdigest()
+
+    if color_info is not None:
+        norm_hex, raw_disp = color_info
+        item = {
+            "id": uuid.uuid4().hex[:12],
+            "kind": "color",
+            "title": norm_hex,
+            "preview": raw_disp,
+            "color_hex": norm_hex,
+            "color_display": raw_disp,
+            "content": clean.strip(),
+            "pinned": False,
+            "source": source,
+            "created_at": now_iso(),
+            "digest": digest,
+        }
+        return _insert_item(item, from_watch=from_watch)
+
+    lines = clean.splitlines() or [clean]
+    preview_lines = [ln.strip() for ln in lines[:3] if ln.strip()]
+    preview = " / ".join(preview_lines) if preview_lines else clean.strip()
+    if len(preview) > 180:
+        preview = preview[:177] + "..."
+
+    item = {
+        "id": uuid.uuid4().hex[:12],
+        "kind": "text",
+        "title": (lines[0].strip()[:64] or "Metin Parçası"),
+        "preview": preview,
+        "content": text,
+        "line_count": len(lines),
+        "char_count": len(text),
+        "pinned": False,
+        "source": source,
+        "created_at": now_iso(),
+        "digest": digest,
+    }
+    return _insert_item(item, from_watch=from_watch)
+
+
+def _ingest_image_bytes(raw: bytes, ext: str = ".png", orig_name: str = "screenshot.png", source: str = "clipboard", from_watch: bool = False) -> dict[str, Any] | None:
+    if not raw:
+        return None
+    digest = hashlib.sha256(raw).hexdigest()
+    item_id = uuid.uuid4().hex[:12]
+    assets_dir().mkdir(parents=True, exist_ok=True)
+    dest = assets_dir() / f"{item_id}{ext}"
+    dest.write_bytes(raw)
+    width, height = parse_image_dimensions(raw)
+    size_b = len(raw)
+    uri = dest.resolve().as_uri()
+    res_label = f"{width}×{height}" if width and height else "Görsel"
+
+    item = {
+        "id": item_id,
+        "kind": "image",
+        "title": orig_name,
+        "preview": f"{res_label} · {format_size(size_b)}",
+        "image_path": str(dest.resolve()),
+        "image_uri": uri,
+        "uris": [uri],
+        "width": width,
+        "height": height,
+        "size_bytes": size_b,
+        "size_label": format_size(size_b),
+        "pinned": False,
+        "source": source,
+        "created_at": now_iso(),
+        "digest": digest,
+    }
+    return _insert_item(item, from_watch=from_watch)
+
+
+def _build_files_item(paths: list[Path], source: str) -> dict[str, Any] | None:
+    entries: list[dict[str, Any]] = []
+    uris: list[str] = []
+    total_size = 0
+    for p in paths:
+        try:
+            rp = p.expanduser().resolve()
+        except OSError:
+            rp = p
+        is_dir = rp.is_dir()
+        sz = 0
+        if rp.is_file():
+            try:
+                sz = int(rp.stat().st_size)
+            except OSError:
+                sz = 0
+        total_size += sz
+        uri = rp.as_uri()
+        uris.append(uri)
+        entries.append(
+            {
+                "name": rp.name or str(rp),
+                "path": str(rp),
+                "uri": uri,
+                "size_bytes": sz,
+                "size_label": "Klasör" if is_dir else format_size(sz),
+                "is_dir": is_dir,
+            }
+        )
+
+    if not entries:
+        return None
+
+    digest = hashlib.sha256("\n".join(uris).encode("utf-8")).hexdigest()
+    title = entries[0]["name"] if len(entries) == 1 else f"{len(entries)} Dosya / Öğe"
+    preview = entries[0]["path"] if len(entries) == 1 else ", ".join(e["name"] for e in entries[:3])
+    return {
+        "id": uuid.uuid4().hex[:12],
+        "kind": "files",
+        "title": title,
+        "preview": preview,
+        "files": entries,
+        "uris": uris,
+        "file_count": len(entries),
+        "size_bytes": total_size,
+        "size_label": entries[0]["size_label"] if len(entries) == 1 else format_size(total_size),
+        "pinned": False,
+        "source": source,
+        "created_at": now_iso(),
+        "digest": digest,
+    }
+
+
+def _parse_uri_list(raw_text: str) -> list[Path]:
+    paths: list[Path] = []
+    for line in raw_text.splitlines():
+        s = line.strip()
+        if not s or s.startswith("#"):
+            continue
+        if s.startswith("file://"):
+            parsed = urllib.parse.urlparse(s)
+            fpath = urllib.parse.unquote(parsed.path)
+            if fpath:
+                paths.append(Path(fpath))
+        elif s.startswith("/"):
+            paths.append(Path(s))
+    return paths
+
+
+def cmd_capture(mime: str) -> int:
+    raw = sys.stdin.buffer.read()
+    if not raw:
+        return 0
+    m_low = mime.lower()
+    if "image/" in m_low:
+        _ingest_image_bytes(raw, ext=".png", orig_name="Pano Görseli", source="clipboard", from_watch=True)
+        return 0
+
+    text = raw.decode("utf-8", errors="replace")
+    if "uri-list" in m_low:
+        paths = _parse_uri_list(text)
+        if paths:
+            if len(paths) == 1 and paths[0].is_file() and paths[0].suffix.lower() in IMAGE_EXTS:
+                _ingest_image_bytes(
+                    paths[0].read_bytes(),
+                    ext=paths[0].suffix.lower(),
+                    orig_name=paths[0].name,
+                    source="clipboard",
+                    from_watch=True,
+                )
+            else:
+                fitem = _build_files_item(paths, source="clipboard")
+                if fitem:
+                    _insert_item(fitem, from_watch=True)
+        return 0
+
+    # If plain text happens to be file:// URIs, treat as files
+    stripped = text.strip()
+    if stripped.startswith("file://"):
+        paths = _parse_uri_list(stripped)
+        if paths:
+            fitem = _build_files_item(paths, source="clipboard")
+            if fitem:
+                _insert_item(fitem, from_watch=True)
+            return 0
+
+    _ingest_text_value(text, source="clipboard", from_watch=True)
+    return 0
+
+
+def cmd_add_file(path_strs: list[str], source: str) -> int:
+    paths = [Path(p) for p in path_strs if p.strip()]
+    if not paths:
+        return 2
+    if len(paths) == 1 and paths[0].expanduser().is_file() and paths[0].suffix.lower() in IMAGE_EXTS:
+        fp = paths[0].expanduser()
+        item = _ingest_image_bytes(fp.read_bytes(), ext=fp.suffix.lower(), orig_name=fp.name, source=source, from_watch=False)
+    else:
+        fitem = _build_files_item(paths, source=source)
+        item = _insert_item(fitem, from_watch=False) if fitem else None
+    print(json.dumps({"ok": item is not None, "item": item}, ensure_ascii=False))
+    return 0 if item is not None else 1
+
+
+def cmd_add_uris(raw_uris: str, source: str) -> int:
+    paths = _parse_uri_list(raw_uris)
+    if not paths:
+        print(json.dumps({"ok": False, "error": "Geçerli dosya URI bulunamadı."}, ensure_ascii=False))
+        return 2
+    return cmd_add_file([str(p) for p in paths], source=source)
+
+
+def cmd_add_text(text: str, source: str) -> int:
+    item = _ingest_text_value(text, source=source, from_watch=False)
+    print(json.dumps({"ok": item is not None, "item": item}, ensure_ascii=False))
+    return 0 if item is not None else 2
+
+
+def cmd_list(as_json: bool) -> int:
+    with shelf_lock():
+        data = load_shelf_unlocked()
+    if as_json:
+        print(json.dumps(data, indent=2, ensure_ascii=False))
+        return 0
+    items = data.get("items") or []
+    if not items:
+        print("[boru-drop] Raf boş.")
+        return 0
+    for it in items:
+        pin = "*" if it.get("pinned") else " "
+        print(f"{pin} [{it.get('kind', '?'):<5}] {it.get('id')} | {it.get('title')} | {it.get('preview')}")
+    return 0
+
+
+def cmd_restore(item_id: str) -> int:
+    with shelf_lock():
+        data = load_shelf_unlocked()
+        target = next((it for it in data.get("items", []) if it.get("id") == item_id), None)
+    if not target:
+        print(json.dumps({"ok": False, "error": f"Öğe bulunamadı: {item_id}"}, ensure_ascii=False))
+        return 1
+
+    # Write loop-suppression stamp before invoking wl-copy
+    try:
+        stamp_file_path().write_text(
+            json.dumps({"ts": time.time(), "digest": target.get("digest", "")}),
+            encoding="utf-8",
+        )
+    except OSError:
+        pass
+
+    if shutil.which("wl-copy") is None:
+        print(json.dumps({"ok": False, "error": "wl-copy komutu bulunamadı."}, ensure_ascii=False))
+        return 1
+
+    kind = target.get("kind")
+    if kind == "image" and target.get("image_path") and Path(str(target["image_path"])).is_file():
+        raw = Path(str(target["image_path"])).read_bytes()
+        subprocess.run(["wl-copy", "--type", "image/png"], input=raw, check=False)
+    elif kind == "files" and target.get("uris"):
+        payload = ("\r\n".join(str(u) for u in target["uris"]) + "\r\n").encode("utf-8")
+        subprocess.run(["wl-copy", "--type", "text/uri-list"], input=payload, check=False)
+    else:
+        text_val = str(target.get("content") or target.get("preview") or "")
+        subprocess.run(["wl-copy", "--type", "text/plain;charset=utf-8"], input=text_val.encode("utf-8"), check=False)
+
+    print(json.dumps({"ok": True, "restored": item_id, "kind": kind}, ensure_ascii=False))
+    return 0
+
+
+def cmd_pin_action(item_id: str, mode: str) -> int:
+    with shelf_lock():
+        data = load_shelf_unlocked()
+        items = list(data.get("items") or [])
+        found = None
+        for it in items:
+            if it.get("id") == item_id:
+                if mode == "pin":
+                    it["pinned"] = True
+                elif mode == "unpin":
+                    it["pinned"] = False
+                else:
+                    it["pinned"] = not bool(it.get("pinned"))
+                found = it
+                break
+        if not found:
+            print(json.dumps({"ok": False, "error": f"Öğe bulunamadı: {item_id}"}, ensure_ascii=False))
+            return 1
+        data["items"] = items
+        _prune_and_save_unlocked(data)
+    notify_quickshell_refresh()
+    print(json.dumps({"ok": True, "item": found}, ensure_ascii=False))
+    return 0
+
+
+def cmd_remove(item_id: str) -> int:
+    with shelf_lock():
+        data = load_shelf_unlocked()
+        items = list(data.get("items") or [])
+        kept: list[dict[str, Any]] = []
+        removed = None
+        for it in items:
+            if it.get("id") == item_id and removed is None:
+                removed = it
+                _delete_item_asset(it)
+            else:
+                kept.append(it)
+        if removed is None:
+            print(json.dumps({"ok": False, "error": f"Öğe bulunamadı: {item_id}"}, ensure_ascii=False))
+            return 1
+        data["items"] = kept
+        _prune_and_save_unlocked(data)
+    notify_quickshell_refresh()
+    print(json.dumps({"ok": True, "removed": item_id}, ensure_ascii=False))
+    return 0
+
+
+def cmd_clear() -> int:
+    with shelf_lock():
+        data = load_shelf_unlocked()
+        items = list(data.get("items") or [])
+        kept: list[dict[str, Any]] = []
+        for it in items:
+            if it.get("pinned"):
+                kept.append(it)
+            else:
+                _delete_item_asset(it)
+        data["items"] = kept
+        _prune_and_save_unlocked(data)
+    notify_quickshell_refresh()
+    print(json.dumps({"ok": True, "remaining": len(kept)}, ensure_ascii=False))
+    return 0
+
+
+def cmd_watch() -> int:
+    if shutil.which("wl-paste") is None:
+        print("[boru-dropd] Hata: wl-paste bulunamadı.", file=sys.stderr)
+        return 1
+
+    self_bin = str(Path(__file__).resolve())
+    specs = [
+        ("text/uri-list", [self_bin, "capture", "--mime", "text/uri-list"]),
+        ("image/png", [self_bin, "capture", "--mime", "image/png"]),
+        ("text/plain", [self_bin, "capture", "--mime", "text/plain"]),
+    ]
+
+    shelf_root().mkdir(parents=True, exist_ok=True)
+    assets_dir().mkdir(parents=True, exist_ok=True)
+    with shelf_lock():
+        _prune_and_save_unlocked(load_shelf_unlocked())
+
+    procs: list[tuple[str, list[str], subprocess.Popen[bytes]]] = []
+    running = True
+
+    def _stop(_sig: int, _frame: Any) -> None:
+        nonlocal running
+        running = False
+
+    signal.signal(signal.SIGTERM, _stop)
+    signal.signal(signal.SIGINT, _stop)
+
+    for mime, cap_cmd in specs:
+        p = subprocess.Popen(["wl-paste", "--type", mime, "--watch", *cap_cmd])
+        procs.append((mime, cap_cmd, p))
+
+    try:
+        while running:
+            time.sleep(1.0)
+            for idx, (mime, cap_cmd, p) in enumerate(procs):
+                if p.poll() is not None and running:
+                    np = subprocess.Popen(["wl-paste", "--type", mime, "--watch", *cap_cmd])
+                    procs[idx] = (mime, cap_cmd, np)
+    finally:
+        for _, _, p in procs:
+            if p.poll() is None:
+                p.terminate()
+        for _, _, p in procs:
+            try:
+                p.wait(timeout=1.5)
+            except subprocess.TimeoutExpired:
+                p.kill()
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="boru-dropd",
+        description="BörüDrop - Wayland Çok Katmanlı Pano ve Bırakma Rafı Motoru",
+    )
+    sub = parser.add_subparsers(dest="command")
+
+    sub.add_parser("watch", help="wl-paste --watch ile panoyu dinle")
+
+    p_cap = sub.add_parser("capture", help="Stdin verisini belirtilen MIME tipiyle rafa ekle")
+    p_cap.add_argument("--mime", required=True, help="MIME tipi (text/plain, image/png, text/uri-list)")
+
+    p_af = sub.add_parser("add-file", help="Dosya veya görseli rafa ekle")
+    p_af.add_argument("paths", nargs="+", help="Dosya veya klasör yolları")
+    p_af.add_argument("--source", default="manual", help="Kaynak etiketi")
+
+    p_au = sub.add_parser("add-uris", help="URI listesini rafa ekle")
+    p_au.add_argument("uris", help="Satırlarla ayrılmış file:// URI listesi")
+    p_au.add_argument("--source", default="drop", help="Kaynak etiketi")
+
+    p_at = sub.add_parser("add-text", help="Metin veya renk kodunu rafa ekle")
+    p_at.add_argument("text", help="Eklenecek metin")
+    p_at.add_argument("--source", default="manual", help="Kaynak etiketi")
+
+    p_ls = sub.add_parser("list", help="Raf katmanlarını listele")
+    p_ls.add_argument("--json", action="store_true", help="JSON çıktı ver")
+
+    p_res = sub.add_parser("restore", help="Seçili raf katmanını aktif panoya yükle")
+    p_res.add_argument("id", help="Öğe kimliği")
+
+    p_pin = sub.add_parser("pin", help="Öğeyi sabitle")
+    p_pin.add_argument("id", help="Öğe kimliği")
+
+    p_unpin = sub.add_parser("unpin", help="Sabitlemeyi kaldır")
+    p_unpin.add_argument("id", help="Öğe kimliği")
+
+    p_tpin = sub.add_parser("toggle-pin", help="Sabitleme durumunu değiştir")
+    p_tpin.add_argument("id", help="Öğe kimliği")
+
+    p_rm = sub.add_parser("remove", help="Öğeyi raftan sil")
+    p_rm.add_argument("id", help="Öğe kimliği")
+
+    sub.add_parser("clear", help="Sabitlenmemiş tüm öğeleri temizle")
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv if argv is not None else sys.argv[1:])
+
+    if args.command == "watch":
+        return cmd_watch()
+    if args.command == "capture":
+        return cmd_capture(args.mime)
+    if args.command == "add-file":
+        return cmd_add_file(args.paths, args.source)
+    if args.command == "add-uris":
+        return cmd_add_uris(args.uris, args.source)
+    if args.command == "add-text":
+        return cmd_add_text(args.text, args.source)
+    if args.command == "list":
+        return cmd_list(args.json)
+    if args.command == "restore":
+        return cmd_restore(args.id)
+    if args.command in ("pin", "unpin", "toggle-pin"):
+        return cmd_pin_action(args.id, args.command)
+    if args.command == "remove":
+        return cmd_remove(args.id)
+    if args.command == "clear":
+        return cmd_clear()
+
+    parser.print_help()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

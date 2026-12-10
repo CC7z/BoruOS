@@ -18,6 +18,14 @@ ShellRoot {
             LeftPanel {
                 modelData: screenScope.modelData
             }
+
+            FastTerminal {
+                modelData: screenScope.modelData
+            }
+
+            BoruDrop {
+                modelData: screenScope.modelData
+            }
         }
     }
 }

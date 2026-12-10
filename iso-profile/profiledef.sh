@@ -41,6 +41,8 @@ file_permissions=(
   ["/usr/local/bin/boru-web"]="0:0:755"
   ["/usr/local/bin/boru-theme"]="0:0:755"
   ["/usr/local/bin/boru-shot"]="0:0:755"
+  ["/usr/local/bin/boru-launcher-index"]="0:0:755"
+  ["/usr/local/bin/boru-dropd"]="0:0:755"
   ["/usr/local/bin/ryzenadj"]="0:0:755"
   ["/opt/microsoft/powershell/7/pwsh"]="0:0:755"
 )

@@ -288,6 +288,31 @@ PanelWindow {
                 }
             }
 
+            // BörüDrop Shelf Drawer Rail Trigger
+            Rectangle {
+                Layout.fillWidth: true
+                Layout.preferredHeight: 30
+                radius: 3
+                color: ShellControl.boruDropOpen ? Theme.accent : (rShelfMa.containsMouse ? Theme.surfaceSubtle : Theme.canvas)
+                border.width: 1
+                border.color: ShellControl.boruDropOpen ? Theme.accent : Theme.border
+
+                Text {
+                    anchors.centerIn: parent
+                    text: "▤"
+                    font.pixelSize: 13
+                    color: ShellControl.boruDropOpen ? Theme.accentContrast : Theme.textPrimary
+                }
+
+                MouseArea {
+                    id: rShelfMa
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: ShellControl.toggleDrop(root.screen ? root.screen.name : "")
+                }
+            }
+
             // BörüDrop / Quick Notes Rail Trigger
             Rectangle {
                 Layout.fillWidth: true
@@ -707,6 +732,32 @@ PanelWindow {
                             font.pixelSize: 10
                             font.weight: Font.Bold
                             color: Theme.textSecondary
+                        }
+
+                        Rectangle {
+                            Layout.fillWidth: true
+                            Layout.preferredHeight: 34
+                            radius: 3
+                            color: ShellControl.boruDropOpen ? Theme.accent : (dropDrawerMa.containsMouse ? Theme.surfaceSubtle : Theme.canvas)
+                            border.width: 1
+                            border.color: ShellControl.boruDropOpen ? Theme.accent : Theme.border
+
+                            Text {
+                                anchors.centerIn: parent
+                                text: "BörüDrop Pano Rafı (Super+V)"
+                                font.family: Theme.fontSans
+                                font.pixelSize: 11
+                                font.weight: Font.Bold
+                                color: ShellControl.boruDropOpen ? Theme.accentContrast : Theme.textPrimary
+                            }
+
+                            MouseArea {
+                                id: dropDrawerMa
+                                anchors.fill: parent
+                                hoverEnabled: true
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: ShellControl.toggleDrop(root.screen ? root.screen.name : "")
+                            }
                         }
 
                         Rectangle {

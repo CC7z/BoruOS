@@ -77,6 +77,8 @@ PopupWindow {
 
                 Repeater {
                     model: [
+                        { id: "fast", label: "BörüFastTerminal", hint: "Super+Space" },
+                        { id: "drop", label: "BörüDrop Pano Rafı", hint: "Super+V" },
                         { id: "web", label: "BörüWeb (Gecko)", hint: "Super+B" },
                         { id: "term", label: "Terminal (Foot)", hint: "Super+Enter" },
                         { id: "group", label: "Sekme Grubu Aç/Kapat", hint: "Super+G" },
@@ -129,7 +131,11 @@ PopupWindow {
                             cursorShape: Qt.PointingHandCursor
                             onClicked: {
                                 root.visible = false;
-                                if (modelData.id === "web") {
+                                if (modelData.id === "fast") {
+                                    ShellControl.openFastTerminal("", "");
+                                } else if (modelData.id === "drop") {
+                                    ShellControl.openDrop("");
+                                } else if (modelData.id === "web") {
                                     HyprBridge.launchDetached(["boru-web"]);
                                 } else if (modelData.id === "term") {
                                     HyprBridge.launchDetached(["foot"]);
