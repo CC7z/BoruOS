@@ -56,7 +56,7 @@ Scope {
 
     function restoreItem(itemId) {
         if (!itemId) return;
-        actionProc.exec(["boru-dropd", "restore", String(itemId)]);
+        Quickshell.execDetached(["boru-dropd", "restore", String(itemId)]);
         ShellControl.closeDrop();
     }
 

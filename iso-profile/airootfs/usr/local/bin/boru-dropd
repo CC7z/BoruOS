@@ -498,13 +498,13 @@ def cmd_restore(item_id: str) -> int:
     kind = target.get("kind")
     if kind == "image" and target.get("image_path") and Path(str(target["image_path"])).is_file():
         raw = Path(str(target["image_path"])).read_bytes()
-        subprocess.run(["wl-copy", "--type", "image/png"], input=raw, check=False)
+        subprocess.run(["wl-copy", "--type", "image/png"], input=raw, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
     elif kind == "files" and target.get("uris"):
         payload = ("\r\n".join(str(u) for u in target["uris"]) + "\r\n").encode("utf-8")
-        subprocess.run(["wl-copy", "--type", "text/uri-list"], input=payload, check=False)
+        subprocess.run(["wl-copy", "--type", "text/uri-list"], input=payload, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
     else:
         text_val = str(target.get("content") or target.get("preview") or "")
-        subprocess.run(["wl-copy", "--type", "text/plain;charset=utf-8"], input=text_val.encode("utf-8"), check=False)
+        subprocess.run(["wl-copy", "--type", "text/plain;charset=utf-8"], input=text_val.encode("utf-8"), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
 
     print(json.dumps({"ok": True, "restored": item_id, "kind": kind}, ensure_ascii=False))
     return 0

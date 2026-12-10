@@ -33,6 +33,7 @@ PanelWindow {
     property var commandSuggestions: ["ls -la", "git status", "pwd", "boru-wincmd status"]
 
     property bool queryBusy: false
+    property bool queryPending: false
     property bool execRunning: false
     property bool hasCmdOutput: false
     property bool cmdOk: true
@@ -62,6 +63,10 @@ PanelWindow {
             if (ShellControl.fastInitialQuery.length > 0) {
                 searchInput.text = ShellControl.fastInitialQuery;
             }
+            if (root.pinnedDir === null) {
+                root.hasCmdOutput = false;
+                root.cmdOutput = "";
+            }
             cardSpringAnim.stop();
             cardContainer.opacity = 0.0;
             cardContainer.scale = 0.94;
@@ -76,6 +81,11 @@ PanelWindow {
     }
 
     function runIndexQuery() {
+        if (queryProc.running) {
+            root.queryPending = true;
+            return;
+        }
+        root.queryPending = false;
         const argv = ["boru-launcher-index", "query", searchInput.text];
         if (root.pinnedDir && root.pinnedDir.path) {
             argv.push("--cwd", root.pinnedDir.path);
@@ -344,6 +354,11 @@ PanelWindow {
                     }
                 } catch (err) {
                     root.unifiedItems = [];
+                } finally {
+                    if (root.queryPending) {
+                        root.queryPending = false;
+                        root.runIndexQuery();
+                    }
                 }
             }
         }
@@ -662,6 +677,9 @@ PanelWindow {
                                 onTextChanged: {
                                     if (root.pinnedDir === null) {
                                         root.selectedIndex = 0;
+                                        if (root.hasCmdOutput && !text.trim().startsWith(">")) {
+                                            root.hasCmdOutput = false;
+                                        }
                                     }
                                     queryDebounce.restart();
                                 }
