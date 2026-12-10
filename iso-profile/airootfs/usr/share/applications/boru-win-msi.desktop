@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=BörüWin (.msi Kurucu)
+GenericName=Windows Paket Kurucu
+Comment=Windows .msi paketlerini analiz edip BörüWin ile kur
+Exec=/usr/local/bin/boru-win install %f
+Icon=application-x-msi
+Terminal=true
+NoDisplay=true
+MimeType=application/x-msi;
+Categories=System;Utility;

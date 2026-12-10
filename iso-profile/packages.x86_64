@@ -30,8 +30,9 @@ wireplumber
 plymouth
 librsvg
 
-# Storage & Memory Optimization
+# Storage, Filesystems & Memory Optimization
 btrfs-progs
+ntfs-3g
 zram-generator
 
 # Development & Core CLI Utilities
@@ -43,15 +44,22 @@ curl
 jq
 pciutils
 
-# Windows Compatibility & Gaming Stack (multilib)
+# Windows Compatibility, Cross-Compilation & Gaming Stack (multilib)
 wine
 wine-mono
 wine-gecko
 winetricks
+msitools
+mingw-w64-gcc
+umu-launcher
 mesa
 lib32-mesa
 vulkan-icd-loader
 lib32-vulkan-icd-loader
+vulkan-radeon
+lib32-vulkan-radeon
+vulkan-intel
+lib32-vulkan-intel
 gamemode
 lib32-gamemode
 
@@ -60,7 +68,7 @@ waydroid
 flatpak
 xdg-desktop-portal-gtk
 
-# Isolation, Power & ArtCraft Container Runtime
+# Isolation, Power & System Runtime
 bubblewrap
 python
 python-psutil

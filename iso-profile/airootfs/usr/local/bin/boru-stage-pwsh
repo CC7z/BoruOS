@@ -1,0 +1,119 @@
+#!/usr/bin/env bash
+# boru-stage-pwsh - Download, verify, and install PowerShell (pwsh) from PowerShell/PowerShell GitHub Releases
+
+set -euo pipefail
+
+TARGET_ROOT=""
+DRY_RUN=0
+
+usage() {
+  cat <<'EOF'
+Usage: boru-stage-pwsh [--root <airootfs-dir>] [--dry-run] [--help]
+
+Downloads the latest PowerShell linux-x64 release from PowerShell/PowerShell
+GitHub Releases, verifies SHA-256 against hashes.sha256 when available, and
+installs it into <root>/opt/microsoft/powershell/7 with /usr/local/bin/pwsh.
+EOF
+}
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --root)
+      TARGET_ROOT="${2:-}"
+      shift 2
+      ;;
+    --dry-run)
+      DRY_RUN=1
+      shift
+      ;;
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    *)
+      echo "[boru-stage-pwsh] Hata: Bilinmeyen parametre: $1" >&2
+      usage >&2
+      exit 2
+      ;;
+  esac
+done
+
+for cmd in curl jq tar sha256sum; do
+  if ! command -v "${cmd}" >/dev/null 2>&1; then
+    echo "[boru-stage-pwsh] Hata: Gerekli arac bulunamadi: ${cmd}" >&2
+    exit 1
+  fi
+done
+
+CURL_AUTH=()
+if [[ -n "${GITHUB_TOKEN:-}" ]]; then
+  CURL_AUTH=(-H "Authorization: Bearer ${GITHUB_TOKEN}")
+elif [[ -n "${GH_TOKEN:-}" ]]; then
+  CURL_AUTH=(-H "Authorization: Bearer ${GH_TOKEN}")
+fi
+
+RELEASE_JSON=""
+if ! RELEASE_JSON="$(curl -fsSL \
+  -H 'Accept: application/vnd.github+json' \
+  -H 'User-Agent: boru-stage-pwsh/1.0' \
+  "${CURL_AUTH[@]}" \
+  "https://api.github.com/repos/PowerShell/PowerShell/releases/latest" 2>/dev/null)"; then
+  if command -v gh >/dev/null 2>&1; then
+    RELEASE_JSON="$(gh api repos/PowerShell/PowerShell/releases/latest)"
+  else
+    echo "[boru-stage-pwsh] Hata: PowerShell GitHub Release bilgisi alinamadi." >&2
+    exit 1
+  fi
+fi
+
+TAG="$(printf '%s' "${RELEASE_JSON}" | jq -r '.tag_name')"
+ASSET_NAME="$(printf '%s' "${RELEASE_JSON}" | jq -r '.assets[] | select(.name | test("^powershell-[0-9].*-linux-x64\\.tar\\.gz$")) | .name' | head -n 1)"
+ASSET_URL="$(printf '%s' "${RELEASE_JSON}" | jq -r --arg n "${ASSET_NAME}" '.assets[] | select(.name == $n) | .browser_download_url' | head -n 1)"
+HASHES_URL="$(printf '%s' "${RELEASE_JSON}" | jq -r '.assets[] | select(.name == "hashes.sha256") | .browser_download_url' | head -n 1)"
+
+if [[ -z "${ASSET_NAME}" || -z "${ASSET_URL}" ]]; then
+  echo "[boru-stage-pwsh] Hata: ${TAG} surumunde linux-x64 tar.gz paketi bulunamadi." >&2
+  exit 1
+fi
+
+INSTALL_DIR="${TARGET_ROOT}/opt/microsoft/powershell/7"
+BIN_DIR="${TARGET_ROOT}/usr/local/bin"
+
+if [[ "${DRY_RUN}" -eq 1 ]]; then
+  echo "[boru-stage-pwsh] [DRY-RUN] PowerShell ${TAG} -> ${ASSET_NAME} -> ${INSTALL_DIR}"
+  exit 0
+fi
+
+TMP_DIR="$(mktemp -d /tmp/boru-pwsh.XXXXXX)"
+cleanup() {
+  rm -rf "${TMP_DIR}"
+}
+trap cleanup EXIT
+
+echo "[boru-stage-pwsh] Indiriliyor: PowerShell ${TAG} (${ASSET_NAME})..."
+curl -fsSL -H 'User-Agent: boru-stage-pwsh/1.0' "${CURL_AUTH[@]}" "${ASSET_URL}" -o "${TMP_DIR}/${ASSET_NAME}"
+
+if [[ -n "${HASHES_URL}" ]]; then
+  if curl -fsSL -H 'User-Agent: boru-stage-pwsh/1.0' "${CURL_AUTH[@]}" "${HASHES_URL}" -o "${TMP_DIR}/hashes.sha256" 2>/dev/null; then
+    EXPECTED_SHA="$(tr -d '\r' < "${TMP_DIR}/hashes.sha256" | awk -v f="${ASSET_NAME}" 'index($0, f) { gsub(/\*/, "", $2); if ($2 == f) { print tolower($1); exit } }')"
+    ACTUAL_SHA="$(sha256sum "${TMP_DIR}/${ASSET_NAME}" | awk '{print tolower($1)}')"
+    if [[ -n "${EXPECTED_SHA}" ]]; then
+      if [[ "${EXPECTED_SHA}" != "${ACTUAL_SHA}" ]]; then
+        echo "[boru-stage-pwsh] Hata: SHA-256 uyusmuyor! beklenen=${EXPECTED_SHA} gercek=${ACTUAL_SHA}" >&2
+        exit 1
+      fi
+      echo "[boru-stage-pwsh] SHA-256 dogrulandi (${ACTUAL_SHA:0:12}...)"
+    fi
+  fi
+fi
+
+rm -rf "${INSTALL_DIR}"
+mkdir -p "${INSTALL_DIR}" "${BIN_DIR}"
+tar -xzf "${TMP_DIR}/${ASSET_NAME}" -C "${INSTALL_DIR}"
+chmod 755 "${INSTALL_DIR}/pwsh"
+
+if [[ -z "${TARGET_ROOT}" ]]; then
+  ln -sf "/opt/microsoft/powershell/7/pwsh" "${BIN_DIR}/pwsh"
+fi
+
+echo "[boru-stage-pwsh] PowerShell ${TAG} hazirlandi -> ${INSTALL_DIR}/pwsh"

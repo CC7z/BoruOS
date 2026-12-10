@@ -27,7 +27,7 @@ jobs:
           pacman-key --init
           pacman-key --populate archlinux
           pacman -Sy --noconfirm archlinux-keyring
-          pacman -Syu --noconfirm archiso librsvg cmake base-devel git pciutils pkgconf python
+          pacman -Syu --noconfirm archiso librsvg cmake base-devel git pciutils pkgconf python curl jq
 
       - name: Assemble Boru OS archiso profile, RyzenAdj, and native ArtCraft packages
         env:
@@ -54,6 +54,35 @@ jobs:
           chmod 755 "${PROFILE_DIR}/airootfs/usr/local/bin/boru-build-ryzenadj"
           "${PROFILE_DIR}/airootfs/usr/local/bin/boru-build-ryzenadj" \
             --prefix "${PROFILE_DIR}/airootfs/usr/local"
+
+          # Stage PowerShell (pwsh) from GitHub Releases into airootfs /opt/microsoft/powershell/7
+          chmod 755 "${PROFILE_DIR}/airootfs/usr/local/bin/boru-stage-pwsh"
+          "${PROFILE_DIR}/airootfs/usr/local/bin/boru-stage-pwsh" \
+            --root "${PROFILE_DIR}/airootfs"
+
+          # Verify umu-launcher availability in Arch multilib (fallback to GitHub zipapp if ever absent)
+          UMU_CHECK_DB="/tmp/boru-umu-db"
+          rm -rf "${UMU_CHECK_DB}"
+          mkdir -p "${UMU_CHECK_DB}"
+          pacman --config "${PROFILE_DIR}/pacman.conf" --dbpath "${UMU_CHECK_DB}" -Sy >/dev/null 2>&1 || true
+          if ! pacman --config "${PROFILE_DIR}/pacman.conf" --dbpath "${UMU_CHECK_DB}" -Si umu-launcher >/dev/null 2>&1; then
+            echo "[build-iso] umu-launcher multilib'de bulunamadi; GitHub Releases zipapp yedeginden hazirlaniyor..."
+            sed -i '/^umu-launcher$/d' "${PROFILE_DIR}/packages.x86_64"
+            UMU_URL="$(curl -fsSL -H 'Accept: application/vnd.github+json' -H "Authorization: Bearer ${GITHUB_TOKEN}" \
+              https://api.github.com/repos/Open-Wine-Components/umu-launcher/releases/latest \
+              | jq -r '.assets[] | select(.name | test("zipapp\\.tar$")) | .browser_download_url' | head -n 1)"
+            UMU_TMP="$(mktemp -d /tmp/boru-umu.XXXXXX)"
+            curl -fsSL -H "Authorization: Bearer ${GITHUB_TOKEN}" "${UMU_URL}" -o "${UMU_TMP}/umu-zipapp.tar"
+            tar -xf "${UMU_TMP}/umu-zipapp.tar" -C "${UMU_TMP}"
+            UMU_BIN="$(find "${UMU_TMP}" -type f -name 'umu-run' | head -n 1)"
+            if [ -n "${UMU_BIN}" ]; then
+              install -m 755 "${UMU_BIN}" "${PROFILE_DIR}/airootfs/usr/local/bin/umu-run"
+            fi
+            rm -rf "${UMU_TMP}"
+          else
+            echo "[build-iso] umu-launcher resmi Arch multilib deposunda dogrulandi."
+          fi
+          rm -rf "${UMU_CHECK_DB}"
 
           # Download and stage real native ArtCraft Linux packages (.pkg.tar.zst / .AppImage)
           chmod 755 "${PROFILE_DIR}/airootfs/usr/local/bin/boru-artcraft"
@@ -100,9 +129,8 @@ jobs:
           fi
 
           # Ensure executable permissions on custom scripts and binaries
-          chmod 755 \
-            "${PROFILE_DIR}/airootfs/root/customize_airootfs.sh" \
-            "${PROFILE_DIR}"/airootfs/usr/local/bin/*
+          chmod 755 "${PROFILE_DIR}/airootfs/root/customize_airootfs.sh"
+          find "${PROFILE_DIR}/airootfs/usr/local/bin" -maxdepth 1 -type f -exec chmod 755 {} +
 
           # Enable Plymouth fullscreen splash kernel parameters on UEFI & BIOS boot entries
           if [ -d "${PROFILE_DIR}/efiboot/loader/entries" ]; then

@@ -30,21 +30,28 @@ EOF
   fi
 fi
 
-# 3. Prepare Phase 2 shared directories, vaults, nodes, and native ArtCraft bin directory
+# 3. Prepare Phase 2 shared directories, vaults, nodes, BörüWin prefixes, and native ArtCraft bin directory
 mkdir -p \
   /run/boru-power \
   /var/lib/boru-power \
   /var/lib/boru-vaults \
   /var/lib/boru-nodes \
+  /var/lib/boru-win/prefixes \
   /opt/artcraft/bin \
   /var/cache/boru-artcraft \
   /srv/boru-shared/SteamLibrary
 chmod 1777 \
   /var/lib/boru-vaults \
+  /var/lib/boru-win \
+  /var/lib/boru-win/prefixes \
   /var/cache/boru-artcraft \
   /srv/boru-shared/SteamLibrary
 
-# 4. Verify & log embedded native ArtCraft packages, binaries, and desktop entries
+if [[ -x /opt/microsoft/powershell/7/pwsh ]]; then
+  ln -sf /opt/microsoft/powershell/7/pwsh /usr/local/bin/pwsh
+fi
+
+# 4. Verify & log embedded native ArtCraft packages, binaries, BörüWin tools, and desktop entries
 echo "[customize_airootfs] Installed native ArtCraft pacman packages:"
 pacman -Q \
   photocraft vectorcraft filmcraft lightcraft pdfcraft \
@@ -57,6 +64,14 @@ ls -lh /usr/bin/*craft* /opt/artcraft/bin/* 2>/dev/null || true
 
 echo "[customize_airootfs] Installed ArtCraft desktop entries:"
 ls -1 /usr/share/applications/*craft*.desktop 2>/dev/null || true
+
+echo "[customize_airootfs] Installed BörüWin toolchain:"
+for tool in umu-run wine msiinfo x86_64-w64-mingw32-gcc x86_64-w64-mingw32-g++ ntfs-3g pwsh boru-win boru-wincmd; do
+  printf '  %-24s -> %s\n' "${tool}" "$(command -v "${tool}" 2>/dev/null || echo 'missing')"
+done
+if command -v pwsh >/dev/null 2>&1; then
+  pwsh --version || true
+fi
 
 # 5. Refresh dynamic linker, fontconfig, icon, and desktop entry caches
 ldconfig 2>/dev/null || true

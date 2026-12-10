@@ -33,5 +33,8 @@ file_permissions=(
   ["/usr/local/bin/boru-artcraft"]="0:0:755"
   ["/usr/local/bin/boru-vault"]="0:0:755"
   ["/usr/local/bin/boru-node"]="0:0:755"
+  ["/usr/local/bin/boru-win"]="0:0:755"
+  ["/usr/local/bin/boru-wincmd"]="0:0:755"
+  ["/usr/local/bin/boru-stage-pwsh"]="0:0:755"
   ["/usr/local/bin/ryzenadj"]="0:0:755"
 )

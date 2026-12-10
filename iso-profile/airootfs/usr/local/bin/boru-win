@@ -1,0 +1,1040 @@
+#!/usr/bin/env python3
+"""boru-win - BörüWin: Smart .exe/.msi Runner, Installer, Virtual C:\\ & Dual-Boot Bridge."""
+
+from __future__ import annotations
+
+import argparse
+import getpass
+import json
+import os
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+WIN_ROOT = Path(os.environ.get("BORU_WIN_ROOT", "/var/lib/boru-win"))
+WINE_DEFAULTS_ENV = Path(
+    os.environ.get("BORU_WINE_ENV", "/etc/boru-os/compat/wine-defaults.env")
+)
+NAME_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._-]{0,47}$")
+SYSTEM_WIN_USERS = {
+    "all users",
+    "default",
+    "default user",
+    "defaultapppool",
+    "public",
+    "desktop.ini",
+}
+
+
+def now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def slugify(text: str) -> str:
+    cleaned = re.sub(r"[^a-zA-Z0-9]+", "-", text.strip().lower()).strip("-")
+    return cleaned[:48] or "win-app"
+
+
+def current_win_user() -> str:
+    return os.environ.get("BORU_WIN_USER") or os.environ.get("USER") or getpass.getuser() or "boru"
+
+
+def resolve_prefix(prefix_arg: str | None) -> Path:
+    if not prefix_arg:
+        env_pfx = os.environ.get("BORU_WIN_PREFIX") or os.environ.get("WINEPREFIX")
+        if env_pfx:
+            return Path(env_pfx).expanduser()
+        return WIN_ROOT / "prefixes" / "default"
+
+    if "/" in prefix_arg or prefix_arg.startswith(".") or prefix_arg.startswith("~"):
+        return Path(prefix_arg).expanduser().resolve()
+
+    if not NAME_RE.match(prefix_arg):
+        raise ValueError(
+            f"Gecersiz prefix ismi: '{prefix_arg}' (harf/rakam ile baslamali, max 48 karakter)."
+        )
+    return WIN_ROOT / "prefixes" / prefix_arg
+
+
+def load_wine_defaults() -> dict[str, str]:
+    env_map: dict[str, str] = {
+        "WINEESYNC": "1",
+        "WINEFSYNC": "1",
+        "DXVK_STATE_CACHE": "1",
+        "WINEARCH": "win64",
+    }
+    if WINE_DEFAULTS_ENV.is_file():
+        for line in WINE_DEFAULTS_ENV.read_text(encoding="utf-8", errors="replace").splitlines():
+            line = line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            k, v = line.split("=", 1)
+            env_map[k.strip()] = v.strip().strip('"').strip("'")
+    return env_map
+
+
+def ensure_virtual_c_layout(prefix: Path, win_user: str) -> dict[str, Path]:
+    drive_c = prefix / "drive_c"
+    user_root = drive_c / "users" / win_user
+    layout = {
+        "prefix": prefix,
+        "drive_c": drive_c,
+        "program_files": drive_c / "Program Files",
+        "program_files_x86": drive_c / "Program Files (x86)",
+        "windows_dir": drive_c / "windows",
+        "user_profile": user_root,
+        "appdata": user_root / "AppData" / "Roaming",
+        "localappdata": user_root / "AppData" / "Local",
+        "documents": user_root / "Documents",
+        "desktop": user_root / "Desktop",
+        "downloads": user_root / "Downloads",
+    }
+    for key in (
+        "drive_c",
+        "program_files",
+        "program_files_x86",
+        "windows_dir",
+        "user_profile",
+        "appdata",
+        "localappdata",
+        "documents",
+        "desktop",
+        "downloads",
+    ):
+        try:
+            layout[key].mkdir(parents=True, exist_ok=True)
+        except OSError:
+            pass
+    return layout
+
+
+def build_virtual_c_map(prefix: Path, win_user: str) -> dict[str, Any]:
+    drive_c = prefix / "drive_c"
+    user_root = drive_c / "users" / win_user
+    entries = {
+        "prefix": prefix,
+        "drive_c": drive_c,
+        "program_files": drive_c / "Program Files",
+        "program_files_x86": drive_c / "Program Files (x86)",
+        "windows_dir": drive_c / "windows",
+        "user_profile": user_root,
+        "appdata": user_root / "AppData" / "Roaming",
+        "localappdata": user_root / "AppData" / "Local",
+        "documents": user_root / "Documents",
+        "desktop": user_root / "Desktop",
+        "downloads": user_root / "Downloads",
+    }
+    return {
+        "label": "Sanal C:\\",
+        "win_user": win_user,
+        "prefix_exists": prefix.is_dir(),
+        "drive_c_exists": drive_c.is_dir(),
+        "paths": {k: str(v) for k, v in entries.items()},
+        "exists": {k: v.exists() for k, v in entries.items()},
+        "windows_env": {
+            "USERPROFILE": f"C:\\users\\{win_user}",
+            "APPDATA": f"C:\\users\\{win_user}\\AppData\\Roaming",
+            "LOCALAPPDATA": f"C:\\users\\{win_user}\\AppData\\Local",
+            "PROGRAMFILES": "C:\\Program Files",
+            "PROGRAMFILES(X86)": "C:\\Program Files (x86)",
+        },
+    }
+
+
+def _find_case_insensitive_child(parent: Path, target_lower: str) -> Path | None:
+    if not parent.is_dir():
+        return None
+    try:
+        for child in parent.iterdir():
+            if child.name.lower() == target_lower:
+                return child
+    except OSError:
+        return None
+    return None
+
+
+def _inspect_windows_mount(mountpoint: Path, device: str, fstype: str, label: str | None = None) -> dict[str, Any] | None:
+    win_dir = _find_case_insensitive_child(mountpoint, "windows")
+    users_dir = _find_case_insensitive_child(mountpoint, "users")
+    if win_dir is None and users_dir is None:
+        return None
+    if win_dir is not None and _find_case_insensitive_child(win_dir, "system32") is None and users_dir is None:
+        return None
+
+    pf = _find_case_insensitive_child(mountpoint, "program files")
+    pf86 = _find_case_insensitive_child(mountpoint, "program files (x86)")
+
+    users: list[dict[str, Any]] = []
+    if users_dir and users_dir.is_dir():
+        try:
+            for entry in sorted(users_dir.iterdir(), key=lambda p: p.name.lower()):
+                if not entry.is_dir():
+                    continue
+                if entry.name.lower() in SYSTEM_WIN_USERS:
+                    continue
+                appdata_dir = _find_case_insensitive_child(entry, "appdata")
+                roaming = _find_case_insensitive_child(appdata_dir, "roaming") if appdata_dir else None
+                local = _find_case_insensitive_child(appdata_dir, "local") if appdata_dir else None
+                docs = _find_case_insensitive_child(entry, "documents")
+                desk = _find_case_insensitive_child(entry, "desktop")
+                dl = _find_case_insensitive_child(entry, "downloads")
+                users.append(
+                    {
+                        "name": entry.name,
+                        "user_profile": str(entry),
+                        "appdata": str(roaming) if roaming else str(entry / "AppData" / "Roaming"),
+                        "localappdata": str(local) if local else str(entry / "AppData" / "Local"),
+                        "documents": str(docs) if docs else str(entry / "Documents"),
+                        "desktop": str(desk) if desk else str(entry / "Desktop"),
+                        "downloads": str(dl) if dl else str(entry / "Downloads"),
+                        "appdata_exists": bool(roaming and roaming.is_dir()),
+                    }
+                )
+        except OSError:
+            pass
+
+    return {
+        "label": label or "Dual-Boot Windows",
+        "device": device,
+        "fstype": fstype,
+        "mounted": True,
+        "mountpoint": str(mountpoint),
+        "windows_dir": str(win_dir) if win_dir else None,
+        "program_files": str(pf) if pf else None,
+        "program_files_x86": str(pf86) if pf86 else None,
+        "users": users,
+    }
+
+
+def detect_dual_boot_windows() -> list[dict[str, Any]]:
+    results: list[dict[str, Any]] = []
+    seen_devices: set[str] = set()
+
+    # 1. Inspect currently mounted NTFS / Windows volumes from /proc/mounts
+    mounts_path = Path("/proc/mounts")
+    if mounts_path.is_file():
+        for line in mounts_path.read_text(encoding="utf-8", errors="replace").splitlines():
+            parts = line.split()
+            if len(parts) < 3:
+                continue
+            dev, mnt_raw, fstype = parts[0], parts[1], parts[2].lower()
+            mnt = Path(mnt_raw.replace("\\040", " "))
+            if fstype not in ("ntfs", "ntfs3", "fuseblk"):
+                continue
+            info = _inspect_windows_mount(mnt, dev, fstype)
+            if info is not None:
+                results.append(info)
+                seen_devices.add(dev)
+
+    # 2. Optional test override for synthetic Windows roots (e.g. smoke tests)
+    extra_roots = os.environ.get("BORU_WINDOWS_SCAN_ROOTS", "")
+    for root_str in [r.strip() for r in extra_roots.split(":") if r.strip()]:
+        rpath = Path(root_str)
+        if rpath.is_dir():
+            info = _inspect_windows_mount(rpath, f"scan:{rpath}", "ntfs3", label="Dual-Boot Windows")
+            if info is not None:
+                results.append(info)
+
+    # 3. Discover unmounted NTFS partitions via lsblk so user/UI knows they can be mounted with ntfs-3g
+    if shutil.which("lsblk"):
+        proc = subprocess.run(
+            ["lsblk", "-J", "-o", "NAME,PATH,FSTYPE,LABEL,MOUNTPOINT,SIZE"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if proc.returncode == 0 and proc.stdout.strip():
+            try:
+                tree = json.loads(proc.stdout)
+                stack = list(tree.get("blockdevices") or [])
+                while stack:
+                    node = stack.pop(0)
+                    stack.extend(node.get("children") or [])
+                    fstype = (node.get("fstype") or "").lower()
+                    dev_path = node.get("path") or ""
+                    mnt = node.get("mountpoint")
+                    if fstype != "ntfs" or not dev_path or dev_path in seen_devices:
+                        continue
+                    if mnt:
+                        info = _inspect_windows_mount(
+                            Path(mnt), dev_path, fstype, label=node.get("label")
+                        )
+                        if info is not None:
+                            results.append(info)
+                            seen_devices.add(dev_path)
+                    else:
+                        results.append(
+                            {
+                                "label": node.get("label") or "Windows NTFS (Bagli Degil)",
+                                "device": dev_path,
+                                "fstype": "ntfs",
+                                "size": node.get("size"),
+                                "mounted": False,
+                                "mountpoint": None,
+                                "mount_hint": f"boru-win mount-windows {dev_path}",
+                                "users": [],
+                            }
+                        )
+                        seen_devices.add(dev_path)
+            except json.JSONDecodeError:
+                pass
+
+    return results
+
+
+def choose_runner(backend: str) -> tuple[str | None, str | None]:
+    umu = shutil.which("umu-run")
+    wine = shutil.which("wine")
+    if backend == "umu":
+        return ("umu-run", umu) if umu else (None, None)
+    if backend == "wine":
+        return ("wine", wine) if wine else (None, None)
+    if umu:
+        return "umu-run", umu
+    if wine:
+        return "wine", wine
+    return None, None
+
+
+def inspect_msi(msi_path: Path) -> dict[str, Any]:
+    if not msi_path.is_file():
+        raise FileNotFoundError(f"MSI dosyasi bulunamadi: {msi_path}")
+
+    info: dict[str, Any] = {
+        "file": str(msi_path.resolve()),
+        "product_name": None,
+        "manufacturer": None,
+        "product_version": None,
+        "product_code": None,
+        "upgrade_code": None,
+        "target_dir_hints": [],
+        "suminfo": {},
+        "properties": {},
+        "msiinfo_available": shutil.which("msiinfo") is not None,
+    }
+
+    if not info["msiinfo_available"]:
+        info["product_name"] = msi_path.stem
+        return info
+
+    # 1. msiinfo suminfo
+    proc_sum = subprocess.run(
+        ["msiinfo", "suminfo", str(msi_path)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if proc_sum.returncode == 0:
+        for line in proc_sum.stdout.splitlines():
+            if ":" not in line:
+                continue
+            k, v = [p.strip() for p in line.split(":", 1)]
+            if k and v:
+                info["suminfo"][k] = v
+
+    # 2. msiinfo export <file> Property
+    proc_prop = subprocess.run(
+        ["msiinfo", "export", str(msi_path), "Property"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if proc_prop.returncode == 0:
+        lines = proc_prop.stdout.splitlines()
+        # MSI export format: 3 header lines, then tab-separated key\tvalue
+        for line in lines[3:]:
+            if "\t" not in line:
+                continue
+            k, v = line.split("\t", 1)
+            k, v = k.strip(), v.strip()
+            if k:
+                info["properties"][k] = v
+
+    # 3. msiinfo export <file> Directory (extract install folder hints)
+    proc_dir = subprocess.run(
+        ["msiinfo", "export", str(msi_path), "Directory"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if proc_dir.returncode == 0:
+        hints: list[str] = []
+        for line in proc_dir.stdout.splitlines()[3:]:
+            cols = line.split("\t")
+            if len(cols) >= 3:
+                dir_id, parent, default_dir = cols[0].strip(), cols[1].strip(), cols[2].strip()
+                if parent in ("ProgramFilesFolder", "ProgramFiles64Folder", "INSTALLFOLDER", "APPLICATIONFOLDER"):
+                    clean = default_dir.split("|")[-1].split(":")[0].strip()
+                    if clean and clean != "." and clean not in hints:
+                        hints.append(clean)
+                elif dir_id in ("INSTALLDIR", "INSTALLFOLDER", "APPLICATIONFOLDER"):
+                    clean = default_dir.split("|")[-1].split(":")[0].strip()
+                    if clean and clean != "." and clean not in hints:
+                        hints.append(clean)
+        info["target_dir_hints"] = hints
+
+    props = info["properties"]
+    info["product_name"] = (
+        props.get("ProductName")
+        or info["suminfo"].get("Subject")
+        or info["suminfo"].get("Title")
+        or msi_path.stem
+    )
+    info["manufacturer"] = props.get("Manufacturer") or info["suminfo"].get("Author")
+    info["product_version"] = props.get("ProductVersion")
+    info["product_code"] = props.get("ProductCode")
+    info["upgrade_code"] = props.get("UpgradeCode")
+    return info
+
+
+def _snapshot_subdirs(paths: list[Path]) -> set[str]:
+    found: set[str] = set()
+    for base in paths:
+        if not base.is_dir():
+            continue
+        try:
+            for item in base.iterdir():
+                if item.is_dir():
+                    found.add(str(item))
+        except OSError:
+            pass
+    return found
+
+
+def _discover_installed_exes(
+    candidate_dirs: list[Path], product_name: str | None
+) -> list[str]:
+    exes: list[Path] = []
+    for d in candidate_dirs:
+        if not d.is_dir():
+            continue
+        for root, dirs, files in os.walk(d):
+            depth = Path(root).relative_to(d).parts
+            if len(depth) > 3:
+                dirs[:] = []
+                continue
+            for fn in files:
+                if fn.lower().endswith(".exe") and "unins" not in fn.lower():
+                    exes.append(Path(root) / fn)
+
+    if not exes:
+        return []
+
+    tokens = [t for t in re.split(r"[^a-z0-9]+", (product_name or "").lower()) if len(t) >= 3]
+
+    def score(p: Path) -> tuple[int, int, str]:
+        stem = p.stem.lower()
+        hits = sum(1 for t in tokens if t in stem)
+        return (-hits, len(p.parts), str(p))
+
+    exes.sort(key=score)
+    return [str(p) for p in exes[:10]]
+
+
+def _install_desktop_shortcut(
+    product_name: str,
+    prefix: Path,
+    target_exe: str,
+    manufacturer: str | None,
+) -> Path | None:
+    slug = slugify(product_name)
+    if os.geteuid() == 0:
+        apps_dir = Path("/usr/share/applications")
+    else:
+        apps_dir = Path(
+            os.environ.get("XDG_DATA_HOME", os.path.expanduser("~/.local/share"))
+        ) / "applications"
+    try:
+        apps_dir.mkdir(parents=True, exist_ok=True)
+        desktop_file = apps_dir / f"boru-win-{slug}.desktop"
+        comment = f"BoruWin ({manufacturer})" if manufacturer else "BoruWin Windows Uygulamasi"
+        content = (
+            "[Desktop Entry]\n"
+            "Type=Application\n"
+            "Version=1.0\n"
+            f"Name={product_name}\n"
+            "GenericName=Windows Uygulamasi (BoruWin)\n"
+            f"Comment={comment}\n"
+            f"Exec=/usr/local/bin/boru-win run --prefix {shlex.quote(str(prefix))} {shlex.quote(target_exe)}\n"
+            "Icon=application-x-ms-dos-executable\n"
+            "Terminal=false\n"
+            "Categories=Utility;Application;\n"
+            "StartupNotify=true\n"
+        )
+        desktop_file.write_text(content, encoding="utf-8")
+        return desktop_file
+    except OSError:
+        return None
+
+
+def _record_installation(entry: dict[str, Any]) -> None:
+    candidates = [
+        WIN_ROOT / "installed.json",
+        Path(os.environ.get("XDG_DATA_HOME", os.path.expanduser("~/.local/share")))
+        / "boru-win"
+        / "installed.json",
+    ]
+    for db_path in candidates:
+        try:
+            db_path.parent.mkdir(parents=True, exist_ok=True)
+            records: list[dict[str, Any]] = []
+            if db_path.is_file():
+                records = json.loads(db_path.read_text(encoding="utf-8"))
+                if not isinstance(records, list):
+                    records = []
+            records = [r for r in records if r.get("slug") != entry.get("slug")]
+            records.append(entry)
+            db_path.write_text(json.dumps(records, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+            return
+        except OSError:
+            continue
+
+
+def cmd_run(
+    exe_path: str,
+    prefix_arg: str | None,
+    backend: str,
+    dry_run: bool,
+    extra_args: list[str],
+) -> int:
+    target = Path(exe_path).expanduser()
+    if not target.is_file():
+        print(f"[boru-win] Hata: Calistirilabilir dosya bulunamadi: {exe_path}", file=sys.stderr)
+        return 1
+
+    try:
+        prefix = resolve_prefix(prefix_arg)
+    except ValueError as exc:
+        print(f"[boru-win] Hata: {exc}", file=sys.stderr)
+        return 2
+
+    win_user = current_win_user()
+    env = os.environ.copy()
+    env.update(load_wine_defaults())
+    env["WINEPREFIX"] = str(prefix)
+    env["GAMEID"] = env.get("GAMEID", "0")
+
+    runner_name, runner_bin = choose_runner(backend)
+    if runner_bin is None:
+        if dry_run:
+            runner_name = "umu-run" if backend == "umu" else "wine"
+            runner_bin = runner_name
+        else:
+            print(
+                "[boru-win] Hata: Ne 'umu-run' ne de 'wine' kurulu. Kurulum icin Arch paketlerini kontrol edin.",
+                file=sys.stderr,
+            )
+            return 1
+
+    cmd = [runner_bin, str(target.resolve()), *extra_args]
+    if dry_run:
+        print(
+            json.dumps(
+                {
+                    "ok": True,
+                    "dry_run": True,
+                    "backend": runner_name,
+                    "prefix": str(prefix),
+                    "command": cmd,
+                },
+                indent=2,
+                ensure_ascii=False,
+            )
+        )
+        return 0
+
+    ensure_virtual_c_layout(prefix, win_user)
+    proc = subprocess.run(cmd, env=env, check=False)
+    return int(proc.returncode)
+
+
+def cmd_inspect(msi_file: str, as_json: bool) -> int:
+    try:
+        meta = inspect_msi(Path(msi_file).expanduser())
+    except FileNotFoundError as exc:
+        if as_json:
+            print(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False))
+        else:
+            print(f"[boru-win] Hata: {exc}", file=sys.stderr)
+        return 1
+
+    if as_json:
+        print(json.dumps({"ok": True, "msi": meta}, indent=2, ensure_ascii=False))
+        return 0
+
+    print(f"MSI Dosyasi     : {meta['file']}")
+    print(f"Urun Adi        : {meta['product_name'] or 'Bilinmiyor'}")
+    print(f"Uretici         : {meta['manufacturer'] or 'Bilinmiyor'}")
+    print(f"Surum           : {meta['product_version'] or 'Bilinmiyor'}")
+    if meta["target_dir_hints"]:
+        print(f"Hedef Klasorler : {', '.join(meta['target_dir_hints'])}")
+    return 0
+
+
+def cmd_install(
+    msi_file: str,
+    prefix_arg: str | None,
+    isolated: bool,
+    quiet: bool,
+    no_desktop: bool,
+    dry_run: bool,
+    as_json: bool,
+) -> int:
+    msi_path = Path(msi_file).expanduser()
+    try:
+        meta = inspect_msi(msi_path)
+    except FileNotFoundError as exc:
+        if as_json:
+            print(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False))
+        else:
+            print(f"[boru-win] Hata: {exc}", file=sys.stderr)
+        return 1
+
+    product_name = str(meta["product_name"] or msi_path.stem)
+    slug = slugify(product_name)
+
+    try:
+        if isolated and not prefix_arg:
+            prefix = WIN_ROOT / "prefixes" / slug
+        else:
+            prefix = resolve_prefix(prefix_arg)
+    except ValueError as exc:
+        if as_json:
+            print(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False))
+        else:
+            print(f"[boru-win] Hata: {exc}", file=sys.stderr)
+        return 2
+
+    win_user = current_win_user()
+    wine_bin = shutil.which("wine") or ("wine" if dry_run else None)
+    if wine_bin is None:
+        msg = "'wine' bulunamadi; .msi kurulumu icin wine paketi gereklidir."
+        if as_json:
+            print(json.dumps({"ok": False, "error": msg, "msi": meta}, ensure_ascii=False))
+        else:
+            print(f"[boru-win] Hata: {msg}", file=sys.stderr)
+        return 1
+
+    msi_cmd = [wine_bin, "msiexec", "/i", str(msi_path.resolve())]
+    if quiet:
+        msi_cmd.append("/qn")
+
+    if dry_run:
+        vmap = build_virtual_c_map(prefix, win_user)
+        payload = {
+            "ok": True,
+            "dry_run": True,
+            "msi": meta,
+            "prefix": str(prefix),
+            "command": msi_cmd,
+            "virtual_c": vmap,
+        }
+        if as_json:
+            print(json.dumps(payload, indent=2, ensure_ascii=False))
+        else:
+            print(f"[boru-win] [DRY-RUN] Urun: {product_name} ({meta['product_version'] or 'N/A'})")
+            print(f"[boru-win] [DRY-RUN] Prefix: {prefix}")
+            print(f"[boru-win] [DRY-RUN] Komut : {shlex.join(msi_cmd)}")
+        return 0
+
+    layout = ensure_virtual_c_layout(prefix, win_user)
+    scan_bases = [layout["program_files"], layout["program_files_x86"], layout["localappdata"]]
+    before_dirs = _snapshot_subdirs(scan_bases)
+
+    env = os.environ.copy()
+    env.update(load_wine_defaults())
+    env["WINEPREFIX"] = str(prefix)
+
+    proc = subprocess.run(msi_cmd, env=env, check=False)
+    if proc.returncode != 0:
+        msg = f"msiexec kurulumu basarisiz oldu (cikis kodu: {proc.returncode})."
+        if as_json:
+            print(json.dumps({"ok": False, "error": msg, "msi": meta, "returncode": proc.returncode}, ensure_ascii=False))
+        else:
+            print(f"[boru-win] Hata: {msg}", file=sys.stderr)
+        return int(proc.returncode)
+
+    after_dirs = _snapshot_subdirs(scan_bases)
+    new_dirs = sorted(after_dirs - before_dirs)
+
+    # Also match hinted directories even on reinstall/upgrade
+    hint_dirs: list[Path] = [Path(d) for d in new_dirs]
+    for hint in meta.get("target_dir_hints") or []:
+        for base in (layout["program_files"], layout["program_files_x86"]):
+            cand = base / hint
+            if cand.is_dir() and cand not in hint_dirs:
+                hint_dirs.append(cand)
+    if meta.get("manufacturer"):
+        for base in (layout["program_files"], layout["program_files_x86"]):
+            cand = _find_case_insensitive_child(base, str(meta["manufacturer"]).lower())
+            if cand and cand not in hint_dirs:
+                hint_dirs.append(cand)
+
+    discovered_exes = _discover_installed_exes(hint_dirs, product_name)
+    primary_exe = discovered_exes[0] if discovered_exes else None
+
+    desktop_path: Path | None = None
+    if primary_exe and not no_desktop:
+        desktop_path = _install_desktop_shortcut(
+            product_name=product_name,
+            prefix=prefix,
+            target_exe=primary_exe,
+            manufacturer=meta.get("manufacturer"),
+        )
+
+    result = {
+        "ok": True,
+        "slug": slug,
+        "product_name": product_name,
+        "manufacturer": meta.get("manufacturer"),
+        "product_version": meta.get("product_version"),
+        "prefix": str(prefix),
+        "installed_dirs": [str(p) for p in hint_dirs],
+        "executables": discovered_exes,
+        "primary_executable": primary_exe,
+        "desktop_shortcut": str(desktop_path) if desktop_path else None,
+        "paths": {
+            "program_files": str(layout["program_files"]),
+            "program_files_x86": str(layout["program_files_x86"]),
+            "appdata": str(layout["appdata"]),
+            "localappdata": str(layout["localappdata"]),
+            "documents": str(layout["documents"]),
+        },
+        "installed_at": now_iso(),
+    }
+    _record_installation(result)
+
+    if as_json:
+        print(json.dumps(result, indent=2, ensure_ascii=False))
+        return 0
+
+    print(f"[boru-win] Kurulum tamamlandi: {product_name} ({meta.get('product_version') or 'N/A'})")
+    print(f"  Prefix          : {prefix}")
+    if result["installed_dirs"]:
+        print(f"  Kurulum Klasoru : {', '.join(result['installed_dirs'])}")
+    if primary_exe:
+        print(f"  Ana Ikili (.exe): {primary_exe}")
+    print(f"  %APPDATA%       : {layout['appdata']}")
+    print(f"  %LOCALAPPDATA%  : {layout['localappdata']}")
+    print(f"  Belgeler        : {layout['documents']}")
+    if desktop_path:
+        print(f"  Menu Kisayolu   : {desktop_path}")
+    return 0
+
+
+def cmd_paths(prefix_arg: str | None, as_json: bool) -> int:
+    try:
+        prefix = resolve_prefix(prefix_arg)
+    except ValueError as exc:
+        if as_json:
+            print(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False))
+        else:
+            print(f"[boru-win] Hata: {exc}", file=sys.stderr)
+        return 2
+
+    win_user = current_win_user()
+    vmap = build_virtual_c_map(prefix, win_user)
+    dual_boot = detect_dual_boot_windows()
+
+    payload = {
+        "schema_version": "1.0",
+        "virtual_c": vmap,
+        "dual_boot_windows": dual_boot,
+        "tools": {
+            "umu_run": shutil.which("umu-run") is not None,
+            "wine": shutil.which("wine") is not None,
+            "msiinfo": shutil.which("msiinfo") is not None,
+            "winetricks": shutil.which("winetricks") is not None,
+            "ntfs_3g": shutil.which("ntfs-3g") is not None,
+            "mingw_gcc": shutil.which("x86_64-w64-mingw32-gcc") is not None,
+            "mingw_gxx": shutil.which("x86_64-w64-mingw32-g++") is not None,
+            "pwsh": shutil.which("pwsh") is not None,
+        },
+    }
+
+    if as_json:
+        print(json.dumps(payload, indent=2, ensure_ascii=False))
+        return 0
+
+    print("=== Sanal C:\\ (BoruWin Prefix) ===")
+    for key, label in (
+        ("drive_c", "Sanal C:\\"),
+        ("program_files", "Program Files"),
+        ("program_files_x86", "Program Files (x86)"),
+        ("appdata", "%APPDATA%"),
+        ("localappdata", "%LOCALAPPDATA%"),
+        ("documents", "Belgeler"),
+    ):
+        ex = "var" if vmap["exists"][key] else "henuz olusturulmamis"
+        print(f"  {label:<20}: {vmap['paths'][key]} [{ex}]")
+
+    print("\n=== Dual-Boot Windows (NTFS) ===")
+    if not dual_boot:
+        print("  Tespit edilen Dual-Boot Windows bolumu yok.")
+    else:
+        for win in dual_boot:
+            if not win["mounted"]:
+                print(f"  {win['device']} ({win['label']}) -> Bagli degil | Oneri: {win.get('mount_hint')}")
+                continue
+            print(f"  {win['device']} -> {win['mountpoint']} ({win['fstype']})")
+            for u in win.get("users") or []:
+                print(f"    Kullanici {u['name']:<14}: AppData={u['appdata']} | Belgeler={u['documents']}")
+    return 0
+
+
+def cmd_mount_windows(
+    device: str | None, mountpoint: str, read_only: bool, dry_run: bool, as_json: bool
+) -> int:
+    target_dev = device
+    if not target_dev:
+        detected = [d for d in detect_dual_boot_windows() if not d.get("mounted")]
+        if not detected:
+            msg = "Baglanmamis NTFS Windows bolumu bulunamadi."
+            if as_json:
+                print(json.dumps({"ok": False, "error": msg}, ensure_ascii=False))
+            else:
+                print(f"[boru-win] {msg}", file=sys.stderr)
+            return 1
+        target_dev = str(detected[0]["device"])
+
+    mnt = Path(mountpoint)
+    uid = os.getuid()
+    gid = os.getgid()
+    opts = f"uid={uid},gid={gid},windows_names,big_writes"
+    if read_only:
+        opts = f"ro,uid={uid},gid={gid},windows_names"
+
+    ntfs_bin = shutil.which("ntfs-3g") or ("ntfs-3g" if dry_run else None)
+    if ntfs_bin is None:
+        msg = "'ntfs-3g' kurulu degil."
+        if as_json:
+            print(json.dumps({"ok": False, "error": msg}, ensure_ascii=False))
+        else:
+            print(f"[boru-win] Hata: {msg}", file=sys.stderr)
+        return 1
+
+    cmd = [ntfs_bin, "-o", opts, target_dev, str(mnt)]
+    if os.geteuid() != 0 and shutil.which("sudo"):
+        cmd = ["sudo", *cmd]
+
+    if dry_run:
+        if as_json:
+            print(json.dumps({"ok": True, "dry_run": True, "device": target_dev, "mountpoint": str(mnt), "command": cmd}, indent=2, ensure_ascii=False))
+        else:
+            print("[boru-win] [DRY-RUN]", shlex.join(cmd))
+        return 0
+
+    if os.geteuid() != 0 and shutil.which("sudo"):
+        subprocess.run(["sudo", "mkdir", "-p", str(mnt)], check=False)
+    else:
+        mnt.mkdir(parents=True, exist_ok=True)
+
+    proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    if proc.returncode != 0:
+        msg = proc.stderr.strip() or proc.stdout.strip() or "ntfs-3g baglama basarisiz."
+        if as_json:
+            print(json.dumps({"ok": False, "error": msg}, ensure_ascii=False))
+        else:
+            print(f"[boru-win] Hata: {msg}", file=sys.stderr)
+        return int(proc.returncode)
+
+    if as_json:
+        print(json.dumps({"ok": True, "device": target_dev, "mountpoint": str(mnt), "read_only": read_only}, ensure_ascii=False))
+    else:
+        print(f"[boru-win] Dual-Boot Windows bolumu baglandi: {target_dev} -> {mnt}")
+    return 0
+
+
+def cmd_prefixes(as_json: bool) -> int:
+    pfx_root = WIN_ROOT / "prefixes"
+    prefixes: list[dict[str, Any]] = []
+    if pfx_root.is_dir():
+        for entry in sorted(pfx_root.iterdir()):
+            if entry.is_dir():
+                prefixes.append(
+                    {
+                        "name": entry.name,
+                        "path": str(entry),
+                        "drive_c_exists": (entry / "drive_c").is_dir(),
+                    }
+                )
+    if as_json:
+        print(json.dumps({"prefixes": prefixes, "count": len(prefixes)}, indent=2, ensure_ascii=False))
+        return 0
+    if not prefixes:
+        print("[boru-win] Henuz olusturulmus Wine/UMU prefix'i yok.")
+        return 0
+    for p in prefixes:
+        print(f"{p['name']:<20} | drive_c={'var' if p['drive_c_exists'] else 'yok'} | {p['path']}")
+    return 0
+
+
+def cmd_status(as_json: bool) -> int:
+    tools = {
+        "umu_run": shutil.which("umu-run") is not None,
+        "wine": shutil.which("wine") is not None,
+        "msiinfo": shutil.which("msiinfo") is not None,
+        "winetricks": shutil.which("winetricks") is not None,
+        "mingw_gcc": shutil.which("x86_64-w64-mingw32-gcc") is not None,
+        "mingw_gxx": shutil.which("x86_64-w64-mingw32-g++") is not None,
+        "ntfs_3g": shutil.which("ntfs-3g") is not None,
+        "pwsh": shutil.which("pwsh") is not None,
+    }
+    payload = {
+        "default_prefix": str(resolve_prefix(None)),
+        "tools": tools,
+        "dual_boot_count": len(detect_dual_boot_windows()),
+    }
+    if as_json:
+        print(json.dumps(payload, indent=2, ensure_ascii=False))
+        return 0
+    print(f"Varsayilan Prefix : {payload['default_prefix']}")
+    print(f"Dual-Boot NTFS    : {payload['dual_boot_count']} bolum")
+    for k, v in tools.items():
+        print(f"  {k:<12}: {'hazir' if v else 'yok'}")
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="boru-win",
+        description="Boru OS BörüWin - Akilli .exe/.msi Calistirici, Kurucu ve Dual-Boot Koprusu",
+    )
+    sub = parser.add_subparsers(dest="command")
+
+    p_run = sub.add_parser("run", help="Windows .exe uygulamasini umu-launcher veya wine ile calistir")
+    p_run.add_argument("exe", help="Calistirilacak .exe dosyasi")
+    p_run.add_argument("--prefix", default=None, help="Prefix ismi veya tam yolu")
+    p_run.add_argument("--backend", choices=["auto", "umu", "wine"], default="auto", help="Calistirma motoru")
+    p_run.add_argument("--dry-run", action="store_true", help="Calistirmadan komutu JSON olarak yazdir")
+    p_run.add_argument("args", nargs=argparse.REMAINDER, help="Uygulamaya iletilecek argumanlar")
+
+    p_ins = sub.add_parser("inspect", help=".msi paketindeki ProductName, Manufacturer ve ProductVersion bilgisini oku")
+    p_ins.add_argument("msi", help="Incelenecek .msi dosyasi")
+    p_ins.add_argument("--json", action="store_true", help="JSON cikti ver")
+
+    p_inst = sub.add_parser("install", help=".msi paketini analiz et, kur, yollari raporla ve .desktop kisayolu olustur")
+    p_inst.add_argument("msi", help="Kurulacak .msi dosyasi")
+    p_inst.add_argument("--prefix", default=None, help="Hedef prefix ismi veya tam yolu")
+    p_inst.add_argument("--isolated", action="store_true", help="Uygulamaya ozel izole prefix olustur")
+    p_inst.add_argument("--quiet", action="store_true", help="Sessiz msiexec (/qn) kurulumu")
+    p_inst.add_argument("--no-desktop", action="store_true", help=".desktop kisayolu olusturma")
+    p_inst.add_argument("--dry-run", action="store_true", help="Kurmadan MSI analizini ve komutu goster")
+    p_inst.add_argument("--json", action="store_true", help="JSON cikti ver")
+
+    p_paths = sub.add_parser("paths", help="Sanal C:\\ ve Dual-Boot Windows ortam/klasor haritasini dondur")
+    p_paths.add_argument("--prefix", default=None, help="Sanal C:\\ prefix ismi veya yolu")
+    p_paths.add_argument("--json", action="store_true", help="JSON cikti ver")
+
+    p_mnt = sub.add_parser("mount-windows", help="Dual-Boot NTFS Windows bolumunu ntfs-3g ile bagla")
+    p_mnt.add_argument("device", nargs="?", default=None, help="Blok aygiti (orn. /dev/nvme0n1p3)")
+    p_mnt.add_argument("--mountpoint", default="/mnt/boru-windows", help="Baglama noktasi")
+    p_mnt.add_argument("--ro", action="store_true", help="Salt-okunur bagla (Fast Startup guvenli)")
+    p_mnt.add_argument("--dry-run", action="store_true", help="Baglamadan ntfs-3g komutunu goster")
+    p_mnt.add_argument("--json", action="store_true", help="JSON cikti ver")
+
+    p_pfx = sub.add_parser("prefixes", help="Mevcut BörüWin prefixlerini listele")
+    p_pfx.add_argument("--json", action="store_true", help="JSON cikti ver")
+
+    p_st = sub.add_parser("status", help="BörüWin arac ve uyumluluk durumunu goster")
+    p_st.add_argument("--json", action="store_true", help="JSON cikti ver")
+
+    return parser
+
+
+def _parse_run_args(tokens: list[str], run_parser: argparse.ArgumentParser) -> tuple[str, str | None, str, bool, list[str]]:
+    exe: str | None = None
+    prefix: str | None = None
+    backend = "auto"
+    dry_run = False
+    extra: list[str] = []
+
+    idx = 0
+    while idx < len(tokens):
+        tok = tokens[idx]
+        if tok == "--":
+            extra = tokens[idx + 1 :]
+            break
+        if tok in ("-h", "--help"):
+            run_parser.print_help()
+            raise SystemExit(0)
+        if tok == "--dry-run":
+            dry_run = True
+            idx += 1
+            continue
+        if tok == "--prefix" and idx + 1 < len(tokens):
+            prefix = tokens[idx + 1]
+            idx += 2
+            continue
+        if tok.startswith("--prefix="):
+            prefix = tok.split("=", 1)[1]
+            idx += 1
+            continue
+        if tok == "--backend" and idx + 1 < len(tokens):
+            backend = tokens[idx + 1]
+            idx += 2
+            continue
+        if tok.startswith("--backend="):
+            backend = tok.split("=", 1)[1]
+            idx += 1
+            continue
+        if exe is None and not tok.startswith("-"):
+            exe = tok
+            idx += 1
+            continue
+        extra = tokens[idx:]
+        break
+
+    if exe is None:
+        run_parser.print_help(sys.stderr)
+        raise SystemExit(2)
+    if backend not in ("auto", "umu", "wine"):
+        print(f"[boru-win] Hata: Gecersiz backend: {backend} (auto, umu veya wine olmali)", file=sys.stderr)
+        raise SystemExit(2)
+    return exe, prefix, backend, dry_run, extra
+
+
+def main(argv: list[str] | None = None) -> int:
+    raw = list(argv if argv is not None else sys.argv[1:])
+    parser = build_parser()
+
+    if raw and raw[0] == "run":
+        sub_actions = [a for a in parser._actions if isinstance(a, argparse._SubParsersAction)]
+        run_parser = sub_actions[0].choices["run"]
+        exe, prefix, backend, dry_run, extra = _parse_run_args(raw[1:], run_parser)
+        return cmd_run(exe, prefix, backend, dry_run, extra)
+
+    args = parser.parse_args(raw)
+
+    if args.command == "inspect":
+        return cmd_inspect(args.msi, args.json)
+    if args.command == "install":
+        return cmd_install(
+            args.msi,
+            args.prefix,
+            args.isolated,
+            args.quiet,
+            args.no_desktop,
+            args.dry_run,
+            args.json,
+        )
+    if args.command == "paths":
+        return cmd_paths(args.prefix, args.json)
+    if args.command == "mount-windows":
+        return cmd_mount_windows(args.device, args.mountpoint, args.ro, args.dry_run, args.json)
+    if args.command == "prefixes":
+        return cmd_prefixes(args.json)
+    if args.command == "status":
+        return cmd_status(args.json)
+
+    parser.print_help()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

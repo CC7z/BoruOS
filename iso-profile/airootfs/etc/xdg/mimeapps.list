@@ -1,0 +1,5 @@
+[Default Applications]
+application/x-ms-dos-executable=boru-win-exec.desktop
+application/x-msdownload=boru-win-exec.desktop
+application/vnd.microsoft.portable-executable=boru-win-exec.desktop
+application/x-msi=boru-win-msi.desktop

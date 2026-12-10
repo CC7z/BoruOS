@@ -1,0 +1,403 @@
+#!/usr/bin/env python3
+"""boru-wincmd - BörüWin Windows Terminal (cmd/pwsh) & MinGW Cross-Compilation CLI."""
+
+from __future__ import annotations
+
+import argparse
+import getpass
+import json
+import os
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any
+
+WIN_ROOT = Path(os.environ.get("BORU_WIN_ROOT", "/var/lib/boru-win"))
+WINE_DEFAULTS_ENV = Path(
+    os.environ.get("BORU_WINE_ENV", "/etc/boru-os/compat/wine-defaults.env")
+)
+NAME_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._-]{0,47}$")
+CPP_EXTS = {".cpp", ".cc", ".cxx", ".c++", ".hpp"}
+
+
+def current_win_user() -> str:
+    return os.environ.get("BORU_WIN_USER") or os.environ.get("USER") or getpass.getuser() or "boru"
+
+
+def resolve_prefix(prefix_arg: str | None) -> Path:
+    if not prefix_arg:
+        env_pfx = os.environ.get("BORU_WIN_PREFIX") or os.environ.get("WINEPREFIX")
+        if env_pfx:
+            return Path(env_pfx).expanduser()
+        return WIN_ROOT / "prefixes" / "default"
+
+    if "/" in prefix_arg or prefix_arg.startswith(".") or prefix_arg.startswith("~"):
+        return Path(prefix_arg).expanduser().resolve()
+
+    if not NAME_RE.match(prefix_arg):
+        raise ValueError(f"Gecersiz prefix ismi: '{prefix_arg}'")
+    return WIN_ROOT / "prefixes" / prefix_arg
+
+
+def load_wine_defaults() -> dict[str, str]:
+    env_map: dict[str, str] = {
+        "WINEESYNC": "1",
+        "WINEFSYNC": "1",
+        "DXVK_STATE_CACHE": "1",
+        "WINEARCH": "win64",
+    }
+    if WINE_DEFAULTS_ENV.is_file():
+        for line in WINE_DEFAULTS_ENV.read_text(encoding="utf-8", errors="replace").splitlines():
+            line = line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            k, v = line.split("=", 1)
+            env_map[k.strip()] = v.strip().strip('"').strip("'")
+    return env_map
+
+
+def ensure_virtual_c(prefix: Path, win_user: str) -> dict[str, Path]:
+    drive_c = prefix / "drive_c"
+    user_root = drive_c / "users" / win_user
+    dirs = {
+        "drive_c": drive_c,
+        "program_files": drive_c / "Program Files",
+        "program_files_x86": drive_c / "Program Files (x86)",
+        "windows_dir": drive_c / "windows",
+        "system32": drive_c / "windows" / "system32",
+        "user_profile": user_root,
+        "appdata": user_root / "AppData" / "Roaming",
+        "localappdata": user_root / "AppData" / "Local",
+        "documents": user_root / "Documents",
+    }
+    for p in dirs.values():
+        try:
+            p.mkdir(parents=True, exist_ok=True)
+        except OSError:
+            pass
+    return dirs
+
+
+def build_win_env(prefix: Path, win_user: str) -> dict[str, str]:
+    drive_c = prefix / "drive_c"
+    user_root = drive_c / "users" / win_user
+    win_path = ";".join(
+        [
+            "C:\\windows\\system32",
+            "C:\\windows",
+            "C:\\windows\\system32\\wbem",
+            "C:\\Program Files",
+            "C:\\Program Files (x86)",
+            f"C:\\users\\{win_user}\\AppData\\Local\\Programs",
+        ]
+    )
+    return {
+        "WINEPREFIX": str(prefix),
+        "BORU_WIN_PREFIX": str(prefix),
+        "BORU_WIN_DRIVE_C": str(drive_c),
+        "USERPROFILE": f"C:\\users\\{win_user}",
+        "APPDATA": f"C:\\users\\{win_user}\\AppData\\Roaming",
+        "LOCALAPPDATA": f"C:\\users\\{win_user}\\AppData\\Local",
+        "BORU_WIN_USERPROFILE_LINUX": str(user_root),
+        "BORU_WIN_APPDATA_LINUX": str(user_root / "AppData" / "Roaming"),
+        "BORU_WIN_LOCALAPPDATA_LINUX": str(user_root / "AppData" / "Local"),
+        "BORU_WIN_DOCUMENTS_LINUX": str(user_root / "Documents"),
+        "WINEPATH": win_path,
+        "WIN_PATH": win_path,
+    }
+
+
+def cmd_env(prefix_arg: str | None, as_json: bool) -> int:
+    try:
+        prefix = resolve_prefix(prefix_arg)
+    except ValueError as exc:
+        if as_json:
+            print(json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False))
+        else:
+            print(f"[boru-wincmd] Hata: {exc}", file=sys.stderr)
+        return 2
+
+    win_user = current_win_user()
+    env_vars = build_win_env(prefix, win_user)
+    if as_json:
+        print(json.dumps({"ok": True, "win_user": win_user, "env": env_vars}, indent=2, ensure_ascii=False))
+        return 0
+    for k, v in env_vars.items():
+        print(f"export {k}={shlex.quote(v)}")
+    return 0
+
+
+def cmd_cmd(
+    prefix_arg: str | None,
+    use_console: bool,
+    command_str: str | None,
+    dry_run: bool,
+) -> int:
+    try:
+        prefix = resolve_prefix(prefix_arg)
+    except ValueError as exc:
+        print(f"[boru-wincmd] Hata: {exc}", file=sys.stderr)
+        return 2
+
+    win_user = current_win_user()
+    env = os.environ.copy()
+    env.update(load_wine_defaults())
+    win_env = build_win_env(prefix, win_user)
+    env.update(win_env)
+
+    wineconsole = shutil.which("wineconsole")
+    wine = shutil.which("wine")
+
+    if use_console and wineconsole:
+        cmd = [wineconsole, "cmd"]
+        if command_str:
+            cmd.extend(["/c", command_str])
+    elif wine:
+        cmd = [wine, "cmd"]
+        if command_str:
+            cmd.extend(["/c", command_str])
+    elif dry_run:
+        cmd = ["wineconsole" if use_console else "wine", "cmd"]
+        if command_str:
+            cmd.extend(["/c", command_str])
+    else:
+        print("[boru-wincmd] Hata: 'wine' / 'wineconsole' bulunamadi.", file=sys.stderr)
+        return 1
+
+    if dry_run:
+        print(json.dumps({"ok": True, "dry_run": True, "mode": "cmd", "command": cmd, "env": win_env}, indent=2, ensure_ascii=False))
+        return 0
+
+    ensure_virtual_c(prefix, win_user)
+    proc = subprocess.run(cmd, env=env, check=False)
+    return int(proc.returncode)
+
+
+def cmd_pwsh(
+    prefix_arg: str | None,
+    command_str: str | None,
+    script_file: str | None,
+    dry_run: bool,
+) -> int:
+    try:
+        prefix = resolve_prefix(prefix_arg)
+    except ValueError as exc:
+        print(f"[boru-wincmd] Hata: {exc}", file=sys.stderr)
+        return 2
+
+    win_user = current_win_user()
+    env = os.environ.copy()
+    win_env = build_win_env(prefix, win_user)
+    env.update(win_env)
+
+    pwsh_bin = shutil.which("pwsh") or (
+        "/opt/microsoft/powershell/7/pwsh"
+        if Path("/opt/microsoft/powershell/7/pwsh").is_file()
+        else ("pwsh" if dry_run else None)
+    )
+    if pwsh_bin is None:
+        print("[boru-wincmd] Hata: PowerShell ('pwsh') bulunamadi.", file=sys.stderr)
+        return 1
+
+    cmd = [pwsh_bin, "-NoLogo"]
+    if command_str:
+        cmd.extend(["-Command", command_str])
+    elif script_file:
+        cmd.extend(["-File", script_file])
+
+    if dry_run:
+        print(json.dumps({"ok": True, "dry_run": True, "mode": "pwsh", "command": cmd, "env": win_env}, indent=2, ensure_ascii=False))
+        return 0
+
+    ensure_virtual_c(prefix, win_user)
+    proc = subprocess.run(cmd, env=env, check=False)
+    return int(proc.returncode)
+
+
+def cmd_build(
+    sources: list[str],
+    output: str | None,
+    as_dll: bool,
+    arch: str,
+    static_link: bool,
+    run_after: bool,
+    dry_run: bool,
+    as_json: bool,
+    extra_flags: list[str],
+) -> int:
+    if not sources:
+        msg = "En az bir C veya C++ kaynak dosyasi belirtilmelidir."
+        if as_json:
+            print(json.dumps({"ok": False, "error": msg}, ensure_ascii=False))
+        else:
+            print(f"[boru-wincmd] Hata: {msg}", file=sys.stderr)
+        return 2
+
+    src_paths = [Path(s).expanduser() for s in sources]
+    if not dry_run:
+        for sp in src_paths:
+            if not sp.is_file():
+                msg = f"Kaynak dosya bulunamadi: {sp}"
+                if as_json:
+                    print(json.dumps({"ok": False, "error": msg}, ensure_ascii=False))
+                else:
+                    print(f"[boru-wincmd] Hata: {msg}", file=sys.stderr)
+                return 1
+
+    is_cpp = any(sp.suffix.lower() in CPP_EXTS for sp in src_paths)
+    triplet = "x86_64-w64-mingw32" if arch == "x64" else "i686-w64-mingw32"
+    compiler_name = f"{triplet}-g++" if is_cpp else f"{triplet}-gcc"
+    compiler_bin = shutil.which(compiler_name) or (compiler_name if dry_run else None)
+
+    if compiler_bin is None:
+        msg = f"Capraz derleyici bulunamadi: {compiler_name} (mingw-w64-gcc paketi gereklidir)."
+        if as_json:
+            print(json.dumps({"ok": False, "error": msg}, ensure_ascii=False))
+        else:
+            print(f"[boru-wincmd] Hata: {msg}", file=sys.stderr)
+        return 1
+
+    default_ext = ".dll" if as_dll else ".exe"
+    out_path = Path(output).expanduser() if output else src_paths[0].with_suffix(default_ext)
+
+    cmd: list[str] = [compiler_bin, "-O2"]
+    if as_dll:
+        cmd.append("-shared")
+    if static_link:
+        cmd.extend(["-static", "-static-libgcc"])
+        if is_cpp:
+            cmd.append("-static-libstdc++")
+    cmd.extend(extra_flags)
+    cmd.extend([str(sp) for sp in src_paths])
+    cmd.extend(["-o", str(out_path)])
+
+    if dry_run:
+        payload = {
+            "ok": True,
+            "dry_run": True,
+            "compiler": compiler_name,
+            "arch": arch,
+            "output": str(out_path),
+            "command": cmd,
+        }
+        if as_json:
+            print(json.dumps(payload, indent=2, ensure_ascii=False))
+        else:
+            print("[boru-wincmd] [DRY-RUN]", shlex.join(cmd))
+        return 0
+
+    proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    if proc.returncode != 0:
+        if as_json:
+            print(
+                json.dumps(
+                    {
+                        "ok": False,
+                        "compiler": compiler_name,
+                        "command": cmd,
+                        "returncode": proc.returncode,
+                        "stderr": proc.stderr.strip(),
+                    },
+                    indent=2,
+                    ensure_ascii=False,
+                )
+            )
+        else:
+            print(proc.stderr, file=sys.stderr)
+        return int(proc.returncode)
+
+    size_bytes = out_path.stat().st_size if out_path.is_file() else 0
+    payload = {
+        "ok": True,
+        "compiler": compiler_name,
+        "arch": arch,
+        "output": str(out_path.resolve()),
+        "size_bytes": size_bytes,
+    }
+    if as_json:
+        print(json.dumps(payload, indent=2, ensure_ascii=False))
+    else:
+        print(f"[boru-wincmd] Windows ikilisi derlendi: {out_path} ({size_bytes} bayt)")
+
+    if run_after and not as_dll:
+        boru_win = shutil.which("boru-win") or str(Path(__file__).resolve().with_name("boru-win"))
+        run_proc = subprocess.run([boru_win, "run", str(out_path)], check=False)
+        return int(run_proc.returncode)
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="boru-wincmd",
+        description="Boru OS BörüWinCmd - Windows CMD/PowerShell Oturumu ve MinGW .exe/.dll Capraz Derleyici",
+    )
+    sub = parser.add_subparsers(dest="command")
+
+    p_cmd = sub.add_parser("cmd", help="Wine cmd.exe / wineconsole oturumu baslat")
+    p_cmd.add_argument("--prefix", default=None, help="BörüWin prefix ismi veya yolu")
+    p_cmd.add_argument("--console", action="store_true", help="wineconsole penceresi ile ac")
+    p_cmd.add_argument("-c", "--command", dest="cmd_str", default=None, help="Tek seferlik CMD komutu calistir")
+    p_cmd.add_argument("--dry-run", action="store_true", help="Calistirmadan komut ve ortam haritasini yazdir")
+
+    p_pwsh = sub.add_parser("pwsh", help="PowerShell (pwsh) oturumunu Sanal C:\\ ortamiyla baslat")
+    p_pwsh.add_argument("--prefix", default=None, help="BörüWin prefix ismi veya yolu")
+    p_pwsh.add_argument("-c", "--command", dest="cmd_str", default=None, help="Tek seferlik PowerShell komutu")
+    p_pwsh.add_argument("-f", "--file", dest="script_file", default=None, help="Calistirilacak .ps1 betigi")
+    p_pwsh.add_argument("--dry-run", action="store_true", help="Calistirmadan komut ve ortam haritasini yazdir")
+
+    p_build = sub.add_parser("build", help="C/C++ kaynak kodunu dogrudan Windows .exe veya .dll olarak derle (mingw-w64)")
+    p_build.add_argument("sources", nargs="+", help="Kaynak dosyalar (.c, .cpp)")
+    p_build.add_argument("-o", "--output", default=None, help="Cikti dosya yolu (.exe veya .dll)")
+    p_build.add_argument("--dll", action="store_true", help="Paylasimli kutuphane (.dll) derle")
+    p_build.add_argument("--arch", choices=["x64", "x86"], default="x64", help="Hedef Windows mimarisi")
+    p_build.add_argument("--static", action="store_true", help="Bagimsiz statik linkleme (-static)")
+    p_build.add_argument("--run", action="store_true", help="Derleme sonrasi boru-win ile calistir")
+    p_build.add_argument("--dry-run", action="store_true", help="Derlemeden mingw komutunu goster")
+    p_build.add_argument("--json", action="store_true", help="JSON cikti ver")
+
+    p_env = sub.add_parser("env", help="Sanal C:\\ (%%APPDATA%%, %%USERPROFILE%%, %%PATH%%) degiskenlerini yazdir")
+    p_env.add_argument("--prefix", default=None, help="BörüWin prefix ismi veya yolu")
+    p_env.add_argument("--json", action="store_true", help="JSON cikti ver")
+
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    raw = list(argv if argv is not None else sys.argv[1:])
+    extra_flags: list[str] = []
+    if "--" in raw:
+        idx = raw.index("--")
+        extra_flags = raw[idx + 1 :]
+        raw = raw[:idx]
+
+    parser = build_parser()
+    args = parser.parse_args(raw)
+
+    if args.command == "cmd":
+        return cmd_cmd(args.prefix, args.console, args.cmd_str, args.dry_run)
+    if args.command == "pwsh":
+        return cmd_pwsh(args.prefix, args.cmd_str, args.script_file, args.dry_run)
+    if args.command == "build":
+        return cmd_build(
+            args.sources,
+            args.output,
+            args.dll,
+            args.arch,
+            args.static,
+            args.run,
+            args.dry_run,
+            args.json,
+            extra_flags,
+        )
+    if args.command == "env":
+        return cmd_env(args.prefix, args.json)
+
+    parser.print_help()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
