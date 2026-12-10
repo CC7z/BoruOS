@@ -10,8 +10,82 @@ permissions:
   contents: read
 
 jobs:
+  build-android-apk:
+    name: Build BörüKöprü Android APK
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout BoruOS repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Set up Gradle 8.7
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
+      - name: Ensure Android SDK 34 & Build-Tools 34.0.0
+        run: |
+          set -euo pipefail
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          SDKMGR="$(command -v sdkmanager || find "${SDK_ROOT}/cmdline-tools" -name sdkmanager -type f 2>/dev/null | sort -V | tail -n 1)"
+          if [ -z "${SDKMGR}" ]; then
+            echo "ERROR: sdkmanager not found under ${SDK_ROOT}" >&2
+            exit 1
+          fi
+          yes | "${SDKMGR}" --sdk_root="${SDK_ROOT}" --licenses >/dev/null 2>&1 || true
+          "${SDKMGR}" --sdk_root="${SDK_ROOT}" "platforms;android-34" "build-tools;34.0.0"
+
+      - name: Build & sign boru-kopru.apk
+        env:
+          BORU_KEYSTORE_PATH: /tmp/boru-kopru-release.keystore
+          BORU_KEYSTORE_PASS: boruos-kopru-3c2
+          BORU_KEY_ALIAS: borukopru
+          BORU_KEY_PASS: boruos-kopru-3c2
+        run: |
+          set -euo pipefail
+          rm -f "${BORU_KEYSTORE_PATH}"
+          keytool -genkeypair -v \
+            -keystore "${BORU_KEYSTORE_PATH}" \
+            -storepass "${BORU_KEYSTORE_PASS}" \
+            -alias "${BORU_KEY_ALIAS}" \
+            -keypass "${BORU_KEY_PASS}" \
+            -keyalg RSA -keysize 2048 -validity 10000 \
+            -dname "CN=Boru OS, OU=BoruKopru, O=BoruOS, L=Ankara, C=TR"
+
+          gradle -p "${GITHUB_WORKSPACE}/android/boru-kopru-app" assembleRelease --no-daemon
+
+          APK_SRC="${GITHUB_WORKSPACE}/android/boru-kopru-app/app/build/outputs/apk/release/app-release.apk"
+          if [ ! -s "${APK_SRC}" ]; then
+            echo "ERROR: Built APK not found at ${APK_SRC}" >&2
+            exit 1
+          fi
+
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          APKSIGNER="$(find "${SDK_ROOT}/build-tools" -name apksigner -type f 2>/dev/null | sort -V | tail -n 1 || true)"
+          if [ -n "${APKSIGNER}" ]; then
+            "${APKSIGNER}" verify --print-certs "${APK_SRC}"
+          fi
+
+          mkdir -p "${GITHUB_WORKSPACE}/out-apk"
+          cp -f "${APK_SRC}" "${GITHUB_WORKSPACE}/out-apk/boru-kopru.apk"
+          ls -lh "${GITHUB_WORKSPACE}/out-apk/boru-kopru.apk"
+
+      - name: Upload BörüKöprü Android APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: BoruKopru-Android-APK
+          path: out-apk/boru-kopru.apk
+          retention-days: 14
+
   build-iso:
     name: Build Boru OS x86_64 ISO
+    needs: build-android-apk
     runs-on: ubuntu-latest
     container:
       image: archlinux:latest
@@ -20,6 +94,12 @@ jobs:
     steps:
       - name: Checkout BoruOS repository
         uses: actions/checkout@v4
+
+      - name: Download BörüKöprü Android APK artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: BoruKopru-Android-APK
+          path: out-apk
 
       - name: Initialize pacman and install archiso + build toolchain
         run: |
@@ -46,6 +126,16 @@ jobs:
 
           # Overlay Boru OS custom profile (includes multilib pacman.conf)
           cp -af "${GITHUB_WORKSPACE}/iso-profile/." "${PROFILE_DIR}/"
+
+          # Embed compiled BörüKöprü Android APK into airootfs
+          if [ ! -s "${GITHUB_WORKSPACE}/out-apk/boru-kopru.apk" ]; then
+            echo "ERROR: Missing downloaded boru-kopru.apk!" >&2
+            exit 1
+          fi
+          mkdir -p "${PROFILE_DIR}/airootfs/usr/share/boru-os/android"
+          install -m 644 "${GITHUB_WORKSPACE}/out-apk/boru-kopru.apk" \
+            "${PROFILE_DIR}/airootfs/usr/share/boru-os/android/boru-kopru.apk"
+          ls -lh "${PROFILE_DIR}/airootfs/usr/share/boru-os/android/boru-kopru.apk"
 
           # Verify multilib repository is enabled in archiso pacman.conf
           grep -q '^\[multilib\]' "${PROFILE_DIR}/pacman.conf"
@@ -83,12 +173,12 @@ jobs:
             echo "[build-iso] umu-launcher resmi Arch multilib deposunda dogrulandi."
           fi
 
-          for p3_pkg in hyprland xdg-desktop-portal-hyprland firefox greetd seatd gtk4 python-cairo mpv 7zip unrar mangohud nftables arp-scan vte4 bluez gst-libav; do
+          for p3_pkg in hyprland xdg-desktop-portal-hyprland firefox greetd seatd gtk4 python-cairo mpv 7zip unrar mangohud nftables arp-scan vte4 bluez gst-libav wf-recorder ffmpeg zbar gtk4-layer-shell python-websockets python-aiohttp python-qrcode python-pillow python-evdev avahi nss-mdns openssh; do
             pacman --config "${PROFILE_DIR}/pacman.conf" --dbpath "${UMU_CHECK_DB}" -Si "${p3_pkg}" >/dev/null 2>&1
           done
 
           if pacman --config "${PROFILE_DIR}/pacman.conf" --dbpath "${UMU_CHECK_DB}" -Si quickshell >/dev/null 2>&1; then
-            echo "[build-iso] Phase 3A/3C-1 resmi Arch paketleri dogrulandi."
+            echo "[build-iso] Phase 3A/3C-1/3C-2 resmi Arch paketleri dogrulandi."
           else
             echo "[build-iso] quickshell resmi depoda bulunamadi; AUR quickshell-git yerel repoya derleniyor..."
             id -u builder >/dev/null 2>&1 || useradd -m builder
@@ -170,8 +260,9 @@ jobs:
             done
           fi
 
-          # Run Phase 3C-1 syntax, smoke, .desktop, and anti-pattern checks before mkarchiso
+          # Run Phase 3C-1 & 3C-2 syntax, smoke, .desktop, Android structural, and anti-pattern checks before mkarchiso
           python3 "${GITHUB_WORKSPACE}/scripts/verify-phase3c1.py"
+          python3 "${GITHUB_WORKSPACE}/scripts/verify-phase3c2.py"
 
       - name: Build ISO with mkarchiso
         run: |

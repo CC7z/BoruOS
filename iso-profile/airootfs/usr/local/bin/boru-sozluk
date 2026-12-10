@@ -1,0 +1,252 @@
+#!/usr/bin/env python3
+"""boru-sozluk - BörüSözlük: Super+T İmleç Yanı Çevrimdışı/Çevrimiçi Kapsül Sözlük & Çeviri."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import shutil
+import sys
+import threading
+import urllib.parse
+import urllib.request
+from pathlib import Path
+from typing import Any
+
+_LIB_CANDIDATES = [
+    str(Path(__file__).resolve().parent.parent.parent / "lib" / "boru-os"),
+    "/usr/lib/boru-os",
+]
+for _cand in _LIB_CANDIDATES:
+    if Path(_cand).is_dir() and _cand not in sys.path:
+        sys.path.insert(0, _cand)
+
+from boru_ui.helpers import check_gtk4_available, copy_to_clipboard, run_cmd  # noqa: E402
+
+SYSTEM_DICT_PATH = Path("/usr/share/boru-os/sozluk/core-dict.json")
+
+
+def _dict_path() -> Path:
+    repo_cand = Path(__file__).resolve().parent.parent.parent / "share" / "boru-os" / "sozluk" / "core-dict.json"
+    if repo_cand.is_file():
+        return repo_cand
+    return SYSTEM_DICT_PATH
+
+
+def load_core_dict(path: Path | None = None) -> dict[str, str]:
+    fp = path or _dict_path()
+    if fp.is_file():
+        try:
+            data = json.loads(fp.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                return {str(k).lower(): str(v) for k, v in data.items()}
+        except (OSError, json.JSONDecodeError):
+            pass
+    return {}
+
+
+def lookup_offline(query: str, d: dict[str, str] | None = None) -> list[tuple[str, str]]:
+    """Lookup exact, word-token, and reverse TR->EN matches from offline core dictionary."""
+    core = d if d is not None else load_core_dict()
+    q = query.strip().lower()
+    if not q:
+        return []
+    hits: list[tuple[str, str]] = []
+    if q in core:
+        hits.append((q, core[q]))
+
+    # Token-by-token matches for multi-word phrases
+    for tok in q.replace("-", " ").replace("_", " ").split():
+        clean = tok.strip(".,;:!?()[]{}\"'")
+        if clean in core and not any(h[0] == clean for h in hits):
+            hits.append((clean, core[clean]))
+
+    # Partial / reverse TR -> EN matches
+    if len(hits) < 6 and len(q) >= 2:
+        for k, v in core.items():
+            if (q in k or q in v.lower()) and not any(h[0] == k for h in hits):
+                hits.append((k, v))
+                if len(hits) >= 8:
+                    break
+    return hits
+
+
+def fetch_online_translation(text: str, target_lang: str = "tr") -> tuple[bool, str]:
+    """Translate short/full text via MyMemory public endpoint with graceful timeout."""
+    clean = text.strip()
+    if not clean:
+        return False, ""
+    src_lang = "en" if target_lang == "tr" else "tr"
+    if any(ch in clean.lower() for ch in ("ğ", "ü", "ş", "ı", "ö", "ç")) and target_lang == "tr":
+        src_lang, target_lang = "tr", "en"
+    qs = urllib.parse.urlencode({"q": clean[:500], "langpair": f"{src_lang}|{target_lang}"})
+    url = f"https://api.mymemory.translated.net/get?{qs}"
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": "BoruOS-Sozluk/1.0"})
+        with urllib.request.urlopen(req, timeout=4.0) as resp:
+            payload = json.loads(resp.read().decode("utf-8", errors="replace"))
+        tr = str((payload.get("responseData") or {}).get("translatedText") or "").strip()
+        if tr:
+            return True, tr
+        return False, "Çeviri yanıtı boş"
+    except Exception as exc:
+        return False, f"Çevrimdışı ({exc})"
+
+
+def capture_primary_selection() -> str:
+    """Grab currently selected text under Wayland (wl-paste --primary)."""
+    if shutil.which("wl-paste"):
+        rc, out, _ = run_cmd(["wl-paste", "--primary", "--no-newline"], timeout=1.5)
+        if rc == 0 and out.strip():
+            return out.strip()[:500]
+        rc2, out2, _ = run_cmd(["wl-paste", "--no-newline"], timeout=1.5)
+        if rc2 == 0 and out2.strip():
+            return out2.strip()[:500]
+    return ""
+
+
+def launch_gui(initial_text: str, popup: bool = False) -> int:
+    ok, msg = check_gtk4_available()
+    if not ok:
+        print(f"[boru-sozluk] Hata: {msg}", file=sys.stderr)
+        return 1
+
+    import gi  # type: ignore
+
+    gi.require_version("Gtk", "4.0")
+    from gi.repository import Gdk, GLib, Gtk  # type: ignore
+    from boru_ui.widgets import clear_container, make_badge, make_button, make_card, make_kv_row  # noqa: E402
+    from boru_ui.window import BoruApplication, BoruWindow  # noqa: E402
+
+    core_dict = load_core_dict()
+
+    class SozlukWindow(BoruWindow):
+        def __init__(self, app: Gtk.Application, query_txt: str, compact: bool) -> None:
+            w, h = (480, 320) if compact else (640, 440)
+            super().__init__(app, title="BörüSözlük", subtitle="EN ↔ TR • Kapsül", width=w, height=h)
+            self._build_ui()
+            ctrl = Gtk.EventControllerKey()
+            ctrl.connect("key-pressed", self._on_key)
+            self.add_controller(ctrl)
+            if query_txt:
+                self.entry.set_text(query_txt)
+                self.translate_now()
+
+        def _build_ui(self) -> None:
+            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+            box.set_margin_start(12)
+            box.set_margin_end(12)
+            box.set_margin_top(10)
+            box.set_margin_bottom(12)
+
+            bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+            self.entry = Gtk.Entry()
+            self.entry.set_placeholder_text("Kelime veya cümle yazın...")
+            self.entry.set_hexpand(True)
+            self.entry.connect("activate", lambda _e: self.translate_now())
+            bar.append(self.entry)
+            bar.append(make_button("Çevir", "primary", lambda _b: self.translate_now()))
+            bar.append(make_button("Kopyala", "default", lambda _b: self._copy_best()))
+            box.append(bar)
+
+            ocard, oin = make_card("Çevrimiçi / Tam Cümle Çevirisi", tight=True)
+            self.online_lbl = Gtk.Label(label="Bekleniyor...")
+            self.online_lbl.set_xalign(0.0)
+            self.online_lbl.set_wrap(True)
+            self.online_lbl.set_selectable(True)
+            self.online_lbl.add_css_class("boru-heading")
+            oin.append(self.online_lbl)
+            box.append(ocard)
+
+            dcard, self.dict_box = make_card("Yerel Çekirdek Sözlük (Çevrimdışı)", tight=True)
+            dcard.set_vexpand(True)
+            sc = Gtk.ScrolledWindow()
+            sc.set_vexpand(True)
+            self.dict_inner = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+            sc.set_child(self.dict_inner)
+            self.dict_box.append(sc)
+            box.append(dcard)
+
+            self.set_body(box)
+
+        def _on_key(self, _c, keyval: int, _kc: int, _st: Gdk.ModifierType) -> bool:
+            if keyval == Gdk.KEY_Escape:
+                self.close()
+                return True
+            return False
+
+        def translate_now(self) -> None:
+            q = self.entry.get_text().strip()
+            clear_container(self.dict_inner)
+            if not q:
+                self.online_lbl.set_label("Metin seçip Super+T ile çağırın veya kelime yazın.")
+                return
+            hits = lookup_offline(q, core_dict)
+            if not hits:
+                self.dict_inner.append(make_badge("Yerel sözlükte doğrudan eşleşme yok", "neutral"))
+            else:
+                for k, v in hits:
+                    self.dict_inner.append(make_kv_row(k, v, mono_value=False))
+
+            self.online_lbl.set_label("Çevriliyor...")
+
+            def _bg() -> None:
+                ok_t, tr = fetch_online_translation(q)
+
+                def _done() -> bool:
+                    if ok_t:
+                        self.online_lbl.set_label(tr)
+                    elif hits:
+                        self.online_lbl.set_label(f"{hits[0][1]} (yerel sözlük)")
+                    else:
+                        self.online_lbl.set_label("İnternet erişimi yok; yerel sözlük sonucu gösteriliyor.")
+                    return False
+
+                GLib.idle_add(_done)
+
+            threading.Thread(target=_bg, daemon=True).start()
+
+        def _copy_best(self) -> None:
+            txt = self.online_lbl.get_text().strip()
+            if txt:
+                copy_to_clipboard(txt)
+                self.show_toast("Çeviri panoya kopyalandı.", "ok")
+
+    app = BoruApplication("sozluk")
+
+    def _on_act(_a: Gtk.Application) -> None:
+        seed = initial_text or (capture_primary_selection() if popup else "")
+        SozlukWindow(app, seed, compact=popup).present()
+
+    app.connect("activate", _on_act)
+    return int(app.run([]))
+
+
+def run_self_check() -> int:
+    core = load_core_dict()
+    assert len(core) >= 200
+    hits = lookup_offline("kernel", core)
+    assert hits and "çekirdek" in hits[0][1]
+    rev = lookup_offline("çekirdek", core)
+    assert rev
+    print("[boru-sozluk] self-check OK")
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(prog="boru-sozluk", description="BörüSözlük: EN↔TR Çevrimdışı & Çevrimiçi Kapsül Sözlük")
+    p.add_argument("query", nargs="*", help="Sorgulanacak metin")
+    p.add_argument("--popup", action="store_true", help="Seçili metni yakalayıp kompakt kapsül pencere aç")
+    p.add_argument("--check", action="store_true", help="GTK4 başlatmadan duman testi çalıştır")
+    return p
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv if argv is not None else sys.argv[1:])
+    if args.check:
+        return run_self_check()
+    return launch_gui(" ".join(args.query).strip(), popup=args.popup)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

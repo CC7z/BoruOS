@@ -1,0 +1,10 @@
+[Desktop Entry]
+Name=BörüKöprü
+Comment=PC ↔ Android Ekran Çizimi (S Pen), Ortak Pano, APK Kurulumu ve Jiroskop Direksiyon
+Exec=/usr/local/bin/boru-kopru
+Icon=phone
+Terminal=false
+Type=Application
+Categories=Network;Utility;System;
+StartupWMClass=org.boruos.kopru
+Keywords=kopru;android;apk;spen;gamepad;direksiyon;pano;

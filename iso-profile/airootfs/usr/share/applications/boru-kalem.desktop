@@ -1,0 +1,10 @@
+[Desktop Entry]
+Name=BörüKalem
+Comment=Hafif Çizim, Diyagram ve Ekran Kesiti İşaretleme Aracı
+Exec=/usr/local/bin/boru-kalem %f
+Icon=applications-graphics
+Terminal=false
+Type=Application
+Categories=Graphics;2DGraphics;Utility;
+StartupWMClass=org.boruos.kalem
+Keywords=kalem;cizim;diyagram;isaretleme;png;svg;

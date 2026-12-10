@@ -210,6 +210,17 @@ hl.window_rule({
 })
 
 hl.window_rule({
+    name = "boru-sozluk-capsule",
+    match = { class = "^(org\\.boruos\\.sozluk)$" },
+    float = true,
+    pin = true,
+    center = true,
+    no_blur = true,
+    no_shadow = true,
+    rounding = 0,
+})
+
+hl.window_rule({
     name = "boru-polkit-float",
     match = { class = "^(polkit-gnome-authentication-agent-1)$" },
     float = true,
@@ -222,6 +233,9 @@ hl.window_rule({
 hl.bind("SUPER + Return", hl.dsp.exec_cmd("boru-terminal"))
 hl.bind("SUPER + SHIFT + Return", hl.dsp.exec_cmd("foot"))
 hl.bind("SUPER + E", hl.dsp.exec_cmd("boru-files"))
+hl.bind("SUPER + T", hl.dsp.exec_cmd("boru-sozluk --popup"))
+hl.bind("ALT + F10", hl.dsp.exec_cmd("boru-golged save"))
+hl.bind("SUPER + SHIFT + R", hl.dsp.exec_cmd("boru-golged save"))
 hl.bind("SUPER + Space", hl.dsp.exec_cmd("qs ipc -p /etc/boru-os/quickshell/shell.qml call boru toggleFastTerminal"))
 hl.bind("SUPER + V", hl.dsp.exec_cmd("qs ipc -p /etc/boru-os/quickshell/shell.qml call boru toggleDrop"))
 hl.bind("SUPER + B", hl.dsp.exec_cmd("boru-web"))
@@ -287,5 +301,7 @@ hl.on("hyprland.start", function()
     hl.exec_cmd("wl-paste --type image --watch cliphist store")
     hl.exec_cmd("boru-dropd watch")
     hl.exec_cmd("boru-lofi-daemon")
+    hl.exec_cmd("boru-kisad")
+    hl.exec_cmd("boru-koprud")
     hl.exec_cmd("quickshell -p /etc/boru-os/quickshell/shell.qml")
 end)

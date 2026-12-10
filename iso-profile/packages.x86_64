@@ -124,3 +124,17 @@ gst-libav
 vte4
 polkit
 
+# Phase 3C-2: Automation, Replay, DevOps, Overlay & BoruKopru
+wf-recorder
+ffmpeg
+zbar
+gtk4-layer-shell
+python-websockets
+python-aiohttp
+python-qrcode
+python-pillow
+python-evdev
+avahi
+nss-mdns
+openssh
+

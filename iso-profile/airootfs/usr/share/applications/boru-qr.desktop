@@ -1,0 +1,10 @@
+[Desktop Entry]
+Name=BörüQR
+Comment=Ekran, Pano ve Görsellerden Anlık QR Okuyucu
+Exec=/usr/local/bin/boru-qr %f
+Icon=camera-photo
+Terminal=false
+Type=Application
+Categories=Utility;Graphics;
+StartupWMClass=org.boruos.qr
+Keywords=qr;barkod;tara;zbar;

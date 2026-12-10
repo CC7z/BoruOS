@@ -1,0 +1,10 @@
+[Desktop Entry]
+Name=Gölge
+Comment=Son 60 Saniye Donanım Hızlandırmalı Oyun & Geliştirici Klibi
+Exec=/usr/local/bin/boru-golge
+Icon=media-record
+Terminal=false
+Type=Application
+Categories=AudioVideo;Recorder;Game;
+StartupWMClass=org.boruos.golge
+Keywords=golge;replay;klip;kayit;video;oyun;

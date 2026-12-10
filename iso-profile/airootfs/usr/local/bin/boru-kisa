@@ -1,0 +1,269 @@
+#!/usr/bin/env python3
+"""boru-kisa - BörüKısa: Tam Yetkili Otomasyon & Makro Stüdyosu (GTK4)."""
+
+from __future__ import annotations
+
+import argparse
+import importlib.machinery
+import importlib.util
+import sys
+import uuid
+from pathlib import Path
+from typing import Any
+
+_LIB_CANDIDATES = [
+    str(Path(__file__).resolve().parent.parent.parent / "lib" / "boru-os"),
+    "/usr/lib/boru-os",
+]
+for _cand in _LIB_CANDIDATES:
+    if Path(_cand).is_dir() and _cand not in sys.path:
+        sys.path.insert(0, _cand)
+
+from boru_ui.helpers import check_gtk4_available, run_cmd, spawn_detached  # noqa: E402
+
+
+def _load_kisad():
+    for cand in (Path(__file__).resolve().with_name("boru-kisad"), Path("/usr/local/bin/boru-kisad")):
+        if cand.is_file():
+            loader = importlib.machinery.SourceFileLoader("boru_kisad_mod", str(cand))
+            spec = importlib.util.spec_from_loader(loader.name, loader)
+            if spec and spec.loader:
+                mod = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(mod)
+                return mod
+    raise RuntimeError("boru-kisad modülü bulunamadı")
+
+
+TRIGGER_TYPES = [
+    ("hypr_window_open", "Pencere Açılınca (Hyprland)"),
+    ("hypr_window_close", "Pencere Kapanınca (Hyprland)"),
+    ("power_state", "Güç / Priz Değişince (boru-power)"),
+    ("folder_watch", "Klasöre Dosya Düşünce"),
+    ("network_device", "Ağ / Cihaz Değişince"),
+    ("timer", "Zamanlayıcı (sn)"),
+    ("hotkey", "Kısayol / El ile Tetikleme"),
+]
+
+ACTION_TYPES = [
+    ("power_set", "Güç Profili (boru-power set)"),
+    ("node_ctrl", "Sunucu Düğümü (boru-node)"),
+    ("vault_run", "Hesap Kasası (boru-vault run)"),
+    ("hypr_dispatch", "Hyprland Pencere/Alan Makrosu"),
+    ("borudrop_add", "BörüDrop Rafına Aktar"),
+    ("shell_cmd", "Serbest Kabuk Komutu"),
+    ("notify", "Sistem Bildirimi"),
+]
+
+
+def launch_gui() -> int:
+    ok, msg = check_gtk4_available()
+    if not ok:
+        print(f"[boru-kisa] Hata: {msg}", file=sys.stderr)
+        return 1
+
+    kisad = _load_kisad()
+
+    import gi  # type: ignore
+
+    gi.require_version("Gtk", "4.0")
+    from gi.repository import Gtk  # type: ignore
+    from boru_ui.widgets import (  # noqa: E402
+        clear_container,
+        make_badge,
+        make_button,
+        make_card,
+        make_empty_state,
+        make_heading,
+        make_kv_row,
+    )
+    from boru_ui.window import BoruApplication, BoruWindow  # noqa: E402
+
+    class KisaWindow(BoruWindow):
+        def __init__(self, app: Gtk.Application) -> None:
+            super().__init__(app, title="BörüKısa", subtitle="Otomasyon & Makro Stüdyosu", width=1120, height=720)
+            self.rules: list[dict[str, Any]] = kisad.load_rules()
+            self._build_ui()
+            self._render_rules()
+            self._refresh_log()
+
+        def _build_ui(self) -> None:
+            root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+            root.set_margin_start(14)
+            root.set_margin_end(14)
+            root.set_margin_top(14)
+            root.set_margin_bottom(14)
+
+            top = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+            top.append(make_heading("Otomasyon Kuralları"))
+            sp = Gtk.Box()
+            sp.set_hexpand(True)
+            top.append(sp)
+            top.append(make_button("Servisi Başlat (boru-kisad)", "ok", lambda _b: self._start_daemon()))
+            top.append(make_button("Günlüğü Yenile", "default", lambda _b: self._refresh_log()))
+            root.append(top)
+
+            # New Rule Builder
+            bcard, bin_box = make_card("Yeni Otomasyon Kuralı Oluştur", tight=True)
+            g = Gtk.Grid()
+            g.set_row_spacing(8)
+            g.set_column_spacing(8)
+
+            self.r_name = Gtk.Entry()
+            self.r_name.set_placeholder_text("Kural adı (örn: Priz Takılınca Balanced)")
+            self.r_name.set_hexpand(True)
+
+            self.r_trig = Gtk.DropDown.new_from_strings([lbl for _k, lbl in TRIGGER_TYPES])
+            self.r_match = Gtk.Entry()
+            self.r_match.set_placeholder_text("Eşleşme (örn: steam, ac, ~/Downloads, 60)")
+            self.r_match.set_hexpand(True)
+
+            self.r_act = Gtk.DropDown.new_from_strings([lbl for _k, lbl in ACTION_TYPES])
+            self.r_arg = Gtk.Entry()
+            self.r_arg.set_placeholder_text("Aksiyon argümanı (örn: turbo, start mc, $BORU_TRIGGER_FILE)")
+            self.r_arg.set_hexpand(True)
+
+            g.attach(Gtk.Label(label="Ad:"), 0, 0, 1, 1)
+            g.attach(self.r_name, 1, 0, 1, 1)
+            g.attach(Gtk.Label(label="Tetikleyici:"), 2, 0, 1, 1)
+            g.attach(self.r_trig, 3, 0, 1, 1)
+            g.attach(Gtk.Label(label="Koşul:"), 0, 1, 1, 1)
+            g.attach(self.r_match, 1, 1, 1, 1)
+            g.attach(Gtk.Label(label="Aksiyon:"), 2, 1, 1, 1)
+            g.attach(self.r_act, 3, 1, 1, 1)
+            g.attach(Gtk.Label(label="Argüman:"), 0, 2, 1, 1)
+            g.attach(self.r_arg, 1, 2, 3, 1)
+            bin_box.append(g)
+
+            arow = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+            arow.set_halign(Gtk.Align.END)
+            arow.append(make_button("Kural Ekle", "primary", lambda _b: self._add_rule()))
+            bin_box.append(arow)
+            root.append(bcard)
+
+            split = Gtk.Paned(orientation=Gtk.Orientation.HORIZONTAL)
+            split.set_vexpand(True)
+            split.set_position(720)
+
+            sc_rules = Gtk.ScrolledWindow()
+            sc_rules.set_vexpand(True)
+            self.rules_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+            sc_rules.set_child(self.rules_box)
+            split.set_start_child(sc_rules)
+
+            log_card, log_in = make_card("Çalışma Günlüğü", tight=True)
+            log_card.set_margin_start(10)
+            self.log_tv = Gtk.TextView()
+            self.log_tv.set_editable(False)
+            self.log_tv.set_monospace(True)
+            sc_log = Gtk.ScrolledWindow()
+            sc_log.set_vexpand(True)
+            sc_log.set_child(self.log_tv)
+            log_in.append(sc_log)
+            split.set_end_child(log_card)
+
+            root.append(split)
+            self.set_body(root)
+
+        def _add_rule(self) -> None:
+            name = self.r_name.get_text().strip()
+            if not name:
+                self.show_toast("Kural adı boş olamaz.", "warn")
+                return
+            t_key = TRIGGER_TYPES[self.r_trig.get_selected()][0]
+            a_key = ACTION_TYPES[self.r_act.get_selected()][0]
+            rule = {
+                "id": uuid.uuid4().hex[:8],
+                "name": name,
+                "enabled": True,
+                "trigger": {"type": t_key, "match": self.r_match.get_text().strip()},
+                "actions": [{"type": a_key, "arg": self.r_arg.get_text().strip()}],
+            }
+            self.rules.append(rule)
+            kisad.save_rules(self.rules)
+            self.r_name.set_text("")
+            self.r_match.set_text("")
+            self.r_arg.set_text("")
+            self._render_rules()
+            self.show_toast(f"Kural eklendi: {name}", "ok")
+
+        def _render_rules(self) -> None:
+            clear_container(self.rules_box)
+            if not self.rules:
+                self.rules_box.append(make_empty_state("Kural Yok", "Yukarıdan tetikleyici ve aksiyon seçerek otomasyon ekleyin."))
+                return
+            for idx, r in enumerate(self.rules):
+                card, cin = make_card(None, tight=True)
+                top = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+                top.append(make_heading(str(r.get("name") or r.get("id"))))
+                trig = r.get("trigger") or {}
+                top.append(make_badge(str(trig.get("type") or ""), "info"))
+                top.append(make_badge("AKTİF" if r.get("enabled") else "PASİF", "ok" if r.get("enabled") else "neutral"))
+                sp = Gtk.Box()
+                sp.set_hexpand(True)
+                top.append(sp)
+                top.append(make_button("Aç/Kapat", "default", lambda _b, i=idx: self._toggle_rule(i)))
+                top.append(make_button("Şimdi Çalıştır", "primary", lambda _b, rule=r: self._run_now(rule)))
+                top.append(make_button("Sil", "danger", lambda _b, i=idx: self._delete_rule(i)))
+                cin.append(top)
+                cin.append(make_kv_row("Koşul", str(trig.get("match") or "*")))
+                acts = ", ".join(f"{a.get('type')}({a.get('arg', '')})" for a in (r.get("actions") or []))
+                cin.append(make_kv_row("Aksiyonlar", acts))
+                self.rules_box.append(card)
+
+        def _toggle_rule(self, idx: int) -> None:
+            self.rules[idx]["enabled"] = not bool(self.rules[idx].get("enabled", True))
+            kisad.save_rules(self.rules)
+            self._render_rules()
+
+        def _run_now(self, rule: dict[str, Any]) -> None:
+            res = kisad.execute_rule(rule)
+            ok_all = all(ok for ok, _ in res) if res else True
+            summary = res[-1][1] if res else "Çalıştırıldı"
+            self.show_toast(summary, "ok" if ok_all else "danger")
+            self._refresh_log()
+
+        def _delete_rule(self, idx: int) -> None:
+            self.rules.pop(idx)
+            kisad.save_rules(self.rules)
+            self._render_rules()
+
+        def _start_daemon(self) -> None:
+            run_cmd(["pkill", "-f", "boru-kisad"], timeout=2.0)
+            ok_s, msg_s = spawn_detached(["boru-kisad"])
+            self.show_toast("boru-kisad başlatıldı." if ok_s else msg_s, "ok" if ok_s else "danger")
+
+        def _refresh_log(self) -> None:
+            lp = kisad.events_log_path()
+            if lp.is_file():
+                lines = lp.read_text(encoding="utf-8", errors="replace").splitlines()[-80:]
+                self.log_tv.get_buffer().set_text("\n".join(lines))
+            else:
+                self.log_tv.get_buffer().set_text("Henüz olay kaydı yok.")
+
+    app = BoruApplication("kisa")
+    app.connect("activate", lambda a: KisaWindow(a).present())
+    return int(app.run([]))
+
+
+def run_self_check() -> int:
+    kisad = _load_kisad()
+    assert kisad.run_self_check() == 0
+    print("[boru-kisa] self-check OK")
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(prog="boru-kisa", description="BörüKısa: Tam Yetkili Otomasyon & Makro Stüdyosu")
+    p.add_argument("--check", action="store_true", help="GTK4 başlatmadan duman testi çalıştır")
+    return p
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv if argv is not None else sys.argv[1:])
+    if args.check:
+        return run_self_check()
+    return launch_gui()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

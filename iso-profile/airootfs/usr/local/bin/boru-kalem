@@ -1,0 +1,427 @@
+#!/usr/bin/env python3
+"""boru-kalem - BörüKalem: GTK4 + Cairo Çizim, Diyagram, Ekran İşaretleme & BörüDrop Aktarımı."""
+
+from __future__ import annotations
+
+import argparse
+import html
+import os
+import shutil
+import sys
+import tempfile
+import time
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+
+_LIB_CANDIDATES = [
+    str(Path(__file__).resolve().parent.parent.parent / "lib" / "boru-os"),
+    "/usr/lib/boru-os",
+]
+for _cand in _LIB_CANDIDATES:
+    if Path(_cand).is_dir() and _cand not in sys.path:
+        sys.path.insert(0, _cand)
+
+from boru_ui.helpers import check_gtk4_available, run_cmd, send_to_borudrop  # noqa: E402
+
+PALETTE_SWATCHES = [
+    ("Koyu Antrasit", "#2B3033"),
+    ("Kum Beji", "#FAF4EC"),
+    ("Kırmızı", "#C84B31"),
+    ("Kehribar", "#D49B35"),
+    ("Yeşil", "#5E8B7E"),
+    ("Çelik Mavi", "#35536B"),
+]
+
+
+def export_strokes_svg(
+    strokes: list[dict[str, Any]],
+    width: int = 1280,
+    height: int = 800,
+    bg_hex: str = "#FAF4EC",
+) -> str:
+    """Serialize vector strokes/shapes/text into a flat matte SVG document."""
+    lines = [
+        f'<svg xmlns="http://www.w3.org/2000/svg" width="{int(width)}" height="{int(height)}" viewBox="0 0 {int(width)} {int(height)}">',
+        f'  <rect width="100%" height="100%" fill="{html.escape(bg_hex)}" />',
+    ]
+    for st in strokes:
+        tool = st.get("tool", "pen")
+        color = html.escape(str(st.get("color") or "#2B3033"))
+        lw = float(st.get("width") or 3.0)
+        pts = st.get("points") or []
+        if tool in ("pen", "eraser") and len(pts) >= 2:
+            stroke_col = html.escape(bg_hex) if tool == "eraser" else color
+            d = "M " + " L ".join(f"{x:.1f} {y:.1f}" for x, y in pts)
+            lines.append(
+                f'  <path d="{d}" fill="none" stroke="{stroke_col}" stroke-width="{lw:.1f}" stroke-linecap="round" stroke-linejoin="round" />'
+            )
+        elif tool == "line" and len(pts) >= 2:
+            x1, y1 = pts[0]
+            x2, y2 = pts[-1]
+            lines.append(
+                f'  <line x1="{x1:.1f}" y1="{y1:.1f}" x2="{x2:.1f}" y2="{y2:.1f}" stroke="{color}" stroke-width="{lw:.1f}" stroke-linecap="round" />'
+            )
+        elif tool == "arrow" and len(pts) >= 2:
+            import math
+
+            x1, y1 = pts[0]
+            x2, y2 = pts[-1]
+            ang = math.atan2(y2 - y1, x2 - x1)
+            head = max(10.0, lw * 3.5)
+            ax1 = x2 - head * math.cos(ang - 0.45)
+            ay1 = y2 - head * math.sin(ang - 0.45)
+            ax2 = x2 - head * math.cos(ang + 0.45)
+            ay2 = y2 - head * math.sin(ang + 0.45)
+            lines.append(
+                f'  <line x1="{x1:.1f}" y1="{y1:.1f}" x2="{x2:.1f}" y2="{y2:.1f}" stroke="{color}" stroke-width="{lw:.1f}" stroke-linecap="round" />'
+            )
+            lines.append(
+                f'  <polygon points="{x2:.1f},{y2:.1f} {ax1:.1f},{ay1:.1f} {ax2:.1f},{ay2:.1f}" fill="{color}" />'
+            )
+        elif tool == "rect" and len(pts) >= 2:
+            x1, y1 = pts[0]
+            x2, y2 = pts[-1]
+            rx, ry = min(x1, x2), min(y1, y2)
+            rw, rh = abs(x2 - x1), abs(y2 - y1)
+            lines.append(
+                f'  <rect x="{rx:.1f}" y="{ry:.1f}" width="{rw:.1f}" height="{rh:.1f}" fill="none" stroke="{color}" stroke-width="{lw:.1f}" />'
+            )
+        elif tool == "text" and pts:
+            x, y = pts[0]
+            txt = html.escape(str(st.get("text") or ""))
+            lines.append(
+                f'  <text x="{x:.1f}" y="{y:.1f}" fill="{color}" font-family="IBM Plex Sans, sans-serif" font-size="{max(14, int(lw * 5))}" font-weight="600">{txt}</text>'
+            )
+    lines.append("</svg>\n")
+    return "\n".join(lines)
+
+
+def _hex_to_rgb(hx: str) -> tuple[float, float, float]:
+    s = hx.lstrip("#")
+    if len(s) != 6:
+        return 0.17, 0.19, 0.20
+    return int(s[0:2], 16) / 255.0, int(s[2:4], 16) / 255.0, int(s[4:6], 16) / 255.0
+
+
+def render_strokes_cairo(ctx: Any, strokes: list[dict[str, Any]], bg_hex: str) -> None:
+    """Draw strokes, arrows, rectangles, and text onto a Cairo context."""
+    import math
+
+    for st in strokes:
+        tool = st.get("tool", "pen")
+        color = bg_hex if tool == "eraser" else str(st.get("color") or "#2B3033")
+        r, g, b = _hex_to_rgb(color)
+        lw = float(st.get("width") or 3.0)
+        pts = st.get("points") or []
+        ctx.set_source_rgb(r, g, b)
+        ctx.set_line_width(lw)
+        ctx.set_line_cap(1)  # CAIRO_LINE_CAP_ROUND
+        ctx.set_line_join(1)  # CAIRO_LINE_JOIN_ROUND
+
+        if tool in ("pen", "eraser") and len(pts) >= 2:
+            ctx.move_to(pts[0][0], pts[0][1])
+            for x, y in pts[1:]:
+                ctx.line_to(x, y)
+            ctx.stroke()
+        elif tool == "line" and len(pts) >= 2:
+            ctx.move_to(pts[0][0], pts[0][1])
+            ctx.line_to(pts[-1][0], pts[-1][1])
+            ctx.stroke()
+        elif tool == "arrow" and len(pts) >= 2:
+            x1, y1 = pts[0]
+            x2, y2 = pts[-1]
+            ctx.move_to(x1, y1)
+            ctx.line_to(x2, y2)
+            ctx.stroke()
+            ang = math.atan2(y2 - y1, x2 - x1)
+            head = max(10.0, lw * 3.5)
+            ctx.move_to(x2, y2)
+            ctx.line_to(x2 - head * math.cos(ang - 0.45), y2 - head * math.sin(ang - 0.45))
+            ctx.line_to(x2 - head * math.cos(ang + 0.45), y2 - head * math.sin(ang + 0.45))
+            ctx.close_path()
+            ctx.fill()
+        elif tool == "rect" and len(pts) >= 2:
+            x1, y1 = pts[0]
+            x2, y2 = pts[-1]
+            ctx.rectangle(min(x1, x2), min(y1, y2), abs(x2 - x1), abs(y2 - y1))
+            ctx.stroke()
+        elif tool == "text" and pts:
+            ctx.select_font_face("IBM Plex Sans", 0, 1)
+            ctx.set_font_size(max(14.0, lw * 5.0))
+            ctx.move_to(pts[0][0], pts[0][1])
+            ctx.show_text(str(st.get("text") or ""))
+
+
+def launch_gui(bg_image_path: str | None = None) -> int:
+    ok, msg = check_gtk4_available()
+    if not ok:
+        print(f"[boru-kalem] Hata: {msg}", file=sys.stderr)
+        return 1
+
+    import cairo  # type: ignore
+    import gi  # type: ignore
+
+    gi.require_version("Gtk", "4.0")
+    from gi.repository import GLib, Gtk  # type: ignore
+    from boru_ui.widgets import make_button  # noqa: E402
+    from boru_ui.window import BoruApplication, BoruWindow  # noqa: E402
+
+    class KalemWindow(BoruWindow):
+        def __init__(self, app: Gtk.Application, init_bg: str | None) -> None:
+            super().__init__(app, title="BörüKalem", subtitle="Çizim • Diyagram • Ekran İşaretleme", width=1160, height=760)
+            self.tool = "pen"
+            self.color = "#C84B31"
+            self.stroke_width = 4.0
+            self.bg_hex = "#FAF4EC"
+            self.bg_surface: cairo.ImageSurface | None = None
+            self.strokes: list[dict[str, Any]] = []
+            self.redo_stack: list[dict[str, Any]] = []
+            self.active_stroke: dict[str, Any] | None = None
+
+            self._build_ui()
+            if init_bg and Path(init_bg).is_file():
+                self._load_bg_file(Path(init_bg))
+
+        def _build_ui(self) -> None:
+            root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+
+            tb = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+            tb.add_css_class("boru-toolbar")
+            self.tool_btns: dict[str, Gtk.Button] = {}
+            for key, lbl in (
+                ("pen", "Kalem"),
+                ("arrow", "Ok"),
+                ("rect", "Kutu"),
+                ("line", "Çizgi"),
+                ("text", "Metin"),
+                ("eraser", "Silgi"),
+            ):
+                b = make_button(lbl, "default", lambda _b, k=key: self._set_tool(k))
+                b.add_css_class("boru-tab")
+                self.tool_btns[key] = b
+                tb.append(b)
+
+            self.text_entry = Gtk.Entry()
+            self.text_entry.set_placeholder_text("Metin aracı notu...")
+            self.text_entry.set_width_chars(16)
+            tb.append(self.text_entry)
+
+            tb.append(Gtk.Label(label="Kalınlık:"))
+            self.width_spin = Gtk.SpinButton.new_with_range(2, 20, 1)
+            self.width_spin.set_value(4)
+            self.width_spin.connect("value-changed", lambda s: setattr(self, "stroke_width", float(s.get_value())))
+            tb.append(self.width_spin)
+
+            for nm, hx in PALETTE_SWATCHES:
+                cb = make_button(nm[:3], "flat", lambda _b, c=hx: setattr(self, "color", c), f"{nm} ({hx})")
+                tb.append(cb)
+
+            sp = Gtk.Box()
+            sp.set_hexpand(True)
+            tb.append(sp)
+            tb.append(make_button("Geri Al", "default", lambda _b: self._undo()))
+            tb.append(make_button("Temizle", "danger", lambda _b: self._clear()))
+            root.append(tb)
+
+            tb2 = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+            tb2.add_css_class("boru-toolbar")
+            tb2.append(make_button("Ekran Kesiti Al & İşaretle", "primary", lambda _b: self._capture_bg()))
+            tb2.append(make_button("Görsel Aç...", "default", lambda _b: self._pick_bg()))
+            tb2.append(make_button("Zemin: Aydınlık/Koyu", "default", lambda _b: self._toggle_bg()))
+            sp2 = Gtk.Box()
+            sp2.set_hexpand(True)
+            tb2.append(sp2)
+            tb2.append(make_button("PNG → BörüDrop", "ok", lambda _b: self._export_drop("png")))
+            tb2.append(make_button("SVG → BörüDrop", "primary", lambda _b: self._export_drop("svg")))
+            root.append(tb2)
+
+            self.canvas = Gtk.DrawingArea()
+            self.canvas.set_vexpand(True)
+            self.canvas.set_hexpand(True)
+            self.canvas.set_draw_func(self._on_draw)
+
+            drag = Gtk.GestureDrag()
+            drag.connect("drag-begin", self._on_drag_begin)
+            drag.connect("drag-update", self._on_drag_update)
+            drag.connect("drag-end", self._on_drag_end)
+            self.canvas.add_controller(drag)
+
+            root.append(self.canvas)
+            self.set_body(root)
+            self._set_tool("pen")
+
+        def _set_tool(self, key: str) -> None:
+            self.tool = key
+            for k, b in self.tool_btns.items():
+                if k == key:
+                    b.add_css_class("boru-tab-active")
+                else:
+                    b.remove_css_class("boru-tab-active")
+
+        def _toggle_bg(self) -> None:
+            self.bg_hex = "#2B3033" if self.bg_hex == "#FAF4EC" else "#FAF4EC"
+            self.bg_surface = None
+            self.canvas.queue_draw()
+
+        def _on_drag_begin(self, _g, x: float, y: float) -> None:
+            if self.tool == "text":
+                txt = self.text_entry.get_text().strip() or "Not"
+                self.strokes.append({"tool": "text", "color": self.color, "width": self.stroke_width, "points": [(x, y)], "text": txt})
+                self.redo_stack.clear()
+                self.canvas.queue_draw()
+                return
+            self.active_stroke = {
+                "tool": self.tool,
+                "color": self.color,
+                "width": self.stroke_width,
+                "points": [(x, y)],
+            }
+            self.strokes.append(self.active_stroke)
+            self.redo_stack.clear()
+            self.canvas.queue_draw()
+
+        def _on_drag_update(self, g, dx: float, dy: float) -> None:
+            if not self.active_stroke:
+                return
+            _, sx, sy = g.get_start_point()
+            nx, ny = sx + dx, sy + dy
+            if self.active_stroke["tool"] in ("pen", "eraser"):
+                self.active_stroke["points"].append((nx, ny))
+            else:
+                self.active_stroke["points"] = [(sx, sy), (nx, ny)]
+            self.canvas.queue_draw()
+
+        def _on_drag_end(self, _g, _dx: float, _dy: float) -> None:
+            self.active_stroke = None
+
+        def _undo(self) -> None:
+            if self.strokes:
+                self.redo_stack.append(self.strokes.pop())
+                self.canvas.queue_draw()
+
+        def _clear(self) -> None:
+            self.strokes.clear()
+            self.redo_stack.clear()
+            self.canvas.queue_draw()
+
+        def _load_bg_file(self, path: Path) -> None:
+            try:
+                if path.suffix.lower() == ".png":
+                    self.bg_surface = cairo.ImageSurface.create_from_png(str(path))
+                else:
+                    from PIL import Image  # type: ignore
+
+                    with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as tf:
+                        tmp_p = Path(tf.name)
+                    Image.open(path).convert("RGBA").save(tmp_p)
+                    self.bg_surface = cairo.ImageSurface.create_from_png(str(tmp_p))
+                    tmp_p.unlink(missing_ok=True)
+                self.canvas.queue_draw()
+            except Exception as exc:
+                self.show_toast(f"Görsel yüklenemedi: {exc}", "danger")
+
+        def _capture_bg(self) -> None:
+            if not shutil.which("slurp") or not shutil.which("grim"):
+                self.show_toast("Ekran kesiti için slurp ve grim gerekli.", "warn")
+                return
+            self.set_visible(False)
+
+            def _do() -> bool:
+                rc, geom, _ = run_cmd(["slurp", "-b", "#2B303344", "-c", "#FAF4ECFF"], timeout=60.0)
+                if rc == 0 and geom.strip():
+                    out_p = Path(tempfile.gettempdir()) / f"kalem-bg-{os.getpid()}.png"
+                    rc2, _o, _e = run_cmd(["grim", "-g", geom.strip(), str(out_p)], timeout=8.0)
+                    if rc2 == 0 and out_p.is_file():
+                        self._load_bg_file(out_p)
+                self.set_visible(True)
+                self.present()
+                return False
+
+            GLib.timeout_add(220, _do)
+
+        def _pick_bg(self) -> None:
+            if hasattr(Gtk, "FileDialog"):
+                dlg = Gtk.FileDialog()
+                dlg.set_title("Arka Plan Görseli Seç")
+
+                def _done(d, res) -> None:
+                    try:
+                        f = d.open_finish(res)
+                        if f and f.get_path():
+                            self._load_bg_file(Path(f.get_path()))
+                    except Exception:
+                        pass
+
+                dlg.open(self, None, _done)
+
+        def _on_draw(self, _area, ctx, w: int, h: int) -> None:
+            r, g, b = _hex_to_rgb(self.bg_hex)
+            ctx.set_source_rgb(r, g, b)
+            ctx.rectangle(0, 0, w, h)
+            ctx.fill()
+
+            if self.bg_surface is not None:
+                ctx.set_source_surface(self.bg_surface, 0, 0)
+                ctx.paint()
+
+            render_strokes_cairo(ctx, self.strokes, self.bg_hex)
+
+        def _export_drop(self, fmt: str) -> None:
+            out_dir = Path.home() / "Pictures" / "BoruKalem"
+            out_dir.mkdir(parents=True, exist_ok=True)
+            ts = datetime.now().strftime("%Y%m%d-%H%M%S")
+            w = max(800, self.canvas.get_width())
+            h = max(500, self.canvas.get_height())
+
+            if fmt == "svg":
+                out_p = out_dir / f"kalem-{ts}.svg"
+                out_p.write_text(export_strokes_svg(self.strokes, w, h, self.bg_hex), encoding="utf-8")
+            else:
+                out_p = out_dir / f"kalem-{ts}.png"
+                surf = cairo.ImageSurface(cairo.FORMAT_ARGB32, w, h)
+                ctx = cairo.Context(surf)
+                self._on_draw(self.canvas, ctx, w, h)
+                surf.write_to_png(str(out_p))
+
+            ok_d, msg_d = send_to_borudrop(paths=[out_p], source="boru-kalem")
+            self.show_toast(f"{out_p.name} → {msg_d}", "ok" if ok_d else "danger")
+
+    app = BoruApplication("kalem")
+    app.connect("activate", lambda a: KalemWindow(a, bg_image_path).present())
+    return int(app.run([]))
+
+
+def run_self_check() -> int:
+    svg = export_strokes_svg(
+        [
+            {"tool": "pen", "color": "#C84B31", "width": 4, "points": [(10, 10), (50, 50)]},
+            {"tool": "arrow", "color": "#2B3033", "width": 3, "points": [(20, 80), (140, 80)]},
+            {"tool": "rect", "color": "#5E8B7E", "width": 2, "points": [(30, 30), (90, 90)]},
+            {"tool": "text", "color": "#2B3033", "width": 3, "points": [(40, 120)], "text": "BoruKalem"},
+        ],
+        800,
+        600,
+        "#FAF4EC",
+    )
+    assert "<svg" in svg and "<path" in svg and "<polygon" in svg and "<rect" in svg and "BoruKalem" in svg
+    print("[boru-kalem] self-check OK")
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(prog="boru-kalem", description="BörüKalem: GTK4 + Cairo Çizim & İşaretleme Aracı")
+    p.add_argument("image", nargs="?", default=None, help="İşaretlenecek başlangıç görseli")
+    p.add_argument("--check", action="store_true", help="SVG & vektör duman testi çalıştır")
+    return p
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv if argv is not None else sys.argv[1:])
+    if args.check:
+        return run_self_check()
+    return launch_gui(args.image)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

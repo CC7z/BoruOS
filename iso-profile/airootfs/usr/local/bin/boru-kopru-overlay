@@ -1,0 +1,419 @@
+#!/usr/bin/env python3
+"""boru-kopru-overlay - BörüKöprü Canlı Ekran Üzeri Çizim Katmanı & Akıllı Kaydırma Takibi."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import shutil
+import socket
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+from typing import Any
+
+_LIB_CANDIDATES = [
+    str(Path(__file__).resolve().parent.parent.parent / "lib" / "boru-os"),
+    "/usr/lib/boru-os",
+]
+for _cand in _LIB_CANDIDATES:
+    if Path(_cand).is_dir() and _cand not in sys.path:
+        sys.path.insert(0, _cand)
+
+from boru_ui.helpers import run_json_cmd  # noqa: E402
+
+
+def runtime_dir() -> Path:
+    base = Path(os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}")
+    return base / "boru-kopru"
+
+
+def overlay_sock_path() -> Path:
+    return runtime_dir() / "overlay.sock"
+
+
+def parse_ppm_vertical_luma(raw: bytes) -> list[int]:
+    """Decode binary P6 PPM strip into 1D vertical luminance samples per row."""
+    if not raw.startswith(b"P6"):
+        return []
+    idx = 2
+    tokens: list[bytes] = []
+    n = len(raw)
+    while len(tokens) < 3 and idx < n:
+        while idx < n and raw[idx] in b" \t\r\n":
+            idx += 1
+        if idx < n and raw[idx] == ord("#"):
+            while idx < n and raw[idx] != ord("\n"):
+                idx += 1
+            continue
+        start = idx
+        while idx < n and raw[idx] not in b" \t\r\n":
+            idx += 1
+        if idx > start:
+            tokens.append(raw[start:idx])
+    if idx < n and raw[idx] in b" \t\r\n":
+        idx += 1
+    if len(tokens) < 3:
+        return []
+    w = int(tokens[0])
+    h = int(tokens[1])
+    if w <= 0 or h <= 0 or idx + w * h * 3 > n:
+        return []
+
+    luma: list[int] = []
+    pos = idx
+    for _y in range(h):
+        acc = 0
+        for _x in range(w):
+            r = raw[pos]
+            g = raw[pos + 1]
+            b = raw[pos + 2]
+            acc += (r * 3 + g * 6 + b) // 10
+            pos += 3
+        luma.append(acc // w)
+    return luma
+
+
+def estimate_vertical_scroll_delta(
+    prev_luma: list[int],
+    curr_luma: list[int],
+    max_shift: int = 360,
+) -> int:
+    """Estimate vertical pixel displacement dy of on-screen content.
+
+    Returns:
+      - dy < 0 when content scrolled UP (user scrolled down, drawings move up by |dy|)
+      - dy > 0 when content scrolled DOWN (user scrolled up, drawings move down by dy)
+      - 0 when page is stationary (e.g. hit top/bottom scroll boundary)
+    """
+    n = min(len(prev_luma), len(curr_luma))
+    if n < 32:
+        return 0
+
+    zero_sad = sum(abs(prev_luma[i] - curr_luma[i]) for i in range(n)) / float(n)
+    if zero_sad < 1.5:
+        return 0  # Screen did not move at all
+
+    limit = min(max_shift, n // 2)
+    best_dy = 0
+    best_sad = zero_sad
+
+    for dy in range(-limit, limit + 1, 2):
+        if dy == 0:
+            continue
+        # Compare prev[y] against curr[y + dy] -> if curr[y + dy] == prev[y], content moved by +dy
+        overlap = n - abs(dy)
+        if overlap < 24:
+            continue
+        p_start = max(0, -dy)
+        c_start = max(0, dy)
+        sad = sum(abs(prev_luma[p_start + k] - curr_luma[c_start + k]) for k in range(overlap)) / float(overlap)
+        if sad < best_sad:
+            best_sad = sad
+            best_dy = dy
+
+    if best_sad < zero_sad * 0.55 and best_sad < 12.0:
+        return best_dy
+    return 0
+
+
+def capture_active_window_strip() -> list[int]:
+    """Capture a lightweight 4px-wide center column strip of the active window."""
+    if not shutil.which("grim") or not shutil.which("hyprctl"):
+        return []
+    win = run_json_cmd(["hyprctl", "activewindow", "-j"], timeout=1.0)
+    if not isinstance(win, dict) or not win.get("at") or not win.get("size"):
+        return []
+    ax, ay = int(win["at"][0]), int(win["at"][1])
+    aw, ah = int(win["size"][0]), int(win["size"][1])
+    if aw < 40 or ah < 80:
+        return []
+    cx = ax + aw // 2
+    cy = ay + 36
+    ch = max(40, ah - 48)
+    try:
+        proc = subprocess.run(
+            ["grim", "-g", f"{cx},{cy} 4x{ch}", "-t", "ppm", "-"],
+            capture_output=True,
+            timeout=1.5,
+            check=False,
+        )
+        if proc.returncode == 0:
+            return parse_ppm_vertical_luma(proc.stdout)
+    except Exception:
+        pass
+    return []
+
+
+def launch_overlay() -> int:
+    try:
+        import cairo  # type: ignore
+        import gi  # type: ignore
+
+        gi.require_version("Gtk", "4.0")
+        gi.require_version("Gtk4LayerShell", "1.0")
+        from gi.repository import Gdk, GLib, Gtk, Gtk4LayerShell  # type: ignore
+    except Exception as exc:
+        print(f"[boru-kopru-overlay] Hata: GTK4 / Gtk4LayerShell kullanılamıyor: {exc}", file=sys.stderr)
+        return 1
+
+    runtime_dir().mkdir(parents=True, exist_ok=True)
+    sp = overlay_sock_path()
+    if sp.exists():
+        sp.unlink()
+
+    class OverlayWindow(Gtk.Window):
+        def __init__(self, app: Gtk.Application) -> None:
+            super().__init__(application=app, title="BörüKöprü Çizim Katmanı")
+            Gtk4LayerShell.init_for_window(self)
+            Gtk4LayerShell.set_layer(self, Gtk4LayerShell.Layer.OVERLAY)
+            Gtk4LayerShell.set_namespace(self, "boru-kopru-overlay")
+            Gtk4LayerShell.set_exclusive_zone(self, -1)
+            for edge in (
+                Gtk4LayerShell.Edge.TOP,
+                Gtk4LayerShell.Edge.BOTTOM,
+                Gtk4LayerShell.Edge.LEFT,
+                Gtk4LayerShell.Edge.RIGHT,
+            ):
+                Gtk4LayerShell.set_anchor(self, edge, True)
+            Gtk4LayerShell.set_keyboard_mode(self, Gtk4LayerShell.KeyboardMode.NONE)
+
+            # Transparent matte overlay surface
+            css_prov = Gtk.CssProvider()
+            css_txt = "window, drawingarea { background-color: transparent; background-image: none; }"
+            if hasattr(css_prov, "load_from_string"):
+                css_prov.load_from_string(css_txt)
+            else:
+                css_prov.load_from_data(css_txt.encode("utf-8"))
+            disp = Gdk.Display.get_default()
+            if disp:
+                Gtk.StyleContext.add_provider_for_display(disp, css_prov, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+
+            self.strokes: list[dict[str, Any]] = []
+            self.active_stroke: dict[str, Any] | None = None
+            self.hover_pos: tuple[float, float] | None = None
+            self.click_through: bool = True
+            self.scroll_sync: bool = True
+            self.brush_scale: float = 1.0
+            self.prev_strip: list[int] = []
+            self.last_scroll_check: float = 0.0
+
+            self.da = Gtk.DrawingArea()
+            self.da.set_hexpand(True)
+            self.da.set_vexpand(True)
+            self.da.set_draw_func(self._on_draw)
+
+            scroll_ctrl = Gtk.EventControllerScroll.new(Gtk.EventControllerScrollFlags.VERTICAL)
+            scroll_ctrl.connect("scroll", self._on_overlay_wheel)
+            self.da.add_controller(scroll_ctrl)
+
+            self.set_child(self.da)
+            self.connect("realize", lambda _w: self._apply_input_region())
+
+            self._start_sock_listener()
+            self._start_evdev_wheel_watcher()
+
+        def _apply_input_region(self) -> None:
+            surf = self.get_surface()
+            if surf is None:
+                return
+            if self.click_through:
+                surf.set_input_region(cairo.Region())
+            else:
+                surf.set_input_region(None)  # type: ignore[arg-type]
+
+        def _on_overlay_wheel(self, _c, _dx: float, dy: float) -> bool:
+            if not self.click_through:
+                # Overlay has focus authority: wheel adjusts vertical canvas offset / brush scale
+                shift = int(-dy * 32)
+                for st in self.strokes:
+                    st["points"] = [(px, py + shift, pr) for px, py, pr in st["points"]]
+                self.da.queue_draw()
+                return True
+            return False
+
+        def _start_sock_listener(self) -> None:
+            sock = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+            sock.bind(str(sp))
+
+            def _reader() -> None:
+                while True:
+                    try:
+                        data = sock.recv(16384).decode("utf-8", errors="ignore")
+                        for line in data.splitlines():
+                            if not line.strip():
+                                continue
+                            msg = json.loads(line)
+                            GLib.idle_add(self._handle_msg, msg)
+                    except Exception:
+                        break
+
+            threading.Thread(target=_reader, daemon=True).start()
+
+        def _start_evdev_wheel_watcher(self) -> None:
+            def _watcher() -> None:
+                try:
+                    import evdev  # type: ignore
+                    from select import select
+
+                    devs = []
+                    for p in evdev.list_devices():
+                        try:
+                            d = evdev.InputDevice(p)
+                            caps = d.capabilities()
+                            if evdev.ecodes.EV_REL in caps and evdev.ecodes.REL_WHEEL in caps[evdev.ecodes.EV_REL]:
+                                devs.append(d)
+                        except Exception:
+                            continue
+                    if not devs:
+                        return
+                    self.prev_strip = capture_active_window_strip()
+                    while True:
+                        r, _, _ = select(devs, [], [], 1.0)
+                        scrolled = False
+                        for d in r:
+                            for ev in d.read():
+                                if ev.type == evdev.ecodes.EV_REL and ev.code in (evdev.ecodes.REL_WHEEL, evdev.ecodes.REL_WHEEL_HI_RES):
+                                    scrolled = True
+                        if scrolled and self.scroll_sync and self.click_through and self.strokes:
+                            time.sleep(0.05)
+                            cur_strip = capture_active_window_strip()
+                            if self.prev_strip and cur_strip:
+                                dy = estimate_vertical_scroll_delta(self.prev_strip, cur_strip)
+                                if dy != 0:
+                                    GLib.idle_add(self._shift_strokes_y, dy)
+                            self.prev_strip = cur_strip
+                except Exception:
+                    return
+
+            threading.Thread(target=_watcher, daemon=True).start()
+
+        def _shift_strokes_y(self, dy: int) -> bool:
+            for st in self.strokes:
+                st["points"] = [(px, py + dy, pr) for px, py, pr in st["points"]]
+            self.da.queue_draw()
+            return False
+
+        def _handle_msg(self, msg: dict[str, Any]) -> bool:
+            mtype = msg.get("type")
+            w = max(1, self.da.get_width() or 1920)
+            h = max(1, self.da.get_height() or 1080)
+            if mtype == "stroke_start":
+                x = float(msg.get("x", 0.5)) * w
+                y = float(msg.get("y", 0.5)) * h
+                pr = float(msg.get("pressure", 0.5))
+                st = {
+                    "color": str(msg.get("color") or "#C84B31"),
+                    "width": float(msg.get("width") or 4.0) * self.brush_scale,
+                    "eraser": bool(msg.get("eraser", False)),
+                    "points": [(x, y, pr)],
+                }
+                self.active_stroke = st
+                self.strokes.append(st)
+                if self.scroll_sync and not self.prev_strip:
+                    threading.Thread(target=lambda: setattr(self, "prev_strip", capture_active_window_strip()), daemon=True).start()
+            elif mtype == "stroke_point" and self.active_stroke is not None:
+                x = float(msg.get("x", 0.5)) * w
+                y = float(msg.get("y", 0.5)) * h
+                pr = float(msg.get("pressure", 0.5))
+                self.active_stroke["points"].append((x, y, pr))
+            elif mtype == "stroke_end":
+                self.active_stroke = None
+            elif mtype == "hover":
+                self.hover_pos = (float(msg.get("x", 0.5)) * w, float(msg.get("y", 0.5)) * h)
+            elif mtype == "clear":
+                self.strokes.clear()
+                self.active_stroke = None
+            elif mtype == "undo":
+                if self.strokes:
+                    self.strokes.pop()
+            elif mtype == "set_mode":
+                self.click_through = bool(msg.get("click_through", True))
+                self._apply_input_region()
+            elif mtype == "set_scroll_sync":
+                self.scroll_sync = bool(msg.get("enabled", True))
+
+            self.da.queue_draw()
+            return False
+
+        def _on_draw(self, _area, ctx, _w: int, _h: int) -> None:
+            ctx.set_operator(cairo.OPERATOR_SOURCE)
+            ctx.set_source_rgba(0, 0, 0, 0)
+            ctx.paint()
+            ctx.set_operator(cairo.OPERATOR_OVER)
+
+            for st in self.strokes:
+                pts = st["points"]
+                if len(pts) < 2:
+                    continue
+                if st.get("eraser"):
+                    ctx.set_operator(cairo.OPERATOR_CLEAR)
+                    ctx.set_line_width(st["width"] * 2.5)
+                else:
+                    ctx.set_operator(cairo.OPERATOR_OVER)
+                    hx = st["color"].lstrip("#")
+                    r, g, b = int(hx[0:2], 16) / 255.0, int(hx[2:4], 16) / 255.0, int(hx[4:6], 16) / 255.0
+                    ctx.set_source_rgba(r, g, b, 0.96)
+                ctx.set_line_cap(cairo.LINE_CAP_ROUND)
+                ctx.set_line_join(cairo.LINE_JOIN_ROUND)
+                for i in range(1, len(pts)):
+                    x0, y0, _ = pts[i - 1]
+                    x1, y1, p1 = pts[i]
+                    if not st.get("eraser"):
+                        ctx.set_line_width(max(1.5, st["width"] * (0.45 + 1.1 * p1)))
+                    ctx.move_to(x0, y0)
+                    ctx.line_to(x1, y1)
+                    ctx.stroke()
+
+            if self.hover_pos is not None:
+                hx, hy = self.hover_pos
+                ctx.set_operator(cairo.OPERATOR_OVER)
+                ctx.set_source_rgba(0.83, 0.61, 0.21, 0.9)
+                ctx.set_line_width(1.5)
+                ctx.arc(hx, hy, 6.0, 0, 6.283)
+                ctx.stroke()
+
+    app = Gtk.Application(application_id="org.boruos.kopru.overlay")
+    app.connect("activate", lambda a: OverlayWindow(a).present())
+    return int(app.run([]))
+
+
+def run_self_check() -> int:
+    # Synthetic vertical window luma strip (height 200)
+    prev = [((i * 7) % 180) + 20 for i in range(200)]
+    # 1. Stationary boundary -> dy == 0
+    assert estimate_vertical_scroll_delta(prev, list(prev)) == 0
+    # 2. Content scrolled UP by 24 px (user scrolled down): curr[y] = prev[y + 24]
+    curr_down = [prev[min(199, i + 24)] for i in range(200)]
+    dy_down = estimate_vertical_scroll_delta(prev, curr_down)
+    assert -28 <= dy_down <= -20, f"Expected ~-24, got {dy_down}"
+    # 3. Content scrolled DOWN by 24 px (user scrolled up): curr[y] = prev[y - 24]
+    curr_up = [prev[max(0, i - 24)] for i in range(200)]
+    dy_up = estimate_vertical_scroll_delta(prev, curr_up)
+    assert 20 <= dy_up <= 28, f"Expected ~+24, got {dy_up}"
+    # 4. P6 strip parser check
+    ppm = b"P6\n2 2\n255\n\xff\xff\xff\xff\xff\xff\x00\x00\x00\x00\x00\x00"
+    luma = parse_ppm_vertical_luma(ppm)
+    assert len(luma) == 2 and luma[0] > 200 and luma[1] == 0
+    print("[boru-kopru-overlay] self-check OK")
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(prog="boru-kopru-overlay", description="BörüKöprü Canlı Ekran Üzeri Çizim Katmanı")
+    p.add_argument("--check", action="store_true", help="Akıllı kaydırma takip algoritması testi çalıştır")
+    return p
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv if argv is not None else sys.argv[1:])
+    if args.check:
+        return run_self_check()
+    return launch_overlay()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

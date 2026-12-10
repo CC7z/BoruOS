@@ -1,0 +1,317 @@
+#!/usr/bin/env python3
+"""boru-golged - Gölge: Donanım Hızlandırmalı Son 60 Saniye Döngüsel Replay Tamponu."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+
+_LIB_CANDIDATES = [
+    str(Path(__file__).resolve().parent.parent.parent / "lib" / "boru-os"),
+    "/usr/lib/boru-os",
+]
+for _cand in _LIB_CANDIDATES:
+    if Path(_cand).is_dir() and _cand not in sys.path:
+        sys.path.insert(0, _cand)
+
+from boru_ui.helpers import run_cmd, send_to_borudrop  # noqa: E402
+
+
+def config_path() -> Path:
+    return Path(os.environ.get("XDG_CONFIG_HOME") or (Path.home() / ".config")) / "boru-os" / "golge.json"
+
+
+def runtime_dir() -> Path:
+    base = Path(os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}")
+    return base / "boru-golge"
+
+
+def segments_dir() -> Path:
+    return runtime_dir() / "segments"
+
+
+def pid_file_path() -> Path:
+    return runtime_dir() / "golged.pid"
+
+
+def videos_dir() -> Path:
+    env = os.environ.get("BORU_GOLGE_DIR", "").strip()
+    if env:
+        return Path(env)
+    return Path.home() / "Videos" / "BoruGolge"
+
+
+def load_config(path: Path | None = None) -> dict[str, Any]:
+    fp = path or config_path()
+    cfg: dict[str, Any] = {
+        "duration_seconds": 60,
+        "segment_seconds": 5,
+        "fps": 60,
+        "audio": True,
+        "encoder": "auto",
+        "auto_drop": True,
+    }
+    if fp.is_file():
+        try:
+            data = json.loads(fp.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                cfg.update(data)
+        except (OSError, json.JSONDecodeError):
+            pass
+    cfg["duration_seconds"] = max(15, min(300, int(cfg.get("duration_seconds", 60))))
+    cfg["segment_seconds"] = max(2, min(10, int(cfg.get("segment_seconds", 5))))
+    cfg["fps"] = max(30, min(144, int(cfg.get("fps", 60))))
+    return cfg
+
+
+def save_config(cfg: dict[str, Any], path: Path | None = None) -> None:
+    fp = path or config_path()
+    fp.parent.mkdir(parents=True, exist_ok=True)
+    fp.write_text(json.dumps(cfg, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+
+
+def select_hw_encoder(
+    preferred: str = "auto",
+    available_encoders_text: str | None = None,
+    has_vaapi_dev: bool | None = None,
+    has_nvidia_dev: bool | None = None,
+) -> tuple[str, list[str]]:
+    """Select best Wayland hardware encoder (VAAPI -> NVENC -> libx264 ultrafast)."""
+    if preferred in ("h264_vaapi", "vaapi"):
+        render = sorted(Path("/dev/dri").glob("renderD*"))
+        dev = str(render[0]) if render else "/dev/dri/renderD128"
+        return "h264_vaapi", ["-c", "h264_vaapi", "-d", dev]
+    if preferred in ("h264_nvenc", "nvenc"):
+        return "h264_nvenc", ["-c", "h264_nvenc"]
+    if preferred in ("libx264", "cpu"):
+        return "libx264", ["-c", "libx264", "-p", "preset=ultrafast", "-p", "tune=zerolatency"]
+
+    enc_txt = available_encoders_text
+    if enc_txt is None and shutil.which("ffmpeg"):
+        _rc, out, _ = run_cmd(["ffmpeg", "-hide_banner", "-encoders"], timeout=4.0)
+        enc_txt = out
+
+    enc_low = (enc_txt or "").lower()
+    renders = sorted(Path("/dev/dri").glob("renderD*")) if has_vaapi_dev is None else ([Path("/dev/dri/renderD128")] if has_vaapi_dev else [])
+    nvidia_ok = (Path("/dev/nvidia0").exists() or shutil.which("nvidia-smi") is not None) if has_nvidia_dev is None else has_nvidia_dev
+
+    if renders and "h264_vaapi" in enc_low:
+        return "h264_vaapi", ["-c", "h264_vaapi", "-d", str(renders[0])]
+    if nvidia_ok and "h264_nvenc" in enc_low:
+        return "h264_nvenc", ["-c", "h264_nvenc"]
+    return "libx264", ["-c", "libx264", "-p", "preset=ultrafast", "-p", "tune=zerolatency"]
+
+
+def prune_ring_segments(seg_dir: Path, max_keep: int = 13) -> list[Path]:
+    """Keep only the newest `max_keep` .ts segments in RAM tmpfs."""
+    if not seg_dir.is_dir():
+        return []
+    segs = sorted(seg_dir.glob("seg_*.ts"))
+    if len(segs) > max_keep:
+        for old in segs[: len(segs) - max_keep]:
+            try:
+                old.unlink()
+            except OSError:
+                pass
+        segs = segs[len(segs) - max_keep :]
+    return segs
+
+
+def build_concat_manifest(segments: list[Path], manifest_path: Path) -> Path:
+    lines = [f"file '{p.resolve()}'" for p in segments if p.is_file() and p.stat().st_size > 0]
+    manifest_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return manifest_path
+
+
+def save_replay_clip(cfg: dict[str, Any] | None = None) -> tuple[bool, Path | None, str]:
+    """Concatenate the last 60s of segments without re-encoding and send to BörüDrop."""
+    c = cfg or load_config()
+    sdir = segments_dir()
+    max_segs = max(2, (c["duration_seconds"] // c["segment_seconds"]) + 1)
+    segs = prune_ring_segments(sdir, max_keep=max_segs + 1)
+    # Exclude the actively written tail file if more than 2 exist to guarantee clean packet frames
+    usable = segs[:-1] if len(segs) > 2 else segs
+    usable = [s for s in usable if s.is_file() and s.stat().st_size > 1024]
+    if not usable:
+        return False, None, "Tamponda henüz birleştirilecek Gölge segmenti yok."
+    if not shutil.which("ffmpeg"):
+        return False, None, "ffmpeg kurulu değil."
+
+    out_dir = videos_dir()
+    out_dir.mkdir(parents=True, exist_ok=True)
+    out_mp4 = out_dir / f"golge-{datetime.now().strftime('%Y%m%d-%H%M%S')}.mp4"
+    manifest = runtime_dir() / f"concat-{os.getpid()}.txt"
+    build_concat_manifest(usable[-max_segs:], manifest)
+
+    rc, _o, err = run_cmd(
+        ["ffmpeg", "-y", "-v", "error", "-f", "concat", "-safe", "0", "-i", str(manifest), "-c", "copy", "-movflags", "+faststart", str(out_mp4)],
+        timeout=30.0,
+    )
+    try:
+        manifest.unlink()
+    except OSError:
+        pass
+    if rc != 0 or not out_mp4.is_file():
+        return False, None, err.strip() or "Klip birleştirilemedi"
+
+    if c.get("auto_drop", True):
+        send_to_borudrop(paths=[out_mp4], source="boru-golge")
+    return True, out_mp4, f"Son {c['duration_seconds']}s klip kaydedildi: {out_mp4.name}"
+
+
+class GolgeDaemon:
+    def __init__(self) -> None:
+        self.running = True
+        self.wf_proc: subprocess.Popen[bytes] | None = None
+        self.ff_proc: subprocess.Popen[bytes] | None = None
+
+    def _stop_procs(self) -> None:
+        for p in (self.wf_proc, self.ff_proc):
+            if p is not None and p.poll() is None:
+                try:
+                    p.terminate()
+                    p.wait(timeout=2.0)
+                except Exception:
+                    try:
+                        p.kill()
+                    except Exception:
+                        pass
+        self.wf_proc = None
+        self.ff_proc = None
+
+    def run(self) -> int:
+        if not shutil.which("wf-recorder") or not shutil.which("ffmpeg"):
+            print("[boru-golged] Hata: wf-recorder ve ffmpeg gereklidir.", file=sys.stderr)
+            return 1
+
+        cfg = load_config()
+        sdir = segments_dir()
+        sdir.mkdir(parents=True, exist_ok=True)
+        for old in sdir.glob("seg_*.ts"):
+            try:
+                old.unlink()
+            except OSError:
+                pass
+        pid_file_path().write_text(str(os.getpid()), encoding="utf-8")
+
+        enc_name, enc_args = select_hw_encoder(cfg.get("encoder", "auto"))
+        seg_sec = int(cfg["segment_seconds"])
+        max_keep = max(3, (int(cfg["duration_seconds"]) // seg_sec) + 2)
+
+        def _on_save_sig(_signum, _frame) -> None:
+            threading.Thread(target=save_replay_clip, args=(cfg,), daemon=True).start()
+
+        signal.signal(signal.SIGUSR1, _on_save_sig)
+        signal.signal(signal.SIGTERM, lambda *_: setattr(self, "running", False))
+        signal.signal(signal.SIGINT, lambda *_: setattr(self, "running", False))
+
+        wf_cmd = ["wf-recorder", *enc_args, "-r", str(cfg["fps"]), "-m", "mpegts", "-f", "-"]
+        if cfg.get("audio", True):
+            wf_cmd.insert(1, "-a")
+        ff_cmd = [
+            "ffmpeg",
+            "-y",
+            "-v",
+            "error",
+            "-i",
+            "pipe:0",
+            "-c",
+            "copy",
+            "-f",
+            "segment",
+            "-segment_time",
+            str(seg_sec),
+            "-reset_timestamps",
+            "1",
+            str(sdir / "seg_%05d.ts"),
+        ]
+
+        try:
+            self.wf_proc = subprocess.Popen(wf_cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+            self.ff_proc = subprocess.Popen(ff_cmd, stdin=self.wf_proc.stdout, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            if self.wf_proc.stdout:
+                self.wf_proc.stdout.close()
+
+            print(f"[boru-golged] Tampon aktif ({enc_name}, {cfg['duration_seconds']}s halka)")
+            while self.running:
+                prune_ring_segments(sdir, max_keep=max_keep)
+                if self.wf_proc.poll() is not None or self.ff_proc.poll() is not None:
+                    break
+                time.sleep(2.0)
+        finally:
+            self._stop_procs()
+            try:
+                pid_file_path().unlink()
+            except OSError:
+                pass
+        return 0
+
+
+def run_self_check() -> int:
+    enc, args = select_hw_encoder("auto", " V.... h264_vaapi  h264_nvenc ", has_vaapi_dev=True, has_nvidia_dev=False)
+    assert enc == "h264_vaapi" and "-c" in args
+    enc2, _ = select_hw_encoder("auto", " V.... h264_nvenc ", has_vaapi_dev=False, has_nvidia_dev=True)
+    assert enc2 == "h264_nvenc"
+    enc3, _ = select_hw_encoder("auto", "", has_vaapi_dev=False, has_nvidia_dev=False)
+    assert enc3 == "libx264"
+
+    with tempfile.TemporaryDirectory() as td:
+        d = Path(td)
+        for i in range(16):
+            (d / f"seg_{i:05d}.ts").write_bytes(b"TSDATA")
+        kept = prune_ring_segments(d, max_keep=13)
+        assert len(kept) == 13 and kept[0].name == "seg_00003.ts"
+        mf = build_concat_manifest(kept, d / "list.txt")
+        assert len(mf.read_text(encoding="utf-8").splitlines()) == 13
+    print("[boru-golged] self-check OK")
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(prog="boru-golged", description="Gölge Son 60 Saniye Döngüsel Kayıt Servisi")
+    p.add_argument("--check", action="store_true", help="Tampon & kodlayıcı duman testi çalıştır")
+    sub = p.add_subparsers(dest="command")
+    sub.add_parser("run", help="60 sn döngüsel tamponu başlat")
+    sub.add_parser("save", help="Son 60 saniyeyi MP4 olarak kaydet ve BörüDrop'a gönder")
+    sub.add_parser("status", help="Tampon ve donanım kodlayıcı durumunu JSON yazdır")
+    return p
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv if argv is not None else sys.argv[1:])
+    if args.check:
+        return run_self_check()
+    if args.command == "save":
+        ok, path, msg = save_replay_clip()
+        print(str(path) if ok and path else msg, file=sys.stdout if ok else sys.stderr)
+        return 0 if ok else 1
+    if args.command == "status":
+        cfg = load_config()
+        enc, _ = select_hw_encoder(cfg.get("encoder", "auto"))
+        pid = int(pid_file_path().read_text().strip()) if pid_file_path().is_file() else None
+        alive = False
+        if pid:
+            try:
+                os.kill(pid, 0)
+                alive = True
+            except OSError:
+                alive = False
+        segs = list(segments_dir().glob("seg_*.ts")) if segments_dir().is_dir() else []
+        print(json.dumps({"running": alive, "pid": pid, "encoder": enc, "segments": len(segs), "config": cfg}, indent=2))
+        return 0
+    return GolgeDaemon().run()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

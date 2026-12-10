@@ -1,0 +1,600 @@
+#!/usr/bin/env python3
+"""boru-serv - BörüServ: BörüNode (cgroups v2) Sunucu, Yerel Port Tüneli & Canlı Webhook Yakalayıcı."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+import threading
+import urllib.request
+from datetime import datetime
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any
+
+_LIB_CANDIDATES = [
+    str(Path(__file__).resolve().parent.parent.parent / "lib" / "boru-os"),
+    "/usr/lib/boru-os",
+]
+for _cand in _LIB_CANDIDATES:
+    if Path(_cand).is_dir() and _cand not in sys.path:
+        sys.path.insert(0, _cand)
+
+from boru_ui.helpers import check_gtk4_available, copy_to_clipboard, run_cmd, run_json_cmd  # noqa: E402
+
+TUNNEL_URL_RE = re.compile(r"(https://[a-zA-Z0-9.-]+(?:\.[a-z]{2,})[^\s]*)")
+
+
+def build_tunnel_command(
+    local_port: int,
+    provider: str = "ssh-localhost-run",
+    ssh_target: str = "nokey@localhost.run",
+    remote_port: int = 80,
+) -> list[str]:
+    """Construct safe argv for local port forwarding via SSH or cloudflared."""
+    lport = max(1, min(65535, int(local_port)))
+    if provider == "cloudflared":
+        return ["cloudflared", "tunnel", "--url", f"http://127.0.0.1:{lport}"]
+    rport = max(1, min(65535, int(remote_port)))
+    target = ssh_target.strip() or "nokey@localhost.run"
+    return [
+        "ssh",
+        "-N",
+        "-o",
+        "StrictHostKeyChecking=accept-new",
+        "-o",
+        "ExitOnForwardFailure=yes",
+        "-o",
+        "ServerAliveInterval=30",
+        "-R",
+        f"{rport}:127.0.0.1:{lport}",
+        target,
+    ]
+
+
+def build_curl_command(req: dict[str, Any], target_base: str = "http://127.0.0.1:8080") -> str:
+    """Convert captured HTTP request record into a reproducible curl command."""
+    method = str(req.get("method") or "GET").upper()
+    path = str(req.get("path") or "/")
+    url = target_base.rstrip("/") + (path if path.startswith("/") else f"/{path}")
+    parts = ["curl", "-i", "-X", shlex.quote(method), shlex.quote(url)]
+    headers = req.get("headers") or {}
+    for k, v in headers.items():
+        if str(k).lower() in ("host", "content-length", "connection"):
+            continue
+        parts.extend(["-H", shlex.quote(f"{k}: {v}")])
+    body = str(req.get("body") or "")
+    if body:
+        parts.extend(["--data-raw", shlex.quote(body)])
+    return " ".join(parts)
+
+
+class WebhookStore:
+    def __init__(self, on_event=None) -> None:
+        self.events: list[dict[str, Any]] = []
+        self.lock = threading.Lock()
+        self.on_event = on_event
+
+    def record(self, method: str, path: str, headers: dict[str, str], body: str, client_ip: str) -> dict[str, Any]:
+        item = {
+            "id": len(self.events) + 1,
+            "time": datetime.now().strftime("%H:%M:%S"),
+            "method": method,
+            "path": path,
+            "headers": headers,
+            "body": body,
+            "client": client_ip,
+        }
+        with self.lock:
+            self.events.insert(0, item)
+            self.events = self.events[:200]
+        if self.on_event:
+            self.on_event(item)
+        return item
+
+
+def start_webhook_server(port: int, store: WebhookStore) -> ThreadingHTTPServer:
+    class _Handler(BaseHTTPRequestHandler):
+        def _handle_any(self) -> None:
+            length = int(self.headers.get("Content-Length") or 0)
+            raw_body = self.rfile.read(min(length, 1024 * 1024)) if length > 0 else b""
+            body_str = raw_body.decode("utf-8", errors="replace")
+            hdrs = {k: v for k, v in self.headers.items()}
+            store.record(self.command, self.path, hdrs, body_str, self.client_address[0])
+            resp = json.dumps({"ok": True, "captured": True, "path": self.path}).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(resp)))
+            self.end_headers()
+            self.wfile.write(resp)
+
+        def do_GET(self) -> None:
+            self._handle_any()
+
+        def do_POST(self) -> None:
+            self._handle_any()
+
+        def do_PUT(self) -> None:
+            self._handle_any()
+
+        def do_DELETE(self) -> None:
+            self._handle_any()
+
+        def do_PATCH(self) -> None:
+            self._handle_any()
+
+        def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+            return
+
+    srv = ThreadingHTTPServer(("127.0.0.1", int(port)), _Handler)
+    t = threading.Thread(target=srv.serve_forever, daemon=True)
+    t.start()
+    return srv
+
+
+def replay_request(req: dict[str, Any], target_base: str) -> tuple[bool, int, str]:
+    method = str(req.get("method") or "GET").upper()
+    path = str(req.get("path") or "/")
+    url = target_base.rstrip("/") + (path if path.startswith("/") else f"/{path}")
+    body = str(req.get("body") or "").encode("utf-8") if req.get("body") else None
+    headers = {
+        k: v
+        for k, v in (req.get("headers") or {}).items()
+        if k.lower() not in ("host", "content-length", "connection")
+    }
+    try:
+        r = urllib.request.Request(url, data=body, headers=headers, method=method)
+        with urllib.request.urlopen(r, timeout=8.0) as resp:
+            txt = resp.read(8192).decode("utf-8", errors="replace")
+            return True, int(resp.status), txt
+    except Exception as exc:
+        return False, 0, str(exc)
+
+
+def launch_gui() -> int:
+    ok, msg = check_gtk4_available()
+    if not ok:
+        print(f"[boru-serv] Hata: {msg}", file=sys.stderr)
+        return 1
+
+    import gi  # type: ignore
+
+    gi.require_version("Gtk", "4.0")
+    from gi.repository import GLib, Gtk, Pango  # type: ignore
+    from boru_ui.widgets import (  # noqa: E402
+        clear_container,
+        make_badge,
+        make_button,
+        make_card,
+        make_empty_state,
+        make_heading,
+        make_kv_row,
+    )
+    from boru_ui.window import BoruApplication, BoruWindow  # noqa: E402
+
+    class ServWindow(BoruWindow):
+        def __init__(self, app: Gtk.Application) -> None:
+            super().__init__(app, title="BörüServ", subtitle="Sunucu • Tünel • Webhook Stüdyosu", width=1140, height=740)
+            self.tunnel_proc: subprocess.Popen[str] | None = None
+            self.webhook_srv: ThreadingHTTPServer | None = None
+            self.store = WebhookStore(on_event=lambda _ev: GLib.idle_add(self._render_webhooks))
+            self.selected_webhook: dict[str, Any] | None = None
+
+            self._build_ui()
+            self._refresh_nodes()
+            self.connect("close-request", self._on_close)
+
+        def _build_ui(self) -> None:
+            root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+
+            nav = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+            nav.add_css_class("boru-toolbar")
+            self.tab_btns: dict[str, Gtk.Button] = {}
+            for k, lbl in (
+                ("nodes", "BörüNode Sunucuları"),
+                ("tunnel", "Yerel Port Tüneli"),
+                ("webhook", "Webhook & API Yakalayıcı"),
+            ):
+                b = make_button(lbl, "default", lambda _b, key=k: self._switch(key))
+                b.add_css_class("boru-tab")
+                self.tab_btns[k] = b
+                nav.append(b)
+            root.append(nav)
+
+            self.stack = Gtk.Stack()
+            self.stack.set_vexpand(True)
+            self.stack.add_named(self._build_nodes_tab(), "nodes")
+            self.stack.add_named(self._build_tunnel_tab(), "tunnel")
+            self.stack.add_named(self._build_webhook_tab(), "webhook")
+            root.append(self.stack)
+
+            self.set_body(root)
+            self._switch("nodes")
+
+        def _switch(self, key: str) -> None:
+            self.stack.set_visible_child_name(key)
+            for k, b in self.tab_btns.items():
+                if k == key:
+                    b.add_css_class("boru-tab-active")
+                else:
+                    b.remove_css_class("boru-tab-active")
+
+        def _build_nodes_tab(self) -> Gtk.Widget:
+            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+            box.set_margin_start(14)
+            box.set_margin_end(14)
+            box.set_margin_top(14)
+            box.set_margin_bottom(14)
+
+            ccard, cin = make_card("Yeni İzole Sunucu Düğümü Başlat (boru-node cgroups v2)", tight=True)
+            g = Gtk.Grid()
+            g.set_row_spacing(8)
+            g.set_column_spacing(8)
+            self.n_name = Gtk.Entry()
+            self.n_name.set_placeholder_text("Düğüm adı (örn: mc-sunucu, dev-api)")
+            self.n_cmd = Gtk.Entry()
+            self.n_cmd.set_placeholder_text("Komut (örn: python3 -m http.server 8080)")
+            self.n_cmd.set_hexpand(True)
+            self.n_ram = Gtk.SpinButton.new_with_range(128, 32768, 256)
+            self.n_ram.set_value(2048)
+            self.n_cpu = Gtk.SpinButton.new_with_range(10, 800, 10)
+            self.n_cpu.set_value(100)
+
+            g.attach(Gtk.Label(label="Ad:"), 0, 0, 1, 1)
+            g.attach(self.n_name, 1, 0, 1, 1)
+            g.attach(Gtk.Label(label="RAM (MB):"), 2, 0, 1, 1)
+            g.attach(self.n_ram, 3, 0, 1, 1)
+            g.attach(Gtk.Label(label="Komut:"), 0, 1, 1, 1)
+            g.attach(self.n_cmd, 1, 1, 1, 1)
+            g.attach(Gtk.Label(label="CPU %:"), 2, 1, 1, 1)
+            g.attach(self.n_cpu, 3, 1, 1, 1)
+            cin.append(g)
+
+            brow = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+            brow.set_halign(Gtk.Align.END)
+            brow.append(make_button("Yenile", "default", lambda _b: self._refresh_nodes()))
+            brow.append(make_button("Düğümü Başlat", "primary", lambda _b: self._start_node()))
+            cin.append(brow)
+            box.append(ccard)
+
+            split = Gtk.Paned(orientation=Gtk.Orientation.HORIZONTAL)
+            split.set_vexpand(True)
+            split.set_position(560)
+            sc = Gtk.ScrolledWindow()
+            self.nodes_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+            sc.set_child(self.nodes_box)
+            split.set_start_child(sc)
+
+            lcard, lin = make_card("Düğüm Günlükleri", tight=True)
+            lcard.set_margin_start(10)
+            self.node_logs_tv = Gtk.TextView()
+            self.node_logs_tv.set_editable(False)
+            self.node_logs_tv.set_monospace(True)
+            lsc = Gtk.ScrolledWindow()
+            lsc.set_vexpand(True)
+            lsc.set_child(self.node_logs_tv)
+            lin.append(lsc)
+            split.set_end_child(lcard)
+            box.append(split)
+            return box
+
+        def _start_node(self) -> None:
+            nm = self.n_name.get_text().strip()
+            cmd = self.n_cmd.get_text().strip()
+            if not nm or not cmd:
+                self.show_toast("Düğüm adı ve komut gerekli.", "warn")
+                return
+            ram = f"{int(self.n_ram.get_value())}M"
+            cpu = f"{int(self.n_cpu.get_value())}%"
+            res = run_json_cmd(["boru-node", "start", nm, "--cmd", cmd, "--ram", ram, "--cpu", cpu, "--user", "--json"], timeout=12.0)
+            if isinstance(res, dict) and res.get("ok"):
+                self.show_toast(f"Düğüm başlatıldı: {nm}", "ok")
+                self._refresh_nodes()
+            else:
+                self.show_toast(str((res or {}).get("error") or "Düğüm başlatılamadı"), "danger")
+
+        def _refresh_nodes(self) -> None:
+            clear_container(self.nodes_box)
+            data = run_json_cmd(["boru-node", "status", "--user", "--json"], timeout=5.0)
+            nodes = (data or {}).get("nodes") or [] if isinstance(data, dict) else []
+            if not nodes:
+                self.nodes_box.append(make_empty_state("Aktif Düğüm Yok", "Yukarıdan RAM/CPU izoleli sunucu düğümü başlatabilirsiniz."))
+                return
+            for n in nodes:
+                nm = str(n.get("name") or "")
+                card, cin = make_card(None, tight=True)
+                row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+                row.append(make_heading(nm))
+                st = str(n.get("active_state") or "unknown")
+                row.append(make_badge(st.upper(), "ok" if st == "active" else "warn"))
+                sp = Gtk.Box()
+                sp.set_hexpand(True)
+                row.append(sp)
+                row.append(make_button("Log", "default", lambda _b, name=nm: self._show_node_log(name)))
+                row.append(make_button("Durdur", "danger", lambda _b, name=nm: self._stop_node(name)))
+                cin.append(row)
+                cin.append(make_kv_row("Komut", str(n.get("command") or "—")))
+                self.nodes_box.append(card)
+
+        def _stop_node(self, name: str) -> None:
+            res = run_json_cmd(["boru-node", "stop", name, "--user", "--json"], timeout=8.0)
+            self.show_toast(f"Durduruldu: {name}" if isinstance(res, dict) and res.get("ok") else "Durdurulamadı", "info")
+            self._refresh_nodes()
+
+        def _show_node_log(self, name: str) -> None:
+            _rc, out, err = run_cmd(["boru-node", "logs", name, "--lines", "80", "--user"], timeout=5.0)
+            self.node_logs_tv.get_buffer().set_text(out or err or "Log yok.")
+
+        def _build_tunnel_tab(self) -> Gtk.Widget:
+            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+            box.set_margin_start(14)
+            box.set_margin_end(14)
+            box.set_margin_top(14)
+            box.set_margin_bottom(14)
+
+            tcard, tin = make_card("Yerel Portu Dış Dünyaya Aç (SSH Reverse Tunnel / Cloudflared)")
+            g = Gtk.Grid()
+            g.set_row_spacing(8)
+            g.set_column_spacing(8)
+            self.t_port = Gtk.SpinButton.new_with_range(1, 65535, 1)
+            self.t_port.set_value(3000)
+            providers = ["ssh-localhost-run", "ssh-custom", "cloudflared"]
+            self.t_prov = Gtk.DropDown.new_from_strings(providers)
+            self.t_host = Gtk.Entry()
+            self.t_host.set_text("nokey@localhost.run")
+            self.t_host.set_hexpand(True)
+            self.t_rport = Gtk.SpinButton.new_with_range(1, 65535, 1)
+            self.t_rport.set_value(80)
+
+            g.attach(Gtk.Label(label="Yerel Port:"), 0, 0, 1, 1)
+            g.attach(self.t_port, 1, 0, 1, 1)
+            g.attach(Gtk.Label(label="Sağlayıcı:"), 2, 0, 1, 1)
+            g.attach(self.t_prov, 3, 0, 1, 1)
+            g.attach(Gtk.Label(label="SSH Hedef:"), 0, 1, 1, 1)
+            g.attach(self.t_host, 1, 1, 1, 1)
+            g.attach(Gtk.Label(label="Uzak Port:"), 2, 1, 1, 1)
+            g.attach(self.t_rport, 3, 1, 1, 1)
+            tin.append(g)
+
+            brow = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+            self.t_url_lbl = Gtk.Label(label="Genel URL: —")
+            self.t_url_lbl.set_selectable(True)
+            self.t_url_lbl.set_hexpand(True)
+            self.t_url_lbl.set_xalign(0.0)
+            self.t_url_lbl.add_css_class("boru-mono")
+            brow.append(self.t_url_lbl)
+            brow.append(make_button("URL Kopyala", "default", lambda _b: self._copy_tunnel_url()))
+            brow.append(make_button("Tüneli Başlat", "primary", lambda _b: self._start_tunnel(providers)))
+            brow.append(make_button("Durdur", "danger", lambda _b: self._stop_tunnel()))
+            tin.append(brow)
+            box.append(tcard)
+
+            lcard, lin = make_card("Tünel Çıktısı", tight=True)
+            lcard.set_vexpand(True)
+            self.t_log_tv = Gtk.TextView()
+            self.t_log_tv.set_editable(False)
+            self.t_log_tv.set_monospace(True)
+            sc = Gtk.ScrolledWindow()
+            sc.set_vexpand(True)
+            sc.set_child(self.t_log_tv)
+            lin.append(sc)
+            box.append(lcard)
+            return box
+
+        def _start_tunnel(self, providers: list[str]) -> None:
+            self._stop_tunnel()
+            prov = providers[self.t_prov.get_selected()]
+            if prov == "cloudflared" and not shutil.which("cloudflared"):
+                self.show_toast("cloudflared kurulu değil; SSH tüneli kullanın.", "warn")
+                return
+            argv = build_tunnel_command(
+                int(self.t_port.get_value()),
+                provider=prov,
+                ssh_target=self.t_host.get_text(),
+                remote_port=int(self.t_rport.get_value()),
+            )
+            self.t_log_tv.get_buffer().set_text(f"$ {' '.join(argv)}\n")
+            try:
+                self.tunnel_proc = subprocess.Popen(
+                    argv,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
+                    text=True,
+                )
+            except OSError as exc:
+                self.show_toast(f"Tünel başlatılamadı: {exc}", "danger")
+                return
+
+            def _reader() -> None:
+                assert self.tunnel_proc and self.tunnel_proc.stdout
+                for line in self.tunnel_proc.stdout:
+                    m = TUNNEL_URL_RE.search(line)
+                    url = m.group(1) if m else ""
+
+                    def _ui(ln=line, u=url) -> bool:
+                        buf = self.t_log_tv.get_buffer()
+                        buf.insert(buf.get_end_iter(), ln)
+                        if u:
+                            self.t_url_lbl.set_label(f"Genel URL: {u}")
+                        return False
+
+                    GLib.idle_add(_ui)
+
+            threading.Thread(target=_reader, daemon=True).start()
+            self.show_toast("Port tüneli başlatıldı.", "ok")
+
+        def _stop_tunnel(self) -> None:
+            if self.tunnel_proc and self.tunnel_proc.poll() is None:
+                self.tunnel_proc.terminate()
+            self.tunnel_proc = None
+
+        def _copy_tunnel_url(self) -> None:
+            raw = self.t_url_lbl.get_text().replace("Genel URL:", "").strip()
+            if raw and raw != "—":
+                copy_to_clipboard(raw)
+                self.show_toast(f"Kopyalandı: {raw}", "ok")
+
+        def _build_webhook_tab(self) -> Gtk.Widget:
+            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+            box.set_margin_start(14)
+            box.set_margin_end(14)
+            box.set_margin_top(14)
+            box.set_margin_bottom(14)
+
+            bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+            bar.append(Gtk.Label(label="Dinleme Portu:"))
+            self.wh_port = Gtk.SpinButton.new_with_range(1024, 65535, 1)
+            self.wh_port.set_value(8787)
+            bar.append(self.wh_port)
+            self.wh_status = make_badge("KAPALI", "neutral")
+            bar.append(self.wh_status)
+            bar.append(make_button("Dinleyiciyi Başlat", "primary", lambda _b: self._start_webhook()))
+            bar.append(make_button("Durdur", "danger", lambda _b: self._stop_webhook()))
+            bar.append(make_button("Temizle", "flat", lambda _b: self._clear_webhooks()))
+            sp = Gtk.Box()
+            sp.set_hexpand(True)
+            bar.append(sp)
+            self.wh_replay_target = Gtk.Entry()
+            self.wh_replay_target.set_text("http://127.0.0.1:8080")
+            self.wh_replay_target.set_width_chars(24)
+            bar.append(self.wh_replay_target)
+            box.append(bar)
+
+            split = Gtk.Paned(orientation=Gtk.Orientation.HORIZONTAL)
+            split.set_vexpand(True)
+            split.set_position(440)
+
+            sc = Gtk.ScrolledWindow()
+            self.wh_list = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+            sc.set_child(self.wh_list)
+            split.set_start_child(sc)
+
+            dcard, din = make_card("İstek Detayı, cURL & Tekrar Oynatma", tight=True)
+            dcard.set_margin_start(10)
+            act = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+            act.append(make_button("cURL Kopyala", "default", lambda _b: self._copy_curl()))
+            act.append(make_button("Tekrar Oynat (Replay)", "primary", lambda _b: self._replay_selected()))
+            din.append(act)
+            self.wh_detail_tv = Gtk.TextView()
+            self.wh_detail_tv.set_editable(False)
+            self.wh_detail_tv.set_monospace(True)
+            dsc = Gtk.ScrolledWindow()
+            dsc.set_vexpand(True)
+            dsc.set_child(self.wh_detail_tv)
+            din.append(dsc)
+            split.set_end_child(dcard)
+
+            box.append(split)
+            self._render_webhooks()
+            return box
+
+        def _start_webhook(self) -> None:
+            self._stop_webhook()
+            port = int(self.wh_port.get_value())
+            try:
+                self.webhook_srv = start_webhook_server(port, self.store)
+                self.wh_status.set_label(f"DİNLİYOR 127.0.0.1:{port}")
+                self.show_toast(f"Webhook yakalayıcı aktif: http://127.0.0.1:{port}", "ok")
+            except OSError as exc:
+                self.show_toast(f"Port açılamadı: {exc}", "danger")
+
+        def _stop_webhook(self) -> None:
+            if self.webhook_srv:
+                self.webhook_srv.shutdown()
+                self.webhook_srv.server_close()
+                self.webhook_srv = None
+            self.wh_status.set_label("KAPALI")
+
+        def _clear_webhooks(self) -> None:
+            with self.store.lock:
+                self.store.events.clear()
+            self.selected_webhook = None
+            self._render_webhooks()
+
+        def _render_webhooks(self) -> bool:
+            clear_container(self.wh_list)
+            with self.store.lock:
+                items = list(self.store.events)
+            if not items:
+                self.wh_list.append(make_empty_state("Henüz İstek Yok", "Dinleyiciyi başlatıp POST/GET gönderin."))
+                return False
+            for ev in items[:80]:
+                b = make_button(f"[{ev['time']}] {ev['method']} {ev['path']}", "flat", lambda _b, item=ev: self._select_webhook(item))
+                b.add_css_class("boru-mono")
+                self.wh_list.append(b)
+            return False
+
+        def _select_webhook(self, item: dict[str, Any]) -> None:
+            self.selected_webhook = item
+            txt = json.dumps(item, indent=2, ensure_ascii=False) + "\n\n# cURL:\n" + build_curl_command(item, self.wh_replay_target.get_text())
+            self.wh_detail_tv.get_buffer().set_text(txt)
+
+        def _copy_curl(self) -> None:
+            if not self.selected_webhook:
+                return
+            cmd = build_curl_command(self.selected_webhook, self.wh_replay_target.get_text())
+            copy_to_clipboard(cmd)
+            self.show_toast("cURL komutu panoya kopyalandı.", "ok")
+
+        def _replay_selected(self) -> None:
+            if not self.selected_webhook:
+                return
+            ok_r, st_code, resp = replay_request(self.selected_webhook, self.wh_replay_target.get_text())
+            self.show_toast(f"Replay HTTP {st_code}" if ok_r else f"Replay hatası: {resp}", "ok" if ok_r else "danger")
+
+        def _on_close(self, _w) -> bool:
+            self._stop_tunnel()
+            self._stop_webhook()
+            return False
+
+    app = BoruApplication("serv")
+    app.connect("activate", lambda a: ServWindow(a).present())
+    return int(app.run([]))
+
+
+def run_self_check() -> int:
+    tcmd = build_tunnel_command(25565, "ssh-localhost-run", "nokey@localhost.run", 80)
+    assert "-R" in tcmd and "80:127.0.0.1:25565" in tcmd
+    store = WebhookStore()
+    srv = start_webhook_server(0, store)
+    port = srv.server_address[1]
+    try:
+        req = urllib.request.Request(
+            f"http://127.0.0.1:{port}/hook/test",
+            data=b'{"ping":true}',
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=5.0) as resp:
+            assert resp.status == 200
+        assert len(store.events) == 1 and store.events[0]["path"] == "/hook/test"
+        curl_str = build_curl_command(store.events[0], "http://127.0.0.1:9000")
+        assert "curl -i -X POST" in curl_str and '{"ping":true}' in curl_str
+    finally:
+        srv.shutdown()
+        srv.server_close()
+    print("[boru-serv] self-check OK")
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(prog="boru-serv", description="BörüServ: BörüNode, Port Tüneli & Webhook Stüdyosu")
+    p.add_argument("--check", action="store_true", help="GTK4 başlatmadan duman testi çalıştır")
+    return p
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv if argv is not None else sys.argv[1:])
+    if args.check:
+        return run_self_check()
+    return launch_gui()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

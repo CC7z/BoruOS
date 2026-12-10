@@ -11,6 +11,7 @@ systemctl disable getty@tty1.service 2>/dev/null || true
 
 systemctl enable NetworkManager.service
 systemctl enable bluetooth.service 2>/dev/null || true
+systemctl enable avahi-daemon.service 2>/dev/null || true
 systemctl enable boru-battery-limit.service
 systemctl enable boru-powerd.service
 systemctl enable seatd.service
@@ -53,8 +54,13 @@ mkdir -p \
   /home/boru/.config/MangoHud \
   /home/boru/.local/share/boru-pad \
   /home/boru/.local/share/boru-sounds/lofi \
+  /home/boru/.local/share/boru-kopru \
+  /home/boru/.local/share/boru-kisa \
   /home/boru/BoruDrop \
-  /home/boru/Pictures/Screenshots
+  /home/boru/BoruDrop/BoruKopru \
+  /home/boru/Videos/BoruGolge \
+  /home/boru/Pictures/Screenshots \
+  /home/boru/Pictures/BoruKalem
 cp /etc/boru-os/theme/default-theme /home/boru/.config/boru-os/theme
 cp /etc/gtk-3.0/settings.ini /home/boru/.config/gtk-3.0/settings.ini
 cp /etc/boru-os/theme/boru-gtk3.css /home/boru/.config/gtk-3.0/gtk.css
@@ -266,8 +272,65 @@ for ogg in 01-kum-beji-huzur.ogg 02-gece-yagmuru-doku.ogg 03-derin-odak-analog.o
 done
 ls -lh /usr/share/boru-os/sounds/lofi/
 
+echo "[customize_airootfs] Verifying Phase 3C-2 Advanced 7 Apps & BörüKöprü Ecosystem:"
+for pkg in wf-recorder ffmpeg zbar gtk4-layer-shell python-websockets python-aiohttp python-qrcode python-pillow python-evdev avahi nss-mdns openssh; do
+  pacman -Q "${pkg}"
+done
+
+for req_3c2 in \
+  /etc/udev/rules.d/99-boru-uinput.rules \
+  /etc/modules-load.d/boru-uinput.conf \
+  /usr/share/boru-os/sozluk/core-dict.json \
+  /usr/share/boru-os/android/boru-kopru.apk \
+  /usr/local/bin/boru-kisa \
+  /usr/local/bin/boru-kisad \
+  /usr/local/bin/boru-golge \
+  /usr/local/bin/boru-golged \
+  /usr/local/bin/boru-yedek \
+  /usr/local/bin/boru-serv \
+  /usr/local/bin/boru-sozluk \
+  /usr/local/bin/boru-qr \
+  /usr/local/bin/boru-kalem \
+  /usr/local/bin/boru-kopru \
+  /usr/local/bin/boru-koprud \
+  /usr/local/bin/boru-kopru-overlay \
+  /usr/share/applications/boru-kisa.desktop \
+  /usr/share/applications/boru-golge.desktop \
+  /usr/share/applications/boru-yedek.desktop \
+  /usr/share/applications/boru-serv.desktop \
+  /usr/share/applications/boru-sozluk.desktop \
+  /usr/share/applications/boru-qr.desktop \
+  /usr/share/applications/boru-kalem.desktop \
+  /usr/share/applications/boru-kopru.desktop; do
+  if [[ ! -f "${req_3c2}" ]]; then
+    echo "[customize_airootfs] ERROR: Missing Phase 3C-2 file: ${req_3c2}" >&2
+    exit 1
+  fi
+done
+
+apk_sz=$(stat -c%s /usr/share/boru-os/android/boru-kopru.apk)
+if (( apk_sz < 500000 )); then
+  echo "[customize_airootfs] ERROR: /usr/share/boru-os/android/boru-kopru.apk unexpectedly small (${apk_sz} B)" >&2
+  exit 1
+fi
+echo "[customize_airootfs] Verified /usr/share/boru-os/android/boru-kopru.apk (${apk_sz} bytes)"
+
+python3 -m py_compile \
+  /usr/local/bin/boru-kisa \
+  /usr/local/bin/boru-kisad \
+  /usr/local/bin/boru-golge \
+  /usr/local/bin/boru-golged \
+  /usr/local/bin/boru-yedek \
+  /usr/local/bin/boru-serv \
+  /usr/local/bin/boru-sozluk \
+  /usr/local/bin/boru-qr \
+  /usr/local/bin/boru-kalem \
+  /usr/local/bin/boru-kopru \
+  /usr/local/bin/boru-koprud \
+  /usr/local/bin/boru-kopru-overlay
+
 echo "[customize_airootfs] Enabled system services:"
-systemctl is-enabled greetd.service seatd.service NetworkManager.service boru-powerd.service boru-battery-limit.service || true
+systemctl is-enabled greetd.service seatd.service NetworkManager.service avahi-daemon.service boru-powerd.service boru-battery-limit.service || true
 
 # 6. Refresh dynamic linker, fontconfig, icon, and desktop entry caches
 ldconfig 2>/dev/null || true
@@ -320,5 +383,5 @@ if command -v mkinitcpio >/dev/null 2>&1; then
 fi
 
 # 10. Record Boru OS release identifier
-printf 'BoruOS-Phase3C1-%s\n' "$(date +%Y.%m.%d)" > /etc/boru-release
+printf 'BoruOS-Phase3C2-%s\n' "$(date +%Y.%m.%d)" > /etc/boru-release
 

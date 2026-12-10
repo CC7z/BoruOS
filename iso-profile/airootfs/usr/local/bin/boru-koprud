@@ -1,0 +1,561 @@
+#!/usr/bin/env python3
+"""boru-koprud - BörüKöprü PC Motoru: WebSocket/HTTP, mDNS, Ortak Pano/Arşiv, S Pen Çizim Köprüsü & uinput Oyun/Direksiyon."""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import json
+import os
+import secrets
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import uuid
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+_LIB_CANDIDATES = [
+    str(Path(__file__).resolve().parent.parent.parent / "lib" / "boru-os"),
+    "/usr/lib/boru-os",
+]
+for _cand in _LIB_CANDIDATES:
+    if Path(_cand).is_dir() and _cand not in sys.path:
+        sys.path.insert(0, _cand)
+
+from boru_ui.helpers import copy_to_clipboard, format_bytes, run_cmd, send_to_borudrop  # noqa: E402
+
+APK_SYSTEM_PATH = Path("/usr/share/boru-os/android/boru-kopru.apk")
+DEFAULT_HTTP_PORT = 8765
+DEFAULT_UDP_PORT = 8766
+
+
+def data_dir() -> Path:
+    env = os.environ.get("BORU_KOPRU_DATA_DIR", "").strip()
+    if env:
+        return Path(env)
+    return Path(os.environ.get("XDG_DATA_HOME") or (Path.home() / ".local/share")) / "boru-kopru"
+
+
+def config_dir() -> Path:
+    return Path(os.environ.get("XDG_CONFIG_HOME") or (Path.home() / ".config")) / "boru-os"
+
+
+def runtime_dir() -> Path:
+    base = Path(os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}")
+    return base / "boru-kopru"
+
+
+def overlay_sock_path() -> Path:
+    return runtime_dir() / "overlay.sock"
+
+
+def controller_state_path() -> Path:
+    return runtime_dir() / "controller.json"
+
+
+def archive_file_path() -> Path:
+    return data_dir() / "archive.json"
+
+
+def receive_dir() -> Path:
+    return Path.home() / "BoruDrop" / "BoruKopru"
+
+
+def pin_file_path() -> Path:
+    return config_dir() / "kopru-pin"
+
+
+def get_or_create_pin(path: Path | None = None) -> str:
+    fp = path or pin_file_path()
+    if fp.is_file():
+        raw = fp.read_text(encoding="utf-8").strip()
+        if len(raw) >= 4:
+            return raw
+    fp.parent.mkdir(parents=True, exist_ok=True)
+    pin = f"{secrets.randbelow(900000) + 100000}"
+    fp.write_text(pin + "\n", encoding="utf-8")
+    return pin
+
+
+def detect_lan_ip() -> str:
+    """Best-effort LAN IPv4 detection without external traffic."""
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.connect(("192.0.2.1", 80))
+            ip = s.getsockname()[0]
+            if ip and not ip.startswith("127."):
+                return ip
+    except OSError:
+        pass
+    return "127.0.0.1"
+
+
+def build_pairing_uri(host: str, http_port: int, udp_port: int, pin: str) -> str:
+    return f"borukopru://{host}:{int(http_port)}?pin={pin}&udp={int(udp_port)}"
+
+
+def build_apk_url(host: str, http_port: int) -> str:
+    return f"http://{host}:{int(http_port)}/download/boru-kopru.apk"
+
+
+def load_archive(path: Path | None = None) -> list[dict[str, Any]]:
+    fp = path or archive_file_path()
+    if fp.is_file():
+        try:
+            data = json.loads(fp.read_text(encoding="utf-8"))
+            if isinstance(data, list):
+                return [x for x in data if isinstance(x, dict)]
+        except (OSError, json.JSONDecodeError):
+            pass
+    return []
+
+
+def append_archive_record(
+    name: str,
+    kind: str,
+    size: int,
+    local_path: str,
+    direction: str = "phone->pc",
+    archive_path: Path | None = None,
+) -> dict[str, Any]:
+    fp = archive_path or archive_file_path()
+    items = load_archive(fp)
+    rec = {
+        "id": uuid.uuid4().hex[:10],
+        "name": name,
+        "kind": kind,
+        "size": int(size),
+        "size_human": format_bytes(size),
+        "path": local_path,
+        "direction": direction,
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+    }
+    items.insert(0, rec)
+    items = items[:200]
+    fp.parent.mkdir(parents=True, exist_ok=True)
+    fp.write_text(json.dumps(items, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    return rec
+
+
+def map_steer_axis(norm_val: float) -> int:
+    """Map normalized steering value (-1.0..+1.0) to Linux evdev ABS_X (-32768..32767)."""
+    clamped = max(-1.0, min(1.0, float(norm_val)))
+    return int(round(clamped * 32767))
+
+
+def map_pedal_axis(norm_val: float) -> int:
+    """Map normalized pedal value (0.0..1.0) to Linux evdev ABS_Z/ABS_RZ (0..255)."""
+    clamped = max(0.0, min(1.0, float(norm_val)))
+    return int(round(clamped * 255))
+
+
+def parse_kopru_message(raw_text: str) -> dict[str, Any] | None:
+    try:
+        obj = json.loads(raw_text)
+        if isinstance(obj, dict) and isinstance(obj.get("type"), str):
+            return obj
+    except json.JSONDecodeError:
+        pass
+    return None
+
+
+class VirtualInputBridge:
+    """Lazy /dev/uinput virtual Gamepad + Racing Wheel + Touchpad injector."""
+
+    def __init__(self) -> None:
+        self.gamepad_dev = None
+        self.mouse_dev = None
+        self.uinput_error = ""
+        self._init_attempted = False
+        self.last_state: dict[str, Any] = {"steer": 0.0, "throttle": 0.0, "brake": 0.0, "buttons": {}}
+
+    def ensure_devices(self) -> bool:
+        if self._init_attempted:
+            return self.gamepad_dev is not None
+        self._init_attempted = True
+        try:
+            from evdev import AbsInfo, UInput, ecodes as e  # type: ignore
+
+            gp_caps = {
+                e.EV_KEY: [
+                    e.BTN_SOUTH, e.BTN_EAST, e.BTN_NORTH, e.BTN_WEST,
+                    e.BTN_TL, e.BTN_TR, e.BTN_SELECT, e.BTN_START,
+                    e.BTN_THUMBL, e.BTN_THUMBR,
+                ],
+                e.EV_ABS: [
+                    (e.ABS_X, AbsInfo(value=0, min=-32768, max=32767, fuzz=16, flat=128, resolution=0)),
+                    (e.ABS_Y, AbsInfo(value=0, min=-32768, max=32767, fuzz=16, flat=128, resolution=0)),
+                    (e.ABS_RX, AbsInfo(value=0, min=-32768, max=32767, fuzz=16, flat=128, resolution=0)),
+                    (e.ABS_RY, AbsInfo(value=0, min=-32768, max=32767, fuzz=16, flat=128, resolution=0)),
+                    (e.ABS_Z, AbsInfo(value=0, min=0, max=255, fuzz=0, flat=0, resolution=0)),
+                    (e.ABS_RZ, AbsInfo(value=0, min=0, max=255, fuzz=0, flat=0, resolution=0)),
+                    (e.ABS_HAT0X, AbsInfo(value=0, min=-1, max=1, fuzz=0, flat=0, resolution=0)),
+                    (e.ABS_HAT0Y, AbsInfo(value=0, min=-1, max=1, fuzz=0, flat=0, resolution=0)),
+                ],
+            }
+            self.gamepad_dev = UInput(gp_caps, name="BörüKöprü Sanal Direksiyon & Gamepad", vendor=0x1209, product=0xB020)
+
+            mouse_caps = {
+                e.EV_KEY: [e.BTN_LEFT, e.BTN_RIGHT, e.BTN_MIDDLE],
+                e.EV_REL: [e.REL_X, e.REL_Y, e.REL_WHEEL],
+            }
+            self.mouse_dev = UInput(mouse_caps, name="BörüKöprü Sanal Touchpad", vendor=0x1209, product=0xB021)
+            return True
+        except Exception as exc:
+            self.uinput_error = str(exc)
+            return False
+
+    def handle_gamepad(self, msg: dict[str, Any]) -> None:
+        steer = float(msg.get("steer", msg.get("lx", 0.0)))
+        ly = float(msg.get("ly", 0.0))
+        rx = float(msg.get("rx", 0.0))
+        ry = float(msg.get("ry", 0.0))
+        throttle = float(msg.get("throttle", msg.get("rt", 0.0)))
+        brake = float(msg.get("brake", msg.get("lt", 0.0)))
+        buttons = msg.get("buttons") or {}
+
+        self.last_state = {
+            "steer": round(steer, 3),
+            "throttle": round(throttle, 3),
+            "brake": round(brake, 3),
+            "buttons": buttons,
+            "uinput_ready": self.gamepad_dev is not None,
+            "uinput_error": self.uinput_error,
+        }
+        try:
+            runtime_dir().mkdir(parents=True, exist_ok=True)
+            controller_state_path().write_text(json.dumps(self.last_state), encoding="utf-8")
+        except OSError:
+            pass
+
+        if not self.ensure_devices() or self.gamepad_dev is None:
+            return
+        try:
+            from evdev import ecodes as e  # type: ignore
+
+            self.gamepad_dev.write(e.EV_ABS, e.ABS_X, map_steer_axis(steer))
+            self.gamepad_dev.write(e.EV_ABS, e.ABS_Y, map_steer_axis(ly))
+            self.gamepad_dev.write(e.EV_ABS, e.ABS_RX, map_steer_axis(rx))
+            self.gamepad_dev.write(e.EV_ABS, e.ABS_RY, map_steer_axis(ry))
+            self.gamepad_dev.write(e.EV_ABS, e.ABS_Z, map_pedal_axis(brake))
+            self.gamepad_dev.write(e.EV_ABS, e.ABS_RZ, map_pedal_axis(throttle))
+            self.gamepad_dev.write(e.EV_ABS, e.ABS_HAT0X, int(msg.get("hat_x", 0)))
+            self.gamepad_dev.write(e.EV_ABS, e.ABS_HAT0Y, int(msg.get("hat_y", 0)))
+            btn_map = {
+                "a": e.BTN_SOUTH, "b": e.BTN_EAST, "x": e.BTN_NORTH, "y": e.BTN_WEST,
+                "lb": e.BTN_TL, "rb": e.BTN_TR, "select": e.BTN_SELECT, "start": e.BTN_START,
+            }
+            for k, code in btn_map.items():
+                if k in buttons:
+                    self.gamepad_dev.write(e.EV_KEY, code, 1 if buttons[k] else 0)
+            self.gamepad_dev.syn()
+        except Exception:
+            pass
+
+    def handle_touchpad(self, msg: dict[str, Any]) -> None:
+        if not self.ensure_devices() or self.mouse_dev is None:
+            return
+        try:
+            from evdev import ecodes as e  # type: ignore
+
+            dx = int(round(float(msg.get("dx", 0))))
+            dy = int(round(float(msg.get("dy", 0))))
+            wheel = int(round(float(msg.get("wheel", 0))))
+            if dx:
+                self.mouse_dev.write(e.EV_REL, e.REL_X, dx)
+            if dy:
+                self.mouse_dev.write(e.EV_REL, e.REL_Y, dy)
+            if wheel:
+                self.mouse_dev.write(e.EV_REL, e.REL_WHEEL, wheel)
+            click = str(msg.get("click") or "")
+            if click == "left":
+                self.mouse_dev.write(e.EV_KEY, e.BTN_LEFT, 1)
+                self.mouse_dev.syn()
+                self.mouse_dev.write(e.EV_KEY, e.BTN_LEFT, 0)
+            elif click == "right":
+                self.mouse_dev.write(e.EV_KEY, e.BTN_RIGHT, 1)
+                self.mouse_dev.syn()
+                self.mouse_dev.write(e.EV_KEY, e.BTN_RIGHT, 0)
+            self.mouse_dev.syn()
+        except Exception:
+            pass
+
+    def close(self) -> None:
+        for d in (self.gamepad_dev, self.mouse_dev):
+            if d is not None:
+                try:
+                    d.close()
+                except Exception:
+                    pass
+
+
+def forward_to_overlay(msg: dict[str, Any]) -> None:
+    """Send live drawing / stylus hover / clear message to boru-kopru-overlay Unix socket."""
+    sp = overlay_sock_path()
+    if not sp.exists():
+        return
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as s:
+            s.sendto((json.dumps(msg, ensure_ascii=False) + "\n").encode("utf-8"), str(sp))
+    except OSError:
+        pass
+
+
+async def serve_daemon(http_port: int, udp_port: int) -> int:
+    from aiohttp import web  # type: ignore
+
+    pin = get_or_create_pin()
+    uinput_bridge = VirtualInputBridge()
+    ws_clients: set[web.WebSocketResponse] = set()
+    last_clip = ""
+    mdns_proc: subprocess.Popen[bytes] | None = None
+
+    if shutil.which("avahi-publish-service"):
+        try:
+            mdns_proc = subprocess.Popen(
+                ["avahi-publish-service", f"BoruKopru ({socket.gethostname()})", "_borukopru._tcp", str(http_port), f"udp={udp_port}"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+        except OSError:
+            mdns_proc = None
+
+    async def broadcast_ws(payload: dict[str, Any], exclude: web.WebSocketResponse | None = None) -> None:
+        raw = json.dumps(payload, ensure_ascii=False)
+        for ws in list(ws_clients):
+            if ws is exclude:
+                continue
+            try:
+                await ws.send_str(raw)
+            except Exception:
+                ws_clients.discard(ws)
+
+    async def handle_info(_req: web.Request) -> web.Response:
+        ip = detect_lan_ip()
+        apk_ok = APK_SYSTEM_PATH.is_file()
+        return web.json_response(
+            {
+                "host": ip,
+                "http_port": http_port,
+                "udp_port": udp_port,
+                "pin": pin,
+                "paired_clients": len(ws_clients),
+                "apk_available": apk_ok,
+                "apk_size": APK_SYSTEM_PATH.stat().st_size if apk_ok else 0,
+                "pairing_uri": build_pairing_uri(ip, http_port, udp_port, pin),
+                "apk_url": build_apk_url(ip, http_port),
+            }
+        )
+
+    async def handle_apk(_req: web.Request) -> web.StreamResponse:
+        if not APK_SYSTEM_PATH.is_file():
+            return web.Response(status=404, text="boru-kopru.apk henüz bulunamadı")
+        return web.FileResponse(
+            APK_SYSTEM_PATH,
+            headers={
+                "Content-Type": "application/vnd.android.package-archive",
+                "Content-Disposition": 'attachment; filename="boru-kopru.apk"',
+            },
+        )
+
+    async def handle_archive(_req: web.Request) -> web.Response:
+        return web.json_response({"items": load_archive()})
+
+    async def handle_upload(req: web.Request) -> web.Response:
+        if req.headers.get("X-Boru-Pin", "") != pin and req.query.get("pin", "") != pin:
+            return web.json_response({"ok": False, "error": "Geçersiz PIN"}, status=401)
+        dest_root = receive_dir()
+        dest_root.mkdir(parents=True, exist_ok=True)
+        fname = "aktarim.bin"
+        content = b""
+        if req.content_type.startswith("multipart/"):
+            reader = await req.multipart()
+            while True:
+                part = await reader.next()
+                if part is None:
+                    break
+                if part.name == "file":
+                    fname = Path(part.filename or "dosya.bin").name
+                    content = await part.read(decode=False)
+                    break
+        else:
+            fname = Path(req.query.get("filename", "dosya.bin")).name
+            content = await req.read()
+        target = dest_root / fname
+        cnt = 1
+        while target.exists():
+            target = dest_root / f"{Path(fname).stem}_{cnt}{Path(fname).suffix}"
+            cnt += 1
+        target.write_bytes(content)
+        send_to_borudrop(paths=[target], source="boru-kopru")
+        rec = append_archive_record(target.name, "file", len(content), str(target), "phone->pc")
+        await broadcast_ws({"type": "archive_update", "item": rec})
+        return web.json_response({"ok": True, "item": rec})
+
+    async def handle_file_download(req: web.Request) -> web.StreamResponse:
+        fid = req.match_info.get("file_id", "")
+        for it in load_archive():
+            if it.get("id") == fid and it.get("path") and Path(it["path"]).is_file():
+                return web.FileResponse(Path(it["path"]))
+        return web.Response(status=404, text="Dosya bulunamadı")
+
+    async def handle_clipboard_post(req: web.Request) -> web.Response:
+        nonlocal last_clip
+        if req.headers.get("X-Boru-Pin", "") != pin and req.query.get("pin", "") != pin:
+            return web.json_response({"ok": False, "error": "Geçersiz PIN"}, status=401)
+        data = await req.json()
+        txt = str(data.get("text") or "")
+        if txt:
+            last_clip = txt
+            copy_to_clipboard(txt)
+            send_to_borudrop(text=txt, source="boru-kopru")
+            append_archive_record(txt[:48], "clipboard", len(txt.encode("utf-8")), "", "phone->pc")
+            await broadcast_ws({"type": "clipboard", "text": txt})
+        return web.json_response({"ok": True})
+
+    async def handle_clipboard_get(_req: web.Request) -> web.Response:
+        rc, out, _ = run_cmd(["wl-paste", "--no-newline"], timeout=2.0)
+        return web.json_response({"text": out if rc == 0 else last_clip})
+
+    async def handle_ws(req: web.Request) -> web.WebSocketResponse:
+        nonlocal last_clip
+        ws = web.WebSocketResponse(heartbeat=20.0)
+        await ws.prepare(req)
+        authed = req.query.get("pin", "") == pin
+        if authed:
+            ws_clients.add(ws)
+            await ws.send_json({"type": "paired", "ok": True, "archive": load_archive()[:30]})
+
+        try:
+            async for ws_msg in ws:
+                if ws_msg.type != web.WSMsgType.TEXT:
+                    continue
+                msg = parse_kopru_message(ws_msg.data)
+                if not msg:
+                    continue
+                mtype = msg["type"]
+                if not authed:
+                    if mtype == "pair" and str(msg.get("pin") or "") == pin:
+                        authed = True
+                        ws_clients.add(ws)
+                        await ws.send_json({"type": "paired", "ok": True, "archive": load_archive()[:30]})
+                    else:
+                        await ws.send_json({"type": "error", "error": "Geçersiz PIN"})
+                    continue
+
+                if mtype == "clipboard_set":
+                    txt = str(msg.get("text") or "")
+                    if txt:
+                        last_clip = txt
+                        copy_to_clipboard(txt)
+                        send_to_borudrop(text=txt, source="boru-kopru")
+                        append_archive_record(txt[:48], "clipboard", len(txt.encode("utf-8")), "", "phone->pc")
+                        await broadcast_ws({"type": "clipboard", "text": txt}, exclude=ws)
+                elif mtype == "clipboard_get":
+                    rc, out, _ = run_cmd(["wl-paste", "--no-newline"], timeout=2.0)
+                    await ws.send_json({"type": "clipboard", "text": out if rc == 0 else last_clip})
+                elif mtype in ("stroke_start", "stroke_point", "stroke_end", "hover", "clear", "undo", "set_mode", "set_scroll_sync"):
+                    forward_to_overlay(msg)
+                    await broadcast_ws(msg, exclude=ws)
+                elif mtype in ("touchpad_move", "touchpad_click", "touchpad_scroll"):
+                    uinput_bridge.handle_touchpad(msg)
+                elif mtype in ("gamepad", "gyro"):
+                    uinput_bridge.handle_gamepad(msg)
+        finally:
+            ws_clients.discard(ws)
+        return ws
+
+    class _UdpProtocol(asyncio.DatagramProtocol):
+        def datagram_received(self, data: bytes, _addr: Any) -> None:
+            msg = parse_kopru_message(data.decode("utf-8", errors="ignore"))
+            if not msg or str(msg.get("pin") or "") != pin:
+                return
+            mtype = msg["type"]
+            if mtype in ("gamepad", "gyro"):
+                uinput_bridge.handle_gamepad(msg)
+            elif mtype in ("touchpad_move", "touchpad_click", "touchpad_scroll"):
+                uinput_bridge.handle_touchpad(msg)
+            elif mtype in ("stroke_start", "stroke_point", "stroke_end", "hover", "clear", "undo"):
+                forward_to_overlay(msg)
+
+    async def clipboard_watcher() -> None:
+        nonlocal last_clip
+        while True:
+            await asyncio.sleep(2.0)
+            if ws_clients and shutil.which("wl-paste"):
+                rc, out, _ = run_cmd(["wl-paste", "--no-newline"], timeout=1.5)
+                if rc == 0 and out and out != last_clip:
+                    last_clip = out
+                    await broadcast_ws({"type": "clipboard", "text": out})
+
+    app = web.Application(client_max_size=256 * 1024 * 1024)
+    app.router.add_get("/api/info", handle_info)
+    app.router.add_get("/download/boru-kopru.apk", handle_apk)
+    app.router.add_get("/api/archive", handle_archive)
+    app.router.add_post("/api/upload", handle_upload)
+    app.router.add_get("/api/files/{file_id}", handle_file_download)
+    app.router.add_post("/api/clipboard", handle_clipboard_post)
+    app.router.add_get("/api/clipboard", handle_clipboard_get)
+    app.router.add_get("/ws", handle_ws)
+
+    runner = web.AppRunner(app)
+    await runner.setup()
+    site = web.TCPSite(runner, "0.0.0.0", http_port)
+    await site.start()
+
+    loop = asyncio.get_running_loop()
+    udp_transport, _ = await loop.create_datagram_endpoint(_UdpProtocol, local_addr=("0.0.0.0", udp_port))
+    watch_task = asyncio.create_task(clipboard_watcher())
+    print(f"[boru-koprud] Dinleniyor -> HTTP/WS :{http_port}, UDP :{udp_port}, PIN={pin}")
+    try:
+        while True:
+            await asyncio.sleep(3600)
+    except (asyncio.CancelledError, KeyboardInterrupt):
+        pass
+    finally:
+        watch_task.cancel()
+        udp_transport.close()
+        await runner.cleanup()
+        uinput_bridge.close()
+        if mdns_proc and mdns_proc.poll() is None:
+            mdns_proc.terminate()
+    return 0
+
+
+def run_self_check() -> int:
+    assert map_steer_axis(-1.0) == -32767
+    assert map_steer_axis(0.0) == 0
+    assert map_steer_axis(1.5) == 32767
+    assert map_pedal_axis(0.5) == 128
+    assert parse_kopru_message('{"type":"gyro","steer":0.25}')["steer"] == 0.25
+    assert parse_kopru_message("invalid") is None
+    assert "borukopru://10.0.0.2:8765?pin=123456&udp=8766" == build_pairing_uri("10.0.0.2", 8765, 8766, "123456")
+    with tempfile.TemporaryDirectory() as td:
+        ap = Path(td) / "archive.json"
+        rec = append_archive_record("foto.jpg", "file", 1024, "/tmp/foto.jpg", "phone->pc", ap)
+        assert rec["name"] == "foto.jpg" and len(load_archive(ap)) == 1
+    print("[boru-koprud] self-check OK")
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(prog="boru-koprud", description="BörüKöprü Arka Plan PC Motoru")
+    p.add_argument("--port", type=int, default=DEFAULT_HTTP_PORT, help="HTTP/WebSocket portu")
+    p.add_argument("--udp-port", type=int, default=DEFAULT_UDP_PORT, help="Düşük gecikmeli UDP portu")
+    p.add_argument("--check", action="store_true", help="Protokol ve uinput eksen duman testi çalıştır")
+    return p
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv if argv is not None else sys.argv[1:])
+    if args.check:
+        return run_self_check()
+    return asyncio.run(serve_daemon(args.port, args.udp_port))
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

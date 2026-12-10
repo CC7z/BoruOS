@@ -1,0 +1,401 @@
+#!/usr/bin/env python3
+"""boru-kopru - BörüKöprü Kontrol Merkezi: QR Eşleştirme/APK, Ortak Pano/Arşiv, Ekran Çizimi & Direksiyon."""
+
+from __future__ import annotations
+
+import argparse
+import importlib.machinery
+import importlib.util
+import json
+import os
+import sys
+import tempfile
+from pathlib import Path
+from typing import Any
+
+_LIB_CANDIDATES = [
+    str(Path(__file__).resolve().parent.parent.parent / "lib" / "boru-os"),
+    "/usr/lib/boru-os",
+]
+for _cand in _LIB_CANDIDATES:
+    if Path(_cand).is_dir() and _cand not in sys.path:
+        sys.path.insert(0, _cand)
+
+from boru_ui.helpers import check_gtk4_available, copy_to_clipboard, run_cmd, run_json_cmd, spawn_detached  # noqa: E402
+
+
+def _load_koprud():
+    for cand in (Path(__file__).resolve().with_name("boru-koprud"), Path("/usr/local/bin/boru-koprud")):
+        if cand.is_file():
+            loader = importlib.machinery.SourceFileLoader("boru_koprud_mod", str(cand))
+            spec = importlib.util.spec_from_loader(loader.name, loader)
+            if spec and spec.loader:
+                mod = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(mod)
+                return mod
+    raise RuntimeError("boru-koprud modülü bulunamadı")
+
+
+def generate_qr_png(data: str, out_png: Path) -> bool:
+    try:
+        import qrcode  # type: ignore
+
+        qr = qrcode.QRCode(border=2, box_size=6)
+        qr.add_data(data)
+        qr.make(fit=True)
+        img = qr.make_image(fill_color="#2B3033", back_color="#FAF4EC")
+        img.save(str(out_png))
+        return out_png.is_file()
+    except Exception:
+        return False
+
+
+def launch_gui(pair_uri: str | None = None) -> int:
+    ok, msg = check_gtk4_available()
+    if not ok:
+        print(f"[boru-kopru] Hata: {msg}", file=sys.stderr)
+        return 1
+
+    kd = _load_koprud()
+
+    import gi  # type: ignore
+
+    gi.require_version("Gtk", "4.0")
+    from gi.repository import GLib, Gtk  # type: ignore
+    from boru_ui.widgets import (  # noqa: E402
+        clear_container,
+        make_badge,
+        make_button,
+        make_card,
+        make_empty_state,
+        make_heading,
+        make_kv_row,
+        make_muted_label,
+    )
+    from boru_ui.window import BoruApplication, BoruWindow  # noqa: E402
+
+    class KopruWindow(BoruWindow):
+        def __init__(self, app: Gtk.Application, init_pair: str | None) -> None:
+            super().__init__(app, title="BörüKöprü", subtitle="PC ↔ Android Köprüsü", width=1120, height=740)
+            self.http_port = kd.DEFAULT_HTTP_PORT
+            self.udp_port = kd.DEFAULT_UDP_PORT
+            self.click_through = True
+            self.scroll_sync = True
+            self._build_ui()
+            self._refresh_all()
+            if init_pair:
+                self.show_toast(f"Eşleştirme URI: {init_pair}", "info")
+            GLib.timeout_add(1500, self._tick)
+
+        def _build_ui(self) -> None:
+            root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+
+            nav = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+            nav.add_css_class("boru-toolbar")
+            self.tab_btns: dict[str, Gtk.Button] = {}
+            for k, lbl in (
+                ("pair", "Eşleştirme & APK Kurulumu"),
+                ("sync", "Ortak Pano & Aktarım Arşivi"),
+                ("draw", "Canlı Ekran Çizimi & Kaydırma"),
+                ("ctrl", "Oyun Kontrolcüsü & Direksiyon"),
+            ):
+                b = make_button(lbl, "default", lambda _b, key=k: self._switch(key))
+                b.add_css_class("boru-tab")
+                self.tab_btns[k] = b
+                nav.append(b)
+            sp = Gtk.Box()
+            sp.set_hexpand(True)
+            nav.append(sp)
+            nav.append(make_button("Servisi Başlat (boru-koprud)", "ok", lambda _b: self._start_daemon()))
+            root.append(nav)
+
+            self.stack = Gtk.Stack()
+            self.stack.set_vexpand(True)
+            self.stack.add_named(self._build_pair_tab(), "pair")
+            self.stack.add_named(self._build_sync_tab(), "sync")
+            self.stack.add_named(self._build_draw_tab(), "draw")
+            self.stack.add_named(self._build_ctrl_tab(), "ctrl")
+            root.append(self.stack)
+
+            self.set_body(root)
+            self._switch("pair")
+
+        def _switch(self, key: str) -> None:
+            self.stack.set_visible_child_name(key)
+            for k, b in self.tab_btns.items():
+                if k == key:
+                    b.add_css_class("boru-tab-active")
+                else:
+                    b.remove_css_class("boru-tab-active")
+
+        def _build_pair_tab(self) -> Gtk.Widget:
+            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+            box.set_margin_start(14)
+            box.set_margin_end(14)
+            box.set_margin_top(14)
+            box.set_margin_bottom(14)
+
+            info_card, self.pair_info_box = make_card("Yerel Ağ (Wi-Fi / mDNS) & Eşleştirme Bilgileri")
+            box.append(info_card)
+
+            qrs = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=14)
+            q1, q1_in = make_card("1. BörüKöprü Eşleştirme QR Kodu")
+            q1.set_hexpand(True)
+            self.qr_pair_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+            q1_in.append(self.qr_pair_box)
+
+            q2, q2_in = make_card("2. Android APK Wi-Fi Kurulum QR (boru-kopru.apk)")
+            q2.set_hexpand(True)
+            self.qr_apk_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+            q2_in.append(self.qr_apk_box)
+
+            qrs.append(q1)
+            qrs.append(q2)
+            box.append(qrs)
+            return box
+
+        def _build_sync_tab(self) -> Gtk.Widget:
+            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+            box.set_margin_start(14)
+            box.set_margin_end(14)
+            box.set_margin_top(14)
+            box.set_margin_bottom(14)
+
+            bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+            self.clip_entry = Gtk.Entry()
+            self.clip_entry.set_placeholder_text("Telefona pano metni gönder...")
+            self.clip_entry.set_hexpand(True)
+            bar.append(self.clip_entry)
+            bar.append(make_button("Panoya Gönder", "primary", lambda _b: self._send_clip()))
+            bar.append(make_button("Dosya Gönder...", "default", lambda _b: self._send_file()))
+            bar.append(make_button("Arşivi Yenile", "flat", lambda _b: self._refresh_archive()))
+            box.append(bar)
+
+            box.append(make_heading("Aktarım Arşivi (~/BoruDrop/BoruKopru)"))
+            sc = Gtk.ScrolledWindow()
+            sc.set_vexpand(True)
+            self.arch_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+            sc.set_child(self.arch_box)
+            box.append(sc)
+            return box
+
+        def _build_draw_tab(self) -> Gtk.Widget:
+            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+            box.set_margin_start(14)
+            box.set_margin_end(14)
+            box.set_margin_top(14)
+            box.set_margin_bottom(14)
+
+            card, cin = make_card("Şeffaf Ekran Üzeri Canlı Çizim Katmanı (boru-kopru-overlay)")
+            row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+            row.append(make_button("Çizim Katmanını Başlat", "ok", lambda _b: self._start_overlay()))
+            row.append(make_button("Katmanı Kapat", "danger", lambda _b: run_cmd(["pkill", "-f", "boru-kopru-overlay"], timeout=2.0)))
+            row.append(make_button("Çizimleri Temizle", "warn", lambda _b: kd.forward_to_overlay({"type": "clear"})))
+            row.append(make_button("Geri Al", "default", lambda _b: kd.forward_to_overlay({"type": "undo"})))
+            cin.append(row)
+
+            trow = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+            trow.append(Gtk.Label(label="Tıklamayı Arkaya Geçir (Click-Through):"))
+            self.ct_sw = Gtk.Switch()
+            self.ct_sw.set_active(True)
+            self.ct_sw.connect("state-set", self._on_ct_toggle)
+            trow.append(self.ct_sw)
+
+            trow.append(Gtk.Label(label="Akıllı Sayfa Kaydırma Takibi:"))
+            self.ss_sw = Gtk.Switch()
+            self.ss_sw.set_active(True)
+            self.ss_sw.connect("state-set", self._on_ss_toggle)
+            trow.append(self.ss_sw)
+            cin.append(trow)
+
+            cin.append(
+                make_muted_label(
+                    "Click-Through etkinken PC fare ve klavyeniz normal çalışmaya devam eder; telefondaki S Pen/dokunmatik çizimler ekrana anlık işlenir ve içerik kaydırıldığında çizimler akıllı kaydırma senkronuyla sayfayı takip eder."
+                )
+            )
+            box.append(card)
+            return box
+
+        def _build_ctrl_tab(self) -> Gtk.Widget:
+            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+            box.set_margin_start(14)
+            box.set_margin_end(14)
+            box.set_margin_top(14)
+            box.set_margin_bottom(14)
+
+            card, cin = make_card("Sanal Oyun Kontrolcüsü & Jiroskop Yarış Direksiyonu (/dev/uinput)")
+            self.uinput_badge = make_badge("uinput Kontrolü", "info")
+            cin.append(self.uinput_badge)
+
+            self.steer_bar = Gtk.ProgressBar()
+            self.steer_bar.set_show_text(True)
+            self.steer_bar.set_text("Direksiyon Açısı: 0.00")
+            self.throt_bar = Gtk.ProgressBar()
+            self.throt_bar.set_show_text(True)
+            self.throt_bar.set_text("Gaz: %0")
+            self.brake_bar = Gtk.ProgressBar()
+            self.brake_bar.set_show_text(True)
+            self.brake_bar.set_text("Fren: %0")
+            cin.append(self.steer_bar)
+            cin.append(self.throt_bar)
+            cin.append(self.brake_bar)
+            box.append(card)
+            return box
+
+        def _start_daemon(self) -> None:
+            run_cmd(["pkill", "-f", "boru-koprud"], timeout=2.0)
+            ok_s, msg_s = spawn_detached(["boru-koprud", "--port", str(self.http_port), "--udp-port", str(self.udp_port)])
+            self.show_toast("boru-koprud başlatıldı." if ok_s else msg_s, "ok" if ok_s else "danger")
+            GLib.timeout_add(600, lambda: (self._refresh_pair(), False)[1])
+
+        def _start_overlay(self) -> None:
+            run_cmd(["pkill", "-f", "boru-kopru-overlay"], timeout=2.0)
+            ok_o, msg_o = spawn_detached(["boru-kopru-overlay"])
+            self.show_toast("Canlı çizim katmanı başlatıldı." if ok_o else msg_o, "ok" if ok_o else "danger")
+
+        def _on_ct_toggle(self, _sw, state: bool) -> bool:
+            self.click_through = bool(state)
+            kd.forward_to_overlay({"type": "set_mode", "click_through": self.click_through})
+            self.show_toast("Click-Through açıldı." if state else "Katman odak/kaydırma moduna geçti.", "info")
+            return False
+
+        def _on_ss_toggle(self, _sw, state: bool) -> bool:
+            self.scroll_sync = bool(state)
+            kd.forward_to_overlay({"type": "set_scroll_sync", "enabled": self.scroll_sync})
+            return False
+
+        def _send_clip(self) -> None:
+            txt = self.clip_entry.get_text().strip()
+            if not txt:
+                return
+            copy_to_clipboard(txt)
+            kd.append_archive_record(txt[:48], "clipboard", len(txt.encode("utf-8")), "", "pc->phone")
+            self._refresh_archive()
+            self.show_toast("Panoya yazıldı ve telefona aktarıldı.", "ok")
+
+        def _send_file(self) -> None:
+            if hasattr(Gtk, "FileDialog"):
+                dlg = Gtk.FileDialog()
+                dlg.set_title("Telefona Paylaşılacak Dosyayı Seç")
+
+                def _done(d, res) -> None:
+                    try:
+                        f = d.open_finish(res)
+                        if f and f.get_path():
+                            p = Path(f.get_path())
+                            kd.append_archive_record(p.name, "file", p.stat().st_size, str(p), "pc->phone")
+                            self._refresh_archive()
+                            self.show_toast(f"Dosya arşive eklendi (telefondan indirilebilir): {p.name}", "ok")
+                    except Exception:
+                        pass
+
+                dlg.open(self, None, _done)
+
+        def _refresh_pair(self) -> None:
+            clear_container(self.pair_info_box)
+            ip = kd.detect_lan_ip()
+            pin = kd.get_or_create_pin()
+            pair_uri = kd.build_pairing_uri(ip, self.http_port, self.udp_port, pin)
+            apk_url = kd.build_apk_url(ip, self.http_port)
+            apk_ok = kd.APK_SYSTEM_PATH.is_file()
+
+            self.pair_info_box.append(make_kv_row("Yerel Ağ IP / Port", f"{ip}:{self.http_port} (UDP {self.udp_port})"))
+            self.pair_info_box.append(make_kv_row("Eşleştirme PIN", pin))
+            self.pair_info_box.append(make_kv_row("mDNS Servis", "_borukopru._tcp.local"))
+            self.pair_info_box.append(
+                make_kv_row("Gömülü Android APK", f"Hazır ({kd.APK_SYSTEM_PATH})" if apk_ok else "ISO derlemesinde gömülecek")
+            )
+
+            tmp_dir = Path(tempfile.gettempdir())
+            p_png = tmp_dir / "boru-kopru-pair-qr.png"
+            a_png = tmp_dir / "boru-kopru-apk-qr.png"
+
+            clear_container(self.qr_pair_box)
+            if generate_qr_png(pair_uri, p_png):
+                pic = Gtk.Picture.new_for_filename(str(p_png))
+                pic.set_size_request(210, 210)
+                pic.set_content_fit(Gtk.ContentFit.CONTAIN)
+                self.qr_pair_box.append(pic)
+            self.qr_pair_box.append(make_kv_row("Eşleştirme URI", pair_uri))
+            self.qr_pair_box.append(make_button("URI Kopyala", "default", lambda _b, u=pair_uri: copy_to_clipboard(u)))
+
+            clear_container(self.qr_apk_box)
+            if generate_qr_png(apk_url, a_png):
+                pic2 = Gtk.Picture.new_for_filename(str(a_png))
+                pic2.set_size_request(210, 210)
+                pic2.set_content_fit(Gtk.ContentFit.CONTAIN)
+                self.qr_apk_box.append(pic2)
+            self.qr_apk_box.append(make_kv_row("APK İndirme URL", apk_url))
+            self.qr_apk_box.append(make_button("URL Kopyala", "default", lambda _b, u=apk_url: copy_to_clipboard(u)))
+
+        def _refresh_archive(self) -> None:
+            clear_container(self.arch_box)
+            items = kd.load_archive()
+            if not items:
+                self.arch_box.append(make_empty_state("Aktarım Arşivi Boş", "Telefondan veya PC'den gönderilen dosyalar ve panolar burada listelenir."))
+                return
+            for it in items[:50]:
+                card, cin = make_card(None, tight=True)
+                row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+                row.append(make_badge(str(it.get("direction") or ""), "info"))
+                row.append(make_heading(str(it.get("name") or "")))
+                row.append(make_badge(str(it.get("size_human") or ""), "neutral"))
+                sp = Gtk.Box()
+                sp.set_hexpand(True)
+                row.append(sp)
+                if it.get("path") and Path(it["path"]).is_file():
+                    row.append(make_button("Klasörlerde Aç", "default", lambda _b, p=str(Path(it["path"]).parent): spawn_detached(["boru-files", p])))
+                cin.append(row)
+                self.arch_box.append(card)
+
+        def _refresh_all(self) -> None:
+            self._refresh_pair()
+            self._refresh_archive()
+
+        def _tick(self) -> bool:
+            st_p = kd.controller_state_path()
+            if st_p.is_file():
+                try:
+                    st = json.loads(st_p.read_text(encoding="utf-8"))
+                    steer = float(st.get("steer", 0.0))
+                    throt = float(st.get("throttle", 0.0))
+                    brake = float(st.get("brake", 0.0))
+                    self.steer_bar.set_fraction(max(0.0, min(1.0, (steer + 1.0) / 2.0)))
+                    self.steer_bar.set_text(f"Direksiyon Ekseni: {steer:+.2f}")
+                    self.throt_bar.set_fraction(max(0.0, min(1.0, throt)))
+                    self.throt_bar.set_text(f"Gaz: %{int(throt * 100)}")
+                    self.brake_bar.set_fraction(max(0.0, min(1.0, brake)))
+                    self.brake_bar.set_text(f"Fren: %{int(brake * 100)}")
+                    self.uinput_badge.set_label("/dev/uinput Aktif" if st.get("uinput_ready") else f"uinput: {st.get('uinput_error') or 'hazır'}")
+                except Exception:
+                    pass
+            return True
+
+    app = BoruApplication("kopru")
+    app.connect("activate", lambda a: KopruWindow(a, pair_uri).present())
+    return int(app.run([]))
+
+
+def run_self_check() -> int:
+    kd = _load_koprud()
+    assert kd.run_self_check() == 0
+    print("[boru-kopru] self-check OK")
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(prog="boru-kopru", description="BörüKöprü: PC ↔ Android Köprü Merkezi")
+    p.add_argument("--pair", default=None, help="Eşleştirme URI'si")
+    p.add_argument("--check", action="store_true", help="GTK4 başlatmadan duman testi çalıştır")
+    return p
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv if argv is not None else sys.argv[1:])
+    if args.check:
+        return run_self_check()
+    return launch_gui(args.pair)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -1,0 +1,10 @@
+[Desktop Entry]
+Name=BörüSözlük
+Comment=Hızlı EN-TR Sözlük ve Seçili Metin Çeviri Kapsülü (Super+T)
+Exec=/usr/local/bin/boru-sozluk
+Icon=accessories-dictionary
+Terminal=false
+Type=Application
+Categories=Utility;Dictionary;
+StartupWMClass=org.boruos.sozluk
+Keywords=sozluk;ceviri;english;turkce;translate;

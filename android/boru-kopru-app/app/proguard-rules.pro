@@ -1,0 +1,2 @@
+-keep class com.boruos.kopru.** { *; }
+-dontwarn okio.**

@@ -1,0 +1,203 @@
+#!/usr/bin/env python3
+"""boru-golge - Gölge: Son 1 Dakika Anlık Oyun & Geliştirici Klibi (GTK4)."""
+
+from __future__ import annotations
+
+import argparse
+import importlib.machinery
+import importlib.util
+import sys
+from pathlib import Path
+
+_LIB_CANDIDATES = [
+    str(Path(__file__).resolve().parent.parent.parent / "lib" / "boru-os"),
+    "/usr/lib/boru-os",
+]
+for _cand in _LIB_CANDIDATES:
+    if Path(_cand).is_dir() and _cand not in sys.path:
+        sys.path.insert(0, _cand)
+
+from boru_ui.helpers import check_gtk4_available, format_bytes, run_cmd, send_to_borudrop, spawn_detached  # noqa: E402
+
+
+def _load_golged():
+    for cand in (Path(__file__).resolve().with_name("boru-golged"), Path("/usr/local/bin/boru-golged")):
+        if cand.is_file():
+            loader = importlib.machinery.SourceFileLoader("boru_golged_mod", str(cand))
+            spec = importlib.util.spec_from_loader(loader.name, loader)
+            if spec and spec.loader:
+                mod = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(mod)
+                return mod
+    raise RuntimeError("boru-golged modülü bulunamadı")
+
+
+def launch_gui() -> int:
+    ok, msg = check_gtk4_available()
+    if not ok:
+        print(f"[boru-golge] Hata: {msg}", file=sys.stderr)
+        return 1
+
+    gd = _load_golged()
+
+    import gi  # type: ignore
+
+    gi.require_version("Gtk", "4.0")
+    from gi.repository import GLib, Gtk  # type: ignore
+    from boru_ui.widgets import (  # noqa: E402
+        clear_container,
+        make_badge,
+        make_button,
+        make_card,
+        make_empty_state,
+        make_heading,
+        make_kv_row,
+    )
+    from boru_ui.window import BoruApplication, BoruWindow  # noqa: E402
+
+    class GolgeWindow(BoruWindow):
+        def __init__(self, app: Gtk.Application) -> None:
+            super().__init__(app, title="Gölge", subtitle="Son 60 Saniye Anlık Klip", width=1000, height=660)
+            self.cfg = gd.load_config()
+            self._build_ui()
+            self._refresh_status()
+            self._refresh_clips()
+            GLib.timeout_add(3000, self._tick)
+
+        def _build_ui(self) -> None:
+            root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+            root.set_margin_start(14)
+            root.set_margin_end(14)
+            root.set_margin_top(14)
+            root.set_margin_bottom(14)
+
+            scard, sin = make_card("Döngüsel RAM Tamponu & Donanım Kodlayıcı")
+            row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+            self.st_badge = make_badge("DURUM", "neutral")
+            self.enc_badge = make_badge("KODLAYICI", "info")
+            row.append(self.st_badge)
+            row.append(self.enc_badge)
+            sp = Gtk.Box()
+            sp.set_hexpand(True)
+            row.append(sp)
+            row.append(make_button("Tamponu Başlat", "ok", lambda _b: self._start_buffer()))
+            row.append(make_button("Tamponu Durdur", "danger", lambda _b: self._stop_buffer()))
+            row.append(make_button("Son 60 Saniyeyi Kaydet (Alt+F10)", "primary", lambda _b: self._save_now()))
+            sin.append(row)
+
+            crow = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+            crow.append(Gtk.Label(label="Tampon Süresi (sn):"))
+            self.dur_spin = Gtk.SpinButton.new_with_range(15, 300, 15)
+            self.dur_spin.set_value(int(self.cfg["duration_seconds"]))
+            crow.append(self.dur_spin)
+            crow.append(Gtk.Label(label="FPS:"))
+            self.fps_spin = Gtk.SpinButton.new_with_range(30, 120, 15)
+            self.fps_spin.set_value(int(self.cfg["fps"]))
+            crow.append(self.fps_spin)
+            self.audio_chk = Gtk.CheckButton(label="Sistem Sesi Dahil")
+            self.audio_chk.set_active(bool(self.cfg.get("audio", True)))
+            crow.append(self.audio_chk)
+            crow.append(make_button("Ayarları Kaydet", "default", lambda _b: self._save_cfg()))
+            sin.append(crow)
+            root.append(scard)
+
+            hdr = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+            hdr.append(make_heading("Kaydedilen Gölge Klipleri (~/Videos/BoruGolge)"))
+            hsp = Gtk.Box()
+            hsp.set_hexpand(True)
+            hdr.append(hsp)
+            hdr.append(make_button("Klasörü Aç", "default", lambda _b: spawn_detached(["boru-files", str(gd.videos_dir())])))
+            hdr.append(make_button("Yenile", "flat", lambda _b: self._refresh_clips()))
+            root.append(hdr)
+
+            sc = Gtk.ScrolledWindow()
+            sc.set_vexpand(True)
+            self.clips_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+            sc.set_child(self.clips_box)
+            root.append(sc)
+            self.set_body(root)
+
+        def _tick(self) -> bool:
+            self._refresh_status()
+            return True
+
+        def _refresh_status(self) -> None:
+            enc, _ = gd.select_hw_encoder(self.cfg.get("encoder", "auto"))
+            self.enc_badge.set_label(f"Kodlayıcı: {enc}")
+            segs = list(gd.segments_dir().glob("seg_*.ts")) if gd.segments_dir().is_dir() else []
+            running = gd.pid_file_path().is_file()
+            self.st_badge.set_label(f"Aktif • {len(segs)} segment" if running else "Beklemede")
+
+        def _start_buffer(self) -> None:
+            run_cmd(["pkill", "-f", "boru-golged"], timeout=2.0)
+            ok_s, msg_s = spawn_detached(["boru-golged", "run"])
+            self.show_toast("Gölge tamponu başlatıldı." if ok_s else msg_s, "ok" if ok_s else "danger")
+            GLib.timeout_add(600, lambda: (self._refresh_status(), False)[1])
+
+        def _stop_buffer(self) -> None:
+            run_cmd(["pkill", "-f", "boru-golged"], timeout=3.0)
+            self.show_toast("Gölge tamponu durduruldu.", "info")
+            self._refresh_status()
+
+        def _save_now(self) -> None:
+            ok_c, _p, msg_c = gd.save_replay_clip(self.cfg)
+            self.show_toast(msg_c, "ok" if ok_c else "warn")
+            self._refresh_clips()
+
+        def _save_cfg(self) -> None:
+            self.cfg["duration_seconds"] = int(self.dur_spin.get_value())
+            self.cfg["fps"] = int(self.fps_spin.get_value())
+            self.cfg["audio"] = self.audio_chk.get_active()
+            gd.save_config(self.cfg)
+            self.show_toast("Gölge yapılandırması kaydedildi.", "ok")
+
+        def _refresh_clips(self) -> None:
+            clear_container(self.clips_box)
+            vdir = gd.videos_dir()
+            clips = sorted(vdir.glob("*.mp4"), reverse=True) if vdir.is_dir() else []
+            if not clips:
+                self.clips_box.append(make_empty_state("Henüz Kaydedilmiş Klip Yok", "Tamponu başlatın ve Alt+F10 veya Super+Shift+R ile son 60 saniyeyi yakalayın."))
+                return
+            for clip in clips[:40]:
+                card, cin = make_card(None, tight=True)
+                row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+                row.append(make_kv_row(clip.name, format_bytes(clip.stat().st_size)))
+                sp = Gtk.Box()
+                sp.set_hexpand(True)
+                row.append(sp)
+                row.append(make_button("KurtGözü ile İzle", "default", lambda _b, c=clip: spawn_detached(["boru-kurtgozu", str(c)])))
+                row.append(make_button("BörüDrop'a At", "primary", lambda _b, c=clip: self._drop_clip(c)))
+                cin.append(row)
+                self.clips_box.append(card)
+
+        def _drop_clip(self, clip: Path) -> None:
+            ok_d, msg_d = send_to_borudrop(paths=[clip], source="boru-golge")
+            self.show_toast(msg_d, "ok" if ok_d else "danger")
+
+    app = BoruApplication("golge")
+    app.connect("activate", lambda a: GolgeWindow(a).present())
+    return int(app.run([]))
+
+
+def run_self_check() -> int:
+    gd = _load_golged()
+    assert gd.run_self_check() == 0
+    print("[boru-golge] self-check OK")
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(prog="boru-golge", description="Gölge: Son 60 Saniye Oyun & Geliştirici Klip Yöneticisi")
+    p.add_argument("--check", action="store_true", help="GTK4 başlatmadan duman testi çalıştır")
+    return p
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv if argv is not None else sys.argv[1:])
+    if args.check:
+        return run_self_check()
+    return launch_gui()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

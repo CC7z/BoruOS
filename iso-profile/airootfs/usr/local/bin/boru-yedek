@@ -1,0 +1,235 @@
+#!/usr/bin/env python3
+"""boru-yedek - BörüYedek: Btrfs Sistem İmajı, Anlık Görüntü (Snapshot) ve Geri Dönüş Yöneticisi."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import shutil
+import sys
+import tempfile
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+
+_LIB_CANDIDATES = [
+    str(Path(__file__).resolve().parent.parent.parent / "lib" / "boru-os"),
+    "/usr/lib/boru-os",
+]
+for _cand in _LIB_CANDIDATES:
+    if Path(_cand).is_dir() and _cand not in sys.path:
+        sys.path.insert(0, _cand)
+
+from boru_ui.helpers import check_gtk4_available, format_bytes, run_cmd  # noqa: E402
+
+SNAPSHOT_ROOT = Path(os.environ.get("BORU_SNAPSHOT_ROOT", "/.snapshots"))
+
+
+def schedule_file_path() -> Path:
+    return Path(os.environ.get("XDG_CONFIG_HOME") or (Path.home() / ".config")) / "boru-os" / "yedek-schedule.json"
+
+
+def load_schedule(path: Path | None = None) -> dict[str, Any]:
+    fp = path or schedule_file_path()
+    cfg = {"enabled": True, "cadence": "günlük", "keep_count": 7, "pre_update": True}
+    if fp.is_file():
+        try:
+            data = json.loads(fp.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                cfg.update(data)
+        except (OSError, json.JSONDecodeError):
+            pass
+    return cfg
+
+
+def save_schedule(cfg: dict[str, Any], path: Path | None = None) -> None:
+    fp = path or schedule_file_path()
+    fp.parent.mkdir(parents=True, exist_ok=True)
+    fp.write_text(json.dumps(cfg, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+
+
+def list_btrfs_snapshots(snap_root: Path | None = None) -> tuple[bool, list[dict[str, Any]]]:
+    root = snap_root or SNAPSHOT_ROOT
+    rc, fstype, _ = run_cmd(["findmnt", "-n", "-o", "FSTYPE", "/"], timeout=3.0)
+    is_btrfs = (rc == 0 and fstype.strip() == "btrfs")
+
+    snaps: list[dict[str, Any]] = []
+    if root.is_dir():
+        for entry in sorted(root.iterdir(), reverse=True):
+            if not entry.is_dir():
+                continue
+            try:
+                st = entry.stat()
+                mtime = datetime.fromtimestamp(st.st_mtime).strftime("%Y-%m-%d %H:%M")
+            except OSError:
+                mtime = ""
+            size_str = "Btrfs Subvolume"
+            if is_btrfs and shutil.which("btrfs"):
+                rc_s, out_s, _ = run_cmd(["btrfs", "qgroup", "show", str(entry)], timeout=2.5)
+                if rc_s == 0 and out_s.strip():
+                    size_str = out_s.strip().splitlines()[-1]
+            snaps.append({"name": entry.name, "path": str(entry), "created": mtime, "info": size_str})
+    return is_btrfs, snaps
+
+
+def launch_gui() -> int:
+    ok, msg = check_gtk4_available()
+    if not ok:
+        print(f"[boru-yedek] Hata: {msg}", file=sys.stderr)
+        return 1
+
+    import gi  # type: ignore
+
+    gi.require_version("Gtk", "4.0")
+    from gi.repository import Gtk  # type: ignore
+    from boru_ui.widgets import (  # noqa: E402
+        clear_container,
+        make_badge,
+        make_button,
+        make_card,
+        make_empty_state,
+        make_heading,
+        make_kv_row,
+    )
+    from boru_ui.window import BoruApplication, BoruWindow  # noqa: E402
+
+    class YedekWindow(BoruWindow):
+        def __init__(self, app: Gtk.Application) -> None:
+            super().__init__(app, title="BörüYedek", subtitle="Btrfs Sistem İmajı & Snapshot", width=1020, height=680)
+            self.sched = load_schedule()
+            self._build_ui()
+            self._refresh()
+
+        def _build_ui(self) -> None:
+            root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+            root.set_margin_start(14)
+            root.set_margin_end(14)
+            root.set_margin_top(14)
+            root.set_margin_bottom(14)
+
+            tcard, tin = make_card("Btrfs Sistem Anlık Görüntü & Otomatik Zamanlama")
+            top_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+            self.fs_badge = make_badge("Btrfs Kontrolü", "info")
+            top_row.append(self.fs_badge)
+            self.snap_name_e = Gtk.Entry()
+            self.snap_name_e.set_placeholder_text("Snapshot adı (boş = otomatik tarihli)")
+            self.snap_name_e.set_hexpand(True)
+            top_row.append(self.snap_name_e)
+            top_row.append(make_button("Yeni Snapshot Al (pkexec)", "primary", lambda _b: self._take_snapshot()))
+            top_row.append(make_button("Yenile", "default", lambda _b: self._refresh()))
+            tin.append(top_row)
+
+            srow = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+            srow.append(Gtk.Label(label="Otomatik Snapshot:"))
+            self.sched_sw = Gtk.Switch()
+            self.sched_sw.set_active(bool(self.sched.get("enabled", True)))
+            srow.append(self.sched_sw)
+            cadences = ["saatlik", "günlük", "haftalık"]
+            self.cad_dd = Gtk.DropDown.new_from_strings(cadences)
+            if self.sched.get("cadence") in cadences:
+                self.cad_dd.set_selected(cadences.index(self.sched["cadence"]))
+            srow.append(self.cad_dd)
+            srow.append(Gtk.Label(label="Saklama Sayısı:"))
+            self.keep_spin = Gtk.SpinButton.new_with_range(2, 30, 1)
+            self.keep_spin.set_value(int(self.sched.get("keep_count", 7)))
+            srow.append(self.keep_spin)
+            srow.append(make_button("Zamanlamayı Kaydet", "default", lambda _b: self._save_sched(cadences)))
+            tin.append(srow)
+            root.append(tcard)
+
+            root.append(make_heading("Mevcut Btrfs Sistem Snapshot'ları (/.snapshots)"))
+            sc = Gtk.ScrolledWindow()
+            sc.set_vexpand(True)
+            self.snaps_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+            sc.set_child(self.snaps_box)
+            root.append(sc)
+            self.set_body(root)
+
+        def _refresh(self) -> None:
+            is_btrfs, snaps = list_btrfs_snapshots()
+            self.fs_badge.set_label("Btrfs Kök Aktif (@ / @snapshots)" if is_btrfs else "Live / Non-Btrfs Ortam")
+            clear_container(self.snaps_box)
+            if not snaps:
+                self.snaps_box.append(
+                    make_empty_state(
+                        "Snapshot Bulunamadı",
+                        "Sistem Btrfs kurulumunda burada anlık görüntüler listelenir; yukarıdan yeni snapshot alabilirsiniz.",
+                    )
+                )
+                return
+            for s in snaps:
+                card, cin = make_card(None, tight=True)
+                row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+                row.append(make_heading(s["name"]))
+                if s["created"]:
+                    row.append(make_badge(s["created"], "info"))
+                sp = Gtk.Box()
+                sp.set_hexpand(True)
+                row.append(sp)
+                row.append(make_button("Geri Dön (Rollback)", "warn", lambda _b, nm=s["name"]: self._rollback(nm)))
+                row.append(make_button("Sil", "danger", lambda _b, spath=s["path"]: self._delete_snap(spath)))
+                cin.append(row)
+                cin.append(make_kv_row("Yol", s["path"]))
+                self.snaps_box.append(card)
+
+        def _save_sched(self, cadences: list[str]) -> None:
+            idx = self.cad_dd.get_selected()
+            self.sched["enabled"] = self.sched_sw.get_active()
+            self.sched["cadence"] = cadences[idx] if idx < len(cadences) else "günlük"
+            self.sched["keep_count"] = int(self.keep_spin.get_value())
+            save_schedule(self.sched)
+            self.show_toast("Btrfs otomatik snapshot zamanlaması kaydedildi.", "ok")
+
+        def _take_snapshot(self) -> None:
+            nm = self.snap_name_e.get_text().strip()
+            cmd = ["pkexec", "/usr/local/bin/boru-ota", "snapshot"]
+            if nm:
+                cmd.append(nm)
+            rc, out, err = run_cmd(cmd, timeout=30.0)
+            self.show_toast((out or err).strip() or f"Çıkış: {rc}", "ok" if rc == 0 else "danger")
+            self._refresh()
+
+        def _rollback(self, name: str) -> None:
+            rc, out, err = run_cmd(["pkexec", "/usr/local/bin/boru-ota", "rollback", name], timeout=30.0)
+            self.show_toast((out or err).strip() or f"Çıkış: {rc}", "ok" if rc == 0 else "danger")
+
+        def _delete_snap(self, snap_path: str) -> None:
+            rc, out, err = run_cmd(["pkexec", "btrfs", "subvolume", "delete", snap_path], timeout=20.0)
+            self.show_toast((out or err).strip() or f"Çıkış: {rc}", "ok" if rc == 0 else "danger")
+            self._refresh()
+
+    app = BoruApplication("yedek")
+    app.connect("activate", lambda a: YedekWindow(a).present())
+    return int(app.run([]))
+
+
+def run_self_check() -> int:
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        snap = root / "boru-pre-update-1"
+        snap.mkdir()
+        is_b, snaps = list_btrfs_snapshots(root)
+        assert isinstance(is_b, bool) and len(snaps) == 1 and snaps[0]["name"] == "boru-pre-update-1"
+        sp = root / "sched.json"
+        save_schedule({"enabled": True, "cadence": "günlük", "keep_count": 5}, sp)
+        assert load_schedule(sp)["keep_count"] == 5
+    print("[boru-yedek] self-check OK")
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(prog="boru-yedek", description="BörüYedek: Btrfs Sistem İmajı & Snapshot Yöneticisi")
+    p.add_argument("--check", action="store_true", help="GTK4 başlatmadan duman testi çalıştır")
+    return p
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv if argv is not None else sys.argv[1:])
+    if args.check:
+        return run_self_check()
+    return launch_gui()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

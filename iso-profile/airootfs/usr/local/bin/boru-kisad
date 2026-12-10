@@ -1,0 +1,375 @@
+#!/usr/bin/env python3
+"""boru-kisad - BörüKısa Arka Plan Otomasyon ve Makro Motoru.
+
+Tetikleyiciler:
+  - hypr_window_open / hypr_window_close (Hyprland socket2 IPC)
+  - power_state (boru-power status --json)
+  - folder_watch (klasöre dosya düşmesi)
+  - timer (periyodik aralık saniye)
+  - network_device (nmcli / bluetoothctl)
+  - hotkey (explicit trigger CLI)
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import shlex
+import signal
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+_LIB_CANDIDATES = [
+    str(Path(__file__).resolve().parent.parent.parent / "lib" / "boru-os"),
+    "/usr/lib/boru-os",
+]
+for _cand in _LIB_CANDIDATES:
+    if Path(_cand).is_dir() and _cand not in sys.path:
+        sys.path.insert(0, _cand)
+
+from boru_ui.helpers import run_cmd, run_json_cmd, send_to_borudrop, spawn_detached  # noqa: E402
+
+
+def rules_file_path() -> Path:
+    env = os.environ.get("BORU_KISA_RULES", "").strip()
+    if env:
+        return Path(env)
+    return Path(os.environ.get("XDG_CONFIG_HOME") or (Path.home() / ".config")) / "boru-os" / "kisa-rules.json"
+
+
+def events_log_path() -> Path:
+    return Path(os.environ.get("XDG_DATA_HOME") or (Path.home() / ".local/share")) / "boru-kisa" / "events.log"
+
+
+DEFAULT_RULES: list[dict[str, Any]] = [
+    {
+        "id": "oyun-turbo-ornek",
+        "name": "Steam Açılınca Turbo Güç",
+        "enabled": False,
+        "trigger": {"type": "hypr_window_open", "match": "steam"},
+        "actions": [
+            {"type": "power_set", "arg": "turbo"},
+            {"type": "notify", "arg": "Oyun algılandı: Turbo güç profili etkin"},
+        ],
+    },
+    {
+        "id": "indirme-drop-ornek",
+        "name": "BörüDrop Klasör İzleme",
+        "enabled": False,
+        "trigger": {"type": "folder_watch", "match": "~/Downloads/OtoDrop"},
+        "actions": [
+            {"type": "borudrop_add", "arg": "$BORU_TRIGGER_FILE"},
+            {"type": "notify", "arg": "Yeni dosya BörüDrop rafına eklendi"},
+        ],
+    },
+]
+
+
+def load_rules(path: Path | None = None) -> list[dict[str, Any]]:
+    fp = path or rules_file_path()
+    if fp.is_file():
+        try:
+            data = json.loads(fp.read_text(encoding="utf-8"))
+            if isinstance(data, list):
+                return [x for x in data if isinstance(x, dict)]
+        except (OSError, json.JSONDecodeError):
+            pass
+    return [dict(r) for r in DEFAULT_RULES]
+
+
+def save_rules(rules: list[dict[str, Any]], path: Path | None = None) -> None:
+    fp = path or rules_file_path()
+    fp.parent.mkdir(parents=True, exist_ok=True)
+    tmp = fp.with_name(f"kisa-rules.json.tmp.{os.getpid()}")
+    tmp.write_text(json.dumps(rules, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    os.replace(tmp, fp)
+
+
+def append_event_log(message: str, log_path: Path | None = None) -> None:
+    lp = log_path or events_log_path()
+    lp.parent.mkdir(parents=True, exist_ok=True)
+    ts = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+    with open(lp, "a", encoding="utf-8") as fh:
+        fh.write(f"[{ts}] {message}\n")
+
+
+def match_rule_event(rule: dict[str, Any], event_type: str, event_payload: str) -> bool:
+    """Pure trigger matcher returning True when rule is enabled and matches event."""
+    if not rule.get("enabled", True):
+        return False
+    trig = rule.get("trigger") or {}
+    rtype = str(trig.get("type") or "")
+    if rtype != event_type:
+        return False
+    needle = str(trig.get("match") or "").strip().lower()
+    if not needle or needle == "*":
+        return True
+    return needle in str(event_payload or "").lower()
+
+
+def build_action_command(action: dict[str, Any], context: dict[str, str] | None = None) -> tuple[str, list[str]]:
+    """Translate a rule action dict into (kind, argv_or_message)."""
+    atype = str(action.get("type") or "shell_cmd")
+    raw_arg = str(action.get("arg") or "").strip()
+    ctx = context or {}
+    for k, v in ctx.items():
+        raw_arg = raw_arg.replace(f"${k}", v)
+
+    if atype == "power_set":
+        prof = raw_arg.lower() if raw_arg.lower() in ("arm", "balanced", "turbo") else "balanced"
+        return "exec", ["boru-power", "set", prof]
+    if atype == "node_ctrl":
+        parts = shlex.split(raw_arg)
+        return "exec", ["boru-node", *parts] if parts else ["boru-node", "status"]
+    if atype == "vault_run":
+        parts = shlex.split(raw_arg)
+        return "exec", ["boru-vault", "run", *parts]
+    if atype == "hypr_dispatch":
+        parts = shlex.split(raw_arg)
+        return "exec", ["hyprctl", "dispatch", *parts]
+    if atype == "borudrop_add":
+        return "borudrop", [raw_arg]
+    if atype == "notify":
+        return "notify", [raw_arg or "BörüKısa kuralı tetiklendi"]
+    return "shell", ["bash", "-lc", raw_arg or "true"]
+
+
+def execute_action(
+    action: dict[str, Any],
+    context: dict[str, str] | None = None,
+    dry_run: bool = False,
+) -> tuple[bool, str]:
+    kind, args = build_action_command(action, context=context)
+    if dry_run:
+        return True, f"[DRY-RUN] {kind}: {' '.join(args)}"
+
+    env = dict(os.environ)
+    if context:
+        env.update(context)
+
+    if kind == "borudrop":
+        target = args[0] if args else ""
+        if target and Path(target).exists():
+            return send_to_borudrop(paths=[target], source="boru-kisa")
+        return send_to_borudrop(text=target, source="boru-kisa")
+
+    if kind == "notify":
+        title = "BörüKısa"
+        body = args[0] if args else "Otomasyon çalıştırıldı"
+        rc, _, _ = run_cmd(["notify-send", title, body], timeout=3.0)
+        if rc != 0:
+            return True, f"Bildirim: {body}"
+        return True, f"Bildirim gönderildi: {body}"
+
+    if kind == "shell":
+        spawn_detached(args)
+        return True, f"Kabuk komutu başlatıldı: {args[-1]}"
+
+    rc, out, err = run_cmd(args, timeout=15.0, env=env)
+    msg = (out or err).strip() or f"{' '.join(args)} -> {rc}"
+    return rc == 0, msg
+
+
+def execute_rule(
+    rule: dict[str, Any],
+    context: dict[str, str] | None = None,
+    dry_run: bool = False,
+) -> list[tuple[bool, str]]:
+    results: list[tuple[bool, str]] = []
+    for act in rule.get("actions") or []:
+        if isinstance(act, dict):
+            results.append(execute_action(act, context=context, dry_run=dry_run))
+    append_event_log(f"Kural '{rule.get('name', rule.get('id'))}' çalıştırıldı ({len(results)} aksiyon)")
+    return results
+
+
+class KisaDaemon:
+    def __init__(self) -> None:
+        self.running = True
+        self.last_power_sig = ""
+        self.last_net_sig = ""
+        self.folder_snapshots: dict[str, set[str]] = {}
+        self.last_timer_runs: dict[str, float] = {}
+
+    def _hypr_socket2_path(self) -> Path | None:
+        sig = os.environ.get("HYPRLAND_INSTANCE_SIGNATURE", "").strip()
+        if not sig:
+            return None
+        rt = Path(os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}")
+        cand = rt / "hypr" / sig / ".socket2.sock"
+        return cand if cand.exists() else None
+
+    def _dispatch_event(self, event_type: str, payload: str, ctx: dict[str, str] | None = None) -> None:
+        for rule in load_rules():
+            if match_rule_event(rule, event_type, payload):
+                execute_rule(rule, context=ctx)
+
+    def _hypr_ipc_loop(self) -> None:
+        while self.running:
+            sock_p = self._hypr_socket2_path()
+            if sock_p is None:
+                time.sleep(3.0)
+                continue
+            try:
+                with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+                    s.settimeout(5.0)
+                    s.connect(str(sock_p))
+                    buf = ""
+                    while self.running:
+                        try:
+                            chunk = s.recv(4096)
+                            if not chunk:
+                                break
+                            buf += chunk.decode("utf-8", errors="replace")
+                            while "\n" in buf:
+                                line, buf = buf.split("\n", 1)
+                                if ">>" not in line:
+                                    continue
+                                ev_name, ev_data = line.split(">>", 1)
+                                if ev_name == "openwindow":
+                                    self._dispatch_event("hypr_window_open", ev_data, {"BORU_TRIGGER_WINDOW": ev_data})
+                                elif ev_name == "closewindow":
+                                    self._dispatch_event("hypr_window_close", ev_data, {"BORU_TRIGGER_WINDOW": ev_data})
+                        except socket.timeout:
+                            continue
+            except OSError:
+                time.sleep(3.0)
+
+    def poll_once(self) -> None:
+        rules = load_rules()
+        now = time.time()
+
+        # 1. Power state change
+        if any(r.get("enabled") and (r.get("trigger") or {}).get("type") == "power_state" for r in rules):
+            st = run_json_cmd(["boru-power", "status", "--json"], timeout=3.0)
+            if isinstance(st, dict):
+                ac = "ac" if (st.get("power") or {}).get("ac_online") else "battery"
+                prof = str(st.get("profile") or "")
+                sig = f"{ac}:{prof}"
+                if self.last_power_sig and sig != self.last_power_sig:
+                    self._dispatch_event("power_state", sig, {"BORU_TRIGGER_POWER": sig})
+                self.last_power_sig = sig
+
+        # 2. Folder watch
+        for r in rules:
+            if not r.get("enabled"):
+                continue
+            trig = r.get("trigger") or {}
+            if trig.get("type") == "folder_watch":
+                raw_dir = str(trig.get("match") or "").strip()
+                if not raw_dir:
+                    continue
+                d = Path(os.path.expanduser(raw_dir))
+                if not d.is_dir():
+                    continue
+                cur = {p.name for p in d.iterdir() if not p.name.startswith(".")}
+                key = str(d)
+                if key in self.folder_snapshots:
+                    added = sorted(cur - self.folder_snapshots[key])
+                    for fname in added:
+                        fpath = str(d / fname)
+                        execute_rule(r, context={"BORU_TRIGGER_FILE": fpath})
+                self.folder_snapshots[key] = cur
+
+        # 3. Network / Bluetooth device state
+        if any(r.get("enabled") and (r.get("trigger") or {}).get("type") == "network_device" for r in rules):
+            rc, out, _ = run_cmd(["nmcli", "-t", "-f", "DEVICE,STATE,CONNECTION", "dev"], timeout=3.0)
+            if rc == 0:
+                sig = out.strip()
+                if self.last_net_sig and sig != self.last_net_sig:
+                    self._dispatch_event("network_device", sig, {"BORU_TRIGGER_NET": sig})
+                self.last_net_sig = sig
+
+        # 4. Timer interval (seconds)
+        for r in rules:
+            if not r.get("enabled"):
+                continue
+            trig = r.get("trigger") or {}
+            if trig.get("type") == "timer":
+                rid = str(r.get("id") or r.get("name"))
+                try:
+                    interval = max(10.0, float(trig.get("match") or 60))
+                except ValueError:
+                    interval = 60.0
+                last_t = self.last_timer_runs.get(rid)
+                if last_t is None:
+                    self.last_timer_runs[rid] = now
+                elif now - last_t >= interval:
+                    self.last_timer_runs[rid] = now
+                    execute_rule(r, context={"BORU_TRIGGER_TIMER": str(int(interval))})
+
+    def run(self, once: bool = False) -> int:
+        if not once:
+            t = threading.Thread(target=self._hypr_ipc_loop, daemon=True)
+            t.start()
+        while self.running:
+            self.poll_once()
+            if once:
+                break
+            time.sleep(2.0)
+        return 0
+
+
+def run_self_check() -> int:
+    rule = {
+        "id": "t1",
+        "name": "Test Rule",
+        "enabled": True,
+        "trigger": {"type": "hypr_window_open", "match": "steam"},
+        "actions": [
+            {"type": "power_set", "arg": "turbo"},
+            {"type": "borudrop_add", "arg": "$BORU_TRIGGER_FILE"},
+        ],
+    }
+    assert match_rule_event(rule, "hypr_window_open", "0x123,1,steam,Steam")
+    assert not match_rule_event(rule, "hypr_window_open", "0x123,1,firefox,Web")
+    kind, argv = build_action_command(rule["actions"][0])
+    assert kind == "exec" and argv == ["boru-power", "set", "turbo"]
+    kind2, argv2 = build_action_command(rule["actions"][1], {"BORU_TRIGGER_FILE": "/tmp/a.png"})
+    assert kind2 == "borudrop" and argv2 == ["/tmp/a.png"]
+    with tempfile.TemporaryDirectory() as td:
+        rf = Path(td) / "rules.json"
+        save_rules([rule], rf)
+        assert load_rules(rf)[0]["id"] == "t1"
+    print("[boru-kisad] self-check OK")
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(prog="boru-kisad", description="BörüKısa Otomasyon Arka Plan Servisi")
+    p.add_argument("--once", action="store_true", help="Tek kontrol döngüsü çalıştırıp çık")
+    p.add_argument("--trigger", dest="rule_id", default=None, help="Belirtilen kuralı el ile tetikle")
+    p.add_argument("--check", action="store_true", help="Kural motoru duman testi çalıştır")
+    return p
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv if argv is not None else sys.argv[1:])
+    if args.check:
+        return run_self_check()
+    if args.rule_id:
+        for r in load_rules():
+            if r.get("id") == args.rule_id or r.get("name") == args.rule_id:
+                res = execute_rule(r)
+                for ok, msg in res:
+                    print(f"[boru-kisad] {'OK' if ok else 'ERR'}: {msg}")
+                return 0
+        print(f"[boru-kisad] Kural bulunamadı: {args.rule_id}", file=sys.stderr)
+        return 1
+
+    d = KisaDaemon()
+    signal.signal(signal.SIGTERM, lambda *_: setattr(d, "running", False))
+    signal.signal(signal.SIGINT, lambda *_: setattr(d, "running", False))
+    return d.run(once=args.once)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

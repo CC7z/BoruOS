@@ -1,0 +1,228 @@
+#!/usr/bin/env python3
+"""boru-qr - BörüQR: Yalın QR Okuyucu (Ekran Alanı, Pano, Dosya -> BörüDrop & BörüWeb)."""
+
+from __future__ import annotations
+
+import argparse
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+_LIB_CANDIDATES = [
+    str(Path(__file__).resolve().parent.parent.parent / "lib" / "boru-os"),
+    "/usr/lib/boru-os",
+]
+for _cand in _LIB_CANDIDATES:
+    if Path(_cand).is_dir() and _cand not in sys.path:
+        sys.path.insert(0, _cand)
+
+from boru_ui.helpers import (  # noqa: E402
+    check_gtk4_available,
+    copy_to_clipboard,
+    run_cmd,
+    send_to_borudrop,
+    spawn_detached,
+)
+
+
+def classify_qr_payload(payload: str) -> str:
+    low = payload.strip().lower()
+    if low.startswith(("http://", "https://")):
+        return "url"
+    if low.startswith("borukopru://"):
+        return "borukopru"
+    if low.startswith("wifi:"):
+        return "wifi"
+    return "text"
+
+
+def decode_qr_file(img_path: Path) -> tuple[bool, str, str]:
+    """Decode QR code from an image file using zbarimg."""
+    if not img_path.is_file():
+        return False, "", f"Dosya bulunamadı: {img_path}"
+    if not shutil.which("zbarimg"):
+        return False, "", "zbarimg (zbar paketi) kurulu değil."
+    rc, out, err = run_cmd(["zbarimg", "--raw", "-q", str(img_path)], timeout=8.0)
+    txt = out.strip()
+    if rc == 0 and txt:
+        copy_to_clipboard(txt)
+        send_to_borudrop(text=txt, source="boru-qr")
+        return True, txt, "QR çözüldü, panoya ve BörüDrop'a aktarıldı"
+    return False, "", err.strip() or "Görselde QR kodu bulunamadı"
+
+
+def scan_screen_qr() -> tuple[bool, str, str]:
+    if not shutil.which("slurp") or not shutil.which("grim"):
+        return False, "", "Ekran tarama için slurp ve grim gerekli."
+    rc, geom, _ = run_cmd(["slurp", "-b", "#2B303344", "-c", "#FAF4ECFF"], timeout=60.0)
+    geom = geom.strip()
+    if rc != 0 or not geom:
+        return False, "", "Alan seçimi iptal edildi."
+    with tempfile.TemporaryDirectory() as td:
+        tmp_png = Path(td) / "qr.png"
+        rc2, _o, err2 = run_cmd(["grim", "-g", geom, str(tmp_png)], timeout=8.0)
+        if rc2 != 0:
+            return False, "", err2.strip() or "grim başarısız"
+        return decode_qr_file(tmp_png)
+
+
+def scan_clipboard_qr() -> tuple[bool, str, str]:
+    if not shutil.which("wl-paste"):
+        return False, "", "wl-paste bulunamadı."
+    with tempfile.TemporaryDirectory() as td:
+        tmp_png = Path(td) / "clip.png"
+        proc = subprocess.run(["wl-paste", "--type", "image/png"], capture_output=True, timeout=4.0, check=False)
+        if proc.returncode != 0 or not proc.stdout:
+            return False, "", "Panoda PNG görseli yok."
+        tmp_png.write_bytes(proc.stdout)
+        return decode_qr_file(tmp_png)
+
+
+def launch_gui(initial_file: str | None = None) -> int:
+    ok, msg = check_gtk4_available()
+    if not ok:
+        print(f"[boru-qr] Hata: {msg}", file=sys.stderr)
+        return 1
+
+    import gi  # type: ignore
+
+    gi.require_version("Gtk", "4.0")
+    from gi.repository import GLib, Gtk  # type: ignore
+    from boru_ui.widgets import make_badge, make_button, make_card  # noqa: E402
+    from boru_ui.window import BoruApplication, BoruWindow  # noqa: E402
+
+    class QrWindow(BoruWindow):
+        def __init__(self, app: Gtk.Application, img_arg: str | None) -> None:
+            super().__init__(app, title="BörüQR", subtitle="Yalın QR Okuyucu", width=620, height=400)
+            self.last_payload = ""
+            self._build_ui()
+            if img_arg:
+                self._apply_result(*decode_qr_file(Path(img_arg)))
+
+        def _build_ui(self) -> None:
+            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+            box.set_margin_start(14)
+            box.set_margin_end(14)
+            box.set_margin_top(14)
+            box.set_margin_bottom(14)
+
+            tb = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+            tb.append(make_button("Ekrandan QR Tara", "primary", lambda _b: self._scan_screen()))
+            tb.append(make_button("Panodan Oku", "default", lambda _b: self._apply_result(*scan_clipboard_qr())))
+            tb.append(make_button("Dosyadan Seç", "default", lambda _b: self._pick_file()))
+            box.append(tb)
+
+            rcard, rin = make_card("Çözülen İçerik", tight=False)
+            rcard.set_vexpand(True)
+            self.kind_badge = make_badge("HAZIR", "info")
+            rin.append(self.kind_badge)
+            self.tv = Gtk.TextView()
+            self.tv.set_editable(False)
+            self.tv.set_wrap_mode(Gtk.WrapMode.CHAR)
+            self.tv.set_monospace(True)
+            sc = Gtk.ScrolledWindow()
+            sc.set_vexpand(True)
+            sc.set_child(self.tv)
+            rin.append(sc)
+
+            arow = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+            arow.append(make_button("Kopyala", "default", lambda _b: self._copy()))
+            arow.append(make_button("BörüDrop'a Gönder", "default", lambda _b: self._drop()))
+            self.btn_open_web = make_button("BörüWeb'de Aç", "primary", lambda _b: spawn_detached(["boru-web", self.last_payload]))
+            self.btn_open_web.set_visible(False)
+            self.btn_open_kopru = make_button("BörüKöprü ile Bağlan", "ok", lambda _b: spawn_detached(["boru-kopru", "--pair", self.last_payload]))
+            self.btn_open_kopru.set_visible(False)
+            arow.append(self.btn_open_web)
+            arow.append(self.btn_open_kopru)
+            rin.append(arow)
+
+            box.append(rcard)
+            self.set_body(box)
+
+        def _scan_screen(self) -> None:
+            self.set_visible(False)
+
+            def _do() -> bool:
+                res = scan_screen_qr()
+                self.set_visible(True)
+                self.present()
+                self._apply_result(*res)
+                return False
+
+            GLib.timeout_add(220, _do)
+
+        def _pick_file(self) -> None:
+            if hasattr(Gtk, "FileDialog"):
+                dlg = Gtk.FileDialog()
+                dlg.set_title("QR Görseli Seç")
+
+                def _done(d, res) -> None:
+                    try:
+                        f = d.open_finish(res)
+                        if f and f.get_path():
+                            self._apply_result(*decode_qr_file(Path(f.get_path())))
+                    except Exception:
+                        pass
+
+                dlg.open(self, None, _done)
+
+        def _apply_result(self, ok_q: bool, payload: str, msg_q: str) -> None:
+            if not ok_q:
+                self.kind_badge.set_label("BULUNAMADI")
+                self.show_toast(msg_q, "warn")
+                return
+            self.last_payload = payload
+            kind = classify_qr_payload(payload)
+            self.kind_badge.set_label(kind.upper())
+            self.tv.get_buffer().set_text(payload)
+            self.btn_open_web.set_visible(kind == "url")
+            self.btn_open_kopru.set_visible(kind == "borukopru")
+            self.show_toast(msg_q, "ok")
+
+        def _copy(self) -> None:
+            if self.last_payload:
+                copy_to_clipboard(self.last_payload)
+                self.show_toast("Panoya kopyalandı.", "ok")
+
+        def _drop(self) -> None:
+            if self.last_payload:
+                ok_d, msg_d = send_to_borudrop(text=self.last_payload, source="boru-qr")
+                self.show_toast(msg_d, "ok" if ok_d else "danger")
+
+    app = BoruApplication("qr")
+    app.connect("activate", lambda a: QrWindow(a, initial_file).present())
+    return int(app.run([]))
+
+
+def run_self_check() -> int:
+    assert classify_qr_payload("https://boruos.local/test") == "url"
+    assert classify_qr_payload("borukopru://192.168.1.10:8765?pin=123456") == "borukopru"
+    assert classify_qr_payload("WIFI:T:WPA;S:Boru;;") == "wifi"
+    assert classify_qr_payload("merhaba") == "text"
+    print("[boru-qr] self-check OK")
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(prog="boru-qr", description="BörüQR: Yalın QR Okuyucu")
+    p.add_argument("image", nargs="?", default=None, help="Çözülecek QR görseli")
+    p.add_argument("--screen", action="store_true", help="Doğrudan ekrandan QR tara")
+    p.add_argument("--check", action="store_true", help="GTK4 başlatmadan duman testi çalıştır")
+    return p
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv if argv is not None else sys.argv[1:])
+    if args.check:
+        return run_self_check()
+    if args.screen:
+        ok, payload, msg = scan_screen_qr()
+        print(payload if ok else msg, file=sys.stdout if ok else sys.stderr)
+        return 0 if ok else 1
+    return launch_gui(args.image)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
