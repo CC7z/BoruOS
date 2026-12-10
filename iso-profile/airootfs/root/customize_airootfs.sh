@@ -47,7 +47,8 @@ chmod 1777 \
   /var/cache/boru-artcraft \
   /srv/boru-shared/SteamLibrary
 
-if [[ -x /opt/microsoft/powershell/7/pwsh ]]; then
+if [[ -f /opt/microsoft/powershell/7/pwsh ]]; then
+  chmod 755 /opt/microsoft/powershell/7/pwsh
   ln -sf /opt/microsoft/powershell/7/pwsh /usr/local/bin/pwsh
 fi
 

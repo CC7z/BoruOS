@@ -37,4 +37,5 @@ file_permissions=(
   ["/usr/local/bin/boru-wincmd"]="0:0:755"
   ["/usr/local/bin/boru-stage-pwsh"]="0:0:755"
   ["/usr/local/bin/ryzenadj"]="0:0:755"
+  ["/opt/microsoft/powershell/7/pwsh"]="0:0:755"
 )
