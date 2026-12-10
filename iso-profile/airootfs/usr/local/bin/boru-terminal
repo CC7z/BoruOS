@@ -1,0 +1,342 @@
+#!/usr/bin/env python3
+"""boru-terminal - Terminal: GPU Hızlandırmalı VTE4/Foot Sekmeli Terminal + BörüWin Geçişi."""
+
+from __future__ import annotations
+
+import argparse
+import os
+import shutil
+import sys
+from pathlib import Path
+from typing import Any
+
+_LIB_CANDIDATES = [
+    str(Path(__file__).resolve().parent.parent.parent / "lib" / "boru-os"),
+    "/usr/lib/boru-os",
+]
+for _cand in _LIB_CANDIDATES:
+    if Path(_cand).is_dir() and _cand not in sys.path:
+        sys.path.insert(0, _cand)
+
+from boru_ui.helpers import check_gtk4_available, spawn_detached  # noqa: E402
+
+
+def check_vte4_available() -> tuple[bool, str]:
+    try:
+        import gi  # type: ignore
+
+        gi.require_version("Gtk", "4.0")
+        gi.require_version("Vte", "3.91")
+        from gi.repository import Vte  # type: ignore # noqa: F401
+
+        return True, "VTE4 hazir"
+    except Exception as exc:
+        return False, str(exc)
+
+
+def resolve_shell_command(win_mode: bool = False, extra_cmd: list[str] | None = None) -> list[str]:
+    """Determine argv to spawn inside terminal tab."""
+    if extra_cmd:
+        return list(extra_cmd)
+    if win_mode:
+        boru_bin = shutil.which("boru") or "/usr/local/bin/boru"
+        if Path(boru_bin).exists():
+            return [boru_bin, "win"]
+        return ["boru-wincmd", "pwsh"]
+    return [os.environ.get("SHELL") or "/bin/bash", "-l"]
+
+
+def launch_gui(cwd_arg: str | None, win_mode: bool, exec_cmd: list[str]) -> int:
+    ok_gtk, msg_gtk = check_gtk4_available()
+    ok_vte, msg_vte = check_vte4_available()
+
+    if not ok_gtk or not ok_vte:
+        # Clean fallback to foot when VTE4 is not present
+        if shutil.which("foot"):
+            cmd = resolve_shell_command(win_mode=win_mode, extra_cmd=exec_cmd)
+            foot_cmd = ["foot"]
+            if cwd_arg:
+                foot_cmd.extend(["--working-directory", cwd_arg])
+            if win_mode or exec_cmd:
+                foot_cmd.extend(cmd)
+            ok_sp, msg_sp = spawn_detached(foot_cmd, cwd=cwd_arg)
+            if ok_sp:
+                return 0
+            print(f"[boru-terminal] Hata: {msg_sp}", file=sys.stderr)
+            return 1
+        print(f"[boru-terminal] Hata: GTK4/VTE4 kullanılamıyor ({msg_gtk} / {msg_vte})", file=sys.stderr)
+        return 1
+
+    import gi  # type: ignore
+
+    gi.require_version("Gtk", "4.0")
+    gi.require_version("Vte", "3.91")
+    from gi.repository import Gdk, GLib, Gtk, Pango, Vte  # type: ignore
+    from boru_ui.widgets import clear_container, make_button  # noqa: E402
+    from boru_ui.window import BoruApplication, BoruWindow  # noqa: E402
+
+    def _rgba(hex_color: str) -> Gdk.RGBA:
+        c = Gdk.RGBA()
+        c.parse(hex_color)
+        return c
+
+    PALETTE_16 = [
+        "#2B3033", "#D97A73", "#7FB39E", "#D9A76A",
+        "#88AEC7", "#BDB3A7", "#5E8B7E", "#F2E6D8",
+        "#4A5156", "#C84B31", "#7FB39E", "#D49B35",
+        "#88AEC7", "#F2E6D8", "#5E8B7E", "#FAF4EC",
+    ]
+
+    class TermTab:
+        def __init__(self, term: Vte.Terminal, container: Gtk.Box, title: str) -> None:
+            self.term = term
+            self.container = container
+            self.title = title
+
+    class TerminalWindow(BoruWindow):
+        def __init__(self, app: Gtk.Application, start_cwd: str, start_win: bool, cmd_args: list[str]) -> None:
+            super().__init__(app, title="Terminal", subtitle="RAL 7016 • VTE4", width=1020, height=640)
+            self.tabs: list[TermTab] = []
+            self.active_idx: int = 0
+            self.font_size: float = 11.0
+            self.default_cwd = start_cwd
+
+            self._build_ui()
+            self._bind_shortcuts()
+            self.add_terminal_tab(cwd=start_cwd, win_mode=start_win, exec_args=cmd_args)
+
+        def _build_ui(self) -> None:
+            root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+
+            top = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+            top.add_css_class("boru-toolbar")
+            self.tab_strip = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
+            sc = Gtk.ScrolledWindow()
+            sc.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.NEVER)
+            sc.set_hexpand(True)
+            sc.set_child(self.tab_strip)
+            top.append(sc)
+            top.append(make_button("+ Sekme", "flat", lambda _b: self.add_terminal_tab(self.default_cwd, False, [])))
+            top.append(make_button("+ Win (C:\\)", "primary", lambda _b: self.add_terminal_tab(self.default_cwd, True, [])))
+            top.append(make_button("A−", "flat", lambda _b: self.adjust_font(-1.0)))
+            top.append(make_button("A+", "flat", lambda _b: self.adjust_font(1.0)))
+            root.append(top)
+
+            self.stack = Gtk.Stack()
+            self.stack.set_vexpand(True)
+            self.stack.set_hexpand(True)
+            root.append(self.stack)
+
+            self.set_body(root)
+
+        def _bind_shortcuts(self) -> None:
+            ctrl = Gtk.EventControllerKey()
+            ctrl.connect("key-pressed", self._on_key_pressed)
+            self.add_controller(ctrl)
+
+        def _on_key_pressed(self, _c, keyval: int, _kc: int, state: Gdk.ModifierType) -> bool:
+            is_ctrl = bool(state & Gdk.ModifierType.CONTROL_MASK)
+            is_shift = bool(state & Gdk.ModifierType.SHIFT_MASK)
+            if is_ctrl and is_shift and keyval in (Gdk.KEY_T, Gdk.KEY_t):
+                self.add_terminal_tab(self.default_cwd, False, [])
+                return True
+            if is_ctrl and is_shift and keyval in (Gdk.KEY_W, Gdk.KEY_w):
+                self.close_tab(self.active_idx)
+                return True
+            if is_ctrl and is_shift and keyval in (Gdk.KEY_C, Gdk.KEY_c):
+                self._copy_clipboard()
+                return True
+            if is_ctrl and is_shift and keyval in (Gdk.KEY_V, Gdk.KEY_v):
+                self._paste_clipboard()
+                return True
+            if is_ctrl and keyval in (Gdk.KEY_plus, Gdk.KEY_equal, Gdk.KEY_KP_Add):
+                self.adjust_font(1.0)
+                return True
+            if is_ctrl and keyval in (Gdk.KEY_minus, Gdk.KEY_KP_Subtract):
+                self.adjust_font(-1.0)
+                return True
+            if is_ctrl and keyval == Gdk.KEY_0:
+                self.font_size = 11.0
+                self._apply_font_all()
+                return True
+            return False
+
+        def _copy_clipboard(self) -> None:
+            if 0 <= self.active_idx < len(self.tabs):
+                t = self.tabs[self.active_idx].term
+                if hasattr(t, "copy_clipboard_format"):
+                    t.copy_clipboard_format(Vte.Format.TEXT)
+                elif hasattr(t, "copy_clipboard"):
+                    t.copy_clipboard()
+
+        def _paste_clipboard(self) -> None:
+            if 0 <= self.active_idx < len(self.tabs):
+                self.tabs[self.active_idx].term.paste_clipboard()
+
+        def adjust_font(self, delta: float) -> None:
+            self.font_size = max(8.0, min(24.0, self.font_size + delta))
+            self._apply_font_all()
+
+        def _apply_font_all(self) -> None:
+            desc = Pango.FontDescription.from_string(f"JetBrains Mono {self.font_size}")
+            for t in self.tabs:
+                t.term.set_font(desc)
+
+        def _configure_vte(self, term: Vte.Terminal) -> None:
+            term.set_scrollback_lines(10000)
+            term.set_scroll_on_output(False)
+            term.set_scroll_on_keystroke(True)
+            term.set_mouse_autohide(True)
+            term.set_font(Pango.FontDescription.from_string(f"JetBrains Mono {self.font_size}"))
+            fg = _rgba("#F2E6D8")
+            bg = _rgba("#2B3033")
+            pal = [_rgba(c) for c in PALETTE_16]
+            term.set_colors(fg, bg, pal)
+            if hasattr(term, "set_color_cursor"):
+                term.set_color_cursor(_rgba("#FAF4EC"))
+
+        def add_terminal_tab(self, cwd: str, win_mode: bool, exec_args: list[str]) -> None:
+            term = Vte.Terminal()
+            term.set_vexpand(True)
+            term.set_hexpand(True)
+            self._configure_vte(term)
+
+            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+            box.add_css_class("boru-terminal-surface")
+            box.append(term)
+
+            title = "BörüWin (C:\\)" if win_mode else "bash"
+            tab = TermTab(term, box, title)
+            self.tabs.append(tab)
+            idx = len(self.tabs) - 1
+            page_name = f"tab_{id(tab)}"
+            self.stack.add_named(box, page_name)
+            self.active_idx = idx
+            self.stack.set_visible_child(box)
+
+            term.connect("window-title-changed", lambda t, tb=tab: self._on_title_changed(tb))
+            term.connect("child-exited", lambda _t, _st, tb=tab: self._on_child_exited(tb))
+
+            argv = resolve_shell_command(win_mode=win_mode, extra_cmd=exec_args)
+            envv = [f"{k}={v}" for k, v in os.environ.items()]
+            if not any(e.startswith("TERM=") for e in envv):
+                envv.append("TERM=xterm-256color")
+
+            try:
+                term.spawn_async(
+                    Vte.PtyFlags.DEFAULT,
+                    cwd,
+                    argv,
+                    envv,
+                    GLib.SpawnFlags.SEARCH_PATH,
+                    None,
+                    -1,
+                    None,
+                    None,
+                )
+            except TypeError:
+                try:
+                    term.spawn_async(
+                        Vte.PtyFlags.DEFAULT,
+                        cwd,
+                        argv,
+                        envv,
+                        GLib.SpawnFlags.SEARCH_PATH,
+                        None,
+                        None,
+                        -1,
+                        None,
+                        None,
+                    )
+                except Exception as exc:
+                    self.show_toast(f"Kabuk başlatılamadı: {exc}", "danger")
+
+            self._rebuild_tabs()
+            term.grab_focus()
+
+        def _on_title_changed(self, tab: TermTab) -> None:
+            t_str = tab.term.get_window_title() or tab.title
+            tab.title = t_str[:28]
+            self._rebuild_tabs()
+
+        def _on_child_exited(self, tab: TermTab) -> None:
+            if tab in self.tabs:
+                self.close_tab(self.tabs.index(tab))
+
+        def switch_tab(self, idx: int) -> None:
+            if 0 <= idx < len(self.tabs):
+                self.active_idx = idx
+                self.stack.set_visible_child(self.tabs[idx].container)
+                self._rebuild_tabs()
+                self.tabs[idx].term.grab_focus()
+
+        def close_tab(self, idx: int) -> None:
+            if not (0 <= idx < len(self.tabs)):
+                return
+            tab = self.tabs.pop(idx)
+            self.stack.remove(tab.container)
+            if not self.tabs:
+                self.close()
+                return
+            if self.active_idx >= len(self.tabs):
+                self.active_idx = len(self.tabs) - 1
+            self.switch_tab(self.active_idx)
+
+        def _rebuild_tabs(self) -> None:
+            clear_container(self.tab_strip)
+            for idx, t in enumerate(self.tabs):
+                box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=3)
+                b = Gtk.Button(label=t.title or "Terminal")
+                b.add_css_class("boru-tab")
+                if idx == self.active_idx:
+                    b.add_css_class("boru-tab-active")
+                b.connect("clicked", lambda _b, i=idx: self.switch_tab(i))
+                box.append(b)
+                x = Gtk.Button(label="×")
+                x.add_css_class("boru-btn-flat")
+                x.connect("clicked", lambda _b, i=idx: self.close_tab(i))
+                box.append(x)
+                self.tab_strip.append(box)
+            if 0 <= self.active_idx < len(self.tabs):
+                self.set_header_title("Terminal", self.tabs[self.active_idx].title)
+
+    app = BoruApplication("terminal")
+
+    def _on_activate(_app: Gtk.Application) -> None:
+        cwd = os.path.expanduser(cwd_arg) if cwd_arg else str(Path.home())
+        if not Path(cwd).is_dir():
+            cwd = str(Path.home())
+        win = TerminalWindow(app, cwd, win_mode, exec_cmd)
+        win.present()
+
+    app.connect("activate", _on_activate)
+    return int(app.run([]))
+
+
+def run_self_check() -> int:
+    assert resolve_shell_command(win_mode=False, extra_cmd=[])[0].endswith(("bash", "sh", "zsh")) or "/" in resolve_shell_command(False, [])[0]
+    wcmd = resolve_shell_command(win_mode=True, extra_cmd=[])
+    assert wcmd[-1] in ("win", "pwsh")
+    assert resolve_shell_command(False, ["htop"]) == ["htop"]
+    print("[boru-terminal] self-check OK")
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(prog="boru-terminal", description="Börü OS GPU Hızlandırmalı Terminal (VTE4 / RAL 7016)")
+    p.add_argument("--cwd", default=None, help="Başlangıç çalışma dizini")
+    p.add_argument("--win", action="store_true", help="Sanal C:\\ (börü win) oturumuyla aç")
+    p.add_argument("--check", action="store_true", help="GTK4 başlatmadan duman testi çalıştır")
+    p.add_argument("-e", "--exec", dest="exec_cmd", nargs=argparse.REMAINDER, default=[], help="Başlatılacak komut")
+    return p
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv if argv is not None else sys.argv[1:])
+    if args.check:
+        return run_self_check()
+    return launch_gui(args.cwd, args.win, list(args.exec_cmd or []))
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

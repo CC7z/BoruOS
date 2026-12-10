@@ -106,6 +106,10 @@ fi
 
 export XDG_CONFIG_HOME="${XDG_CONFIG_HOME:-${HOME}/.config}"
 export XDG_DATA_HOME="${XDG_DATA_HOME:-${HOME}/.local/share}"
+case ":${PYTHONPATH:-}:" in
+  *":/usr/lib/boru-os:"*) ;;
+  *) export PYTHONPATH="/usr/lib/boru-os${PYTHONPATH:+:${PYTHONPATH}}" ;;
+esac
 
 # Resolve & sync active theme (light = Kum Beji default, dark = RAL 7016)
 theme_file="${XDG_CONFIG_HOME}/boru-os/theme"
@@ -128,7 +132,10 @@ mkdir -p \
   "${XDG_CONFIG_HOME}/boru-os" \
   "${XDG_CONFIG_HOME}/gtk-3.0" \
   "${XDG_CONFIG_HOME}/gtk-4.0" \
-  "${XDG_CONFIG_HOME}/foot"
+  "${XDG_CONFIG_HOME}/foot" \
+  "${XDG_CONFIG_HOME}/MangoHud" \
+  "${XDG_DATA_HOME}/boru-pad" \
+  "${XDG_DATA_HOME}/boru-sounds/lofi"
 
 if [[ ! -f "${theme_file}" ]]; then
   printf '%s\n' "${active_theme}" > "${theme_file}"
@@ -144,6 +151,9 @@ if [[ ! -f "${XDG_CONFIG_HOME}/gtk-4.0/settings.ini" && -f "/etc/gtk-4.0/setting
 fi
 if [[ ! -f "${XDG_CONFIG_HOME}/foot/foot.ini" && -f "/etc/xdg/foot/foot.ini" ]]; then
   cp /etc/xdg/foot/foot.ini "${XDG_CONFIG_HOME}/foot/foot.ini"
+fi
+if [[ ! -f "${XDG_CONFIG_HOME}/MangoHud/MangoHud.conf" && -f "/etc/boru-os/mangohud/MangoHud.conf" ]]; then
+  cp /etc/boru-os/mangohud/MangoHud.conf "${XDG_CONFIG_HOME}/MangoHud/MangoHud.conf"
 fi
 
 # Version-aware Hyprland configuration selection (.lua on >= 0.57, .conf on <= 0.56)

@@ -1,0 +1,10 @@
+[Desktop Entry]
+Name=BörüSounds
+Comment=Uygulama Bazlı PipeWire Karıştırıcı, Mikrofon Gürültü Engelleme ve Odaklayıcı Lofi
+Exec=/usr/local/bin/boru-sounds
+Icon=audio-volume-high
+Terminal=false
+Type=Application
+Categories=AudioVideo;Audio;Mixer;
+StartupWMClass=org.boruos.sounds
+Keywords=ses;audio;mixer;pipewire;lofi;odak;mikrofon;

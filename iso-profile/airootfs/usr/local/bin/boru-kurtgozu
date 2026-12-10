@@ -1,0 +1,531 @@
+#!/usr/bin/env python3
+"""boru-kurtgozu - KurtGözü: Donanım Hızlandırmalı Fotoğraf & Video Görüntüleyici/Oynatıcı."""
+
+from __future__ import annotations
+
+import argparse
+import os
+import re
+import shutil
+import struct
+import sys
+import tempfile
+from pathlib import Path
+from typing import Any
+
+_LIB_CANDIDATES = [
+    str(Path(__file__).resolve().parent.parent.parent / "lib" / "boru-os"),
+    "/usr/lib/boru-os",
+]
+for _cand in _LIB_CANDIDATES:
+    if Path(_cand).is_dir() and _cand not in sys.path:
+        sys.path.insert(0, _cand)
+
+from boru_ui.helpers import (  # noqa: E402
+    check_gtk4_available,
+    format_bytes,
+    run_json_cmd,
+    send_to_borudrop,
+    spawn_detached,
+)
+
+IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".svg", ".bmp", ".gif"}
+VIDEO_EXTS = {".mp4", ".mkv", ".webm", ".mov", ".avi", ".m4v"}
+ALL_MEDIA_EXTS = IMAGE_EXTS | VIDEO_EXTS
+
+
+def natural_sort_key(text: str) -> list[Any]:
+    return [int(tok) if tok.isdigit() else tok.lower() for tok in re.split(r"(\d+)", text)]
+
+
+def list_sibling_media(path: Path) -> list[Path]:
+    """List supported photo/video files in the parent folder sorted naturally."""
+    folder = path if path.is_dir() else path.parent
+    if not folder.is_dir():
+        return []
+    items: list[Path] = []
+    try:
+        for entry in folder.iterdir():
+            if entry.is_file() and entry.suffix.lower() in ALL_MEDIA_EXTS:
+                items.append(entry)
+    except OSError:
+        return []
+    items.sort(key=lambda p: natural_sort_key(p.name))
+    return items
+
+
+def _parse_png_dimensions(raw: bytes) -> tuple[int, int] | None:
+    if len(raw) >= 24 and raw[:8] == b"\x89PNG\r\n\x1a\n" and raw[12:16] == b"IHDR":
+        w, h = struct.unpack(">II", raw[16:24])
+        return int(w), int(h)
+    return None
+
+
+def _parse_jpeg_dimensions_and_exif(raw: bytes) -> tuple[tuple[int, int] | None, dict[str, str]]:
+    dims: tuple[int, int] | None = None
+    exif: dict[str, str] = {}
+    if len(raw) < 4 or raw[:2] != b"\xff\xd8":
+        return dims, exif
+
+    idx = 2
+    while idx + 4 < len(raw):
+        if raw[idx] != 0xFF:
+            idx += 1
+            continue
+        marker = raw[idx + 1]
+        if marker in (0xD8, 0xD9, 0x00) or 0xD0 <= marker <= 0xD7:
+            idx += 2
+            continue
+        if idx + 4 > len(raw):
+            break
+        seg_len = struct.unpack(">H", raw[idx + 2 : idx + 4])[0]
+        if seg_len < 2 or idx + 2 + seg_len > len(raw):
+            break
+        seg = raw[idx + 4 : idx + 2 + seg_len]
+
+        if marker in (0xC0, 0xC1, 0xC2, 0xC3) and len(seg) >= 5 and dims is None:
+            h, w = struct.unpack(">HH", seg[1:5])
+            dims = (int(w), int(h))
+        elif marker == 0xE1 and seg.startswith(b"Exif\x00\x00"):
+            exif.update(_parse_tiff_exif(seg[6:]))
+
+        idx += 2 + seg_len
+    return dims, exif
+
+
+def _parse_tiff_exif(tiff: bytes) -> dict[str, str]:
+    out: dict[str, str] = {}
+    if len(tiff) < 8:
+        return out
+    endian = "<" if tiff[:2] == b"II" else (">" if tiff[:2] == b"MM" else "")
+    if not endian:
+        return out
+    try:
+        ifd0_off = struct.unpack(endian + "I", tiff[4:8])[0]
+        if ifd0_off + 2 > len(tiff):
+            return out
+        count = struct.unpack(endian + "H", tiff[ifd0_off : ifd0_off + 2])[0]
+        tag_map = {
+            0x010F: "Kamera Markası",
+            0x0110: "Model",
+            0x0132: "Tarih",
+            0x0112: "Yönelim",
+        }
+        for i in range(min(count, 64)):
+            pos = ifd0_off + 2 + i * 12
+            if pos + 12 > len(tiff):
+                break
+            tag, ftype, fcount, val_off = struct.unpack(endian + "HHII", tiff[pos : pos + 12])
+            if tag not in tag_map:
+                continue
+            if ftype == 2 and fcount > 0:
+                if fcount <= 4:
+                    raw_val = tiff[pos + 8 : pos + 8 + fcount]
+                elif val_off + fcount <= len(tiff):
+                    raw_val = tiff[val_off : val_off + fcount]
+                else:
+                    continue
+                val_str = raw_val.split(b"\x00", 1)[0].decode("utf-8", errors="replace").strip()
+                if val_str:
+                    out[tag_map[tag]] = val_str
+            elif tag == 0x0112 and ftype == 3:
+                ori = struct.unpack(endian + "H", tiff[pos + 8 : pos + 10])[0]
+                out["Yönelim"] = str(ori)
+    except Exception:
+        pass
+    return out
+
+
+def _parse_webp_dimensions(raw: bytes) -> tuple[int, int] | None:
+    if len(raw) >= 30 and raw[:4] == b"RIFF" and raw[8:12] == b"WEBP":
+        chunk = raw[12:16]
+        if chunk == b"VP8X" and len(raw) >= 30:
+            w = 1 + int.from_bytes(raw[24:27], "little")
+            h = 1 + int.from_bytes(raw[27:30], "little")
+            return w, h
+        if chunk == b"VP8 " and len(raw) >= 30 and raw[23:26] == b"\x9d\x01\x2a":
+            w, h = struct.unpack("<HH", raw[26:30])
+            return int(w & 0x3FFF), int(h & 0x3FFF)
+        if chunk == b"VP8L" and len(raw) >= 25:
+            b0, b1, b2, b3 = raw[21:25]
+            w = 1 + (((b1 & 0x3F) << 8) | b0)
+            h = 1 + (((b3 & 0x0F) << 10) | (b2 << 2) | ((b1 & 0xC0) >> 6))
+            return int(w), int(h)
+    return None
+
+
+def read_media_metadata(path: Path) -> dict[str, Any]:
+    """Extract resolution, file size, EXIF or video stream metadata."""
+    meta: dict[str, Any] = {
+        "name": path.name,
+        "kind": "video" if path.suffix.lower() in VIDEO_EXTS else "image",
+        "size_bytes": 0,
+        "size_human": "0 B",
+        "width": None,
+        "height": None,
+        "exif": {},
+        "codec": "",
+        "duration": None,
+    }
+    try:
+        sz = path.stat().st_size
+        meta["size_bytes"] = sz
+        meta["size_human"] = format_bytes(sz)
+    except OSError:
+        return meta
+
+    ext = path.suffix.lower()
+    if ext in IMAGE_EXTS:
+        try:
+            raw = path.read_bytes()[:262144]
+            if ext == ".png":
+                dims = _parse_png_dimensions(raw)
+                if dims:
+                    meta["width"], meta["height"] = dims
+            elif ext in (".jpg", ".jpeg"):
+                dims, exif = _parse_jpeg_dimensions_and_exif(raw)
+                if dims:
+                    meta["width"], meta["height"] = dims
+                meta["exif"] = exif
+            elif ext == ".webp":
+                dims = _parse_webp_dimensions(raw)
+                if dims:
+                    meta["width"], meta["height"] = dims
+        except OSError:
+            pass
+    elif ext in VIDEO_EXTS and shutil.which("ffprobe"):
+        info = run_json_cmd(
+            ["ffprobe", "-v", "quiet", "-print_format", "json", "-show_format", "-show_streams", str(path)],
+            timeout=4.0,
+        )
+        if isinstance(info, dict):
+            fmt = info.get("format") or {}
+            if fmt.get("duration"):
+                try:
+                    meta["duration"] = round(float(fmt["duration"]), 1)
+                except (ValueError, TypeError):
+                    pass
+            for st in info.get("streams") or []:
+                if st.get("codec_type") == "video":
+                    meta["width"] = st.get("width")
+                    meta["height"] = st.get("height")
+                    meta["codec"] = str(st.get("codec_name") or "")
+                    break
+    return meta
+
+
+def launch_gui(target_arg: str | None) -> int:
+    ok, msg = check_gtk4_available()
+    if not ok:
+        print(f"[boru-kurtgozu] Hata: {msg}", file=sys.stderr)
+        return 1
+
+    import gi  # type: ignore
+
+    gi.require_version("Gtk", "4.0")
+    from gi.repository import Gdk, Gio, Gtk  # type: ignore
+    from boru_ui.widgets import (  # noqa: E402
+        clear_container,
+        make_badge,
+        make_button,
+        make_empty_state,
+    )
+    from boru_ui.window import BoruApplication, BoruWindow  # noqa: E402
+
+    class KurtGozuWindow(BoruWindow):
+        def __init__(self, app: Gtk.Application, start_path: Path | None) -> None:
+            super().__init__(app, title="KurtGözü", subtitle="Medya", width=1100, height=740)
+            self.media_list: list[Path] = []
+            self.current_idx: int = -1
+            self.zoom_factor: float = 1.0
+            self.fit_mode: bool = True
+            self.current_media_file: Gtk.MediaFile | None = None
+
+            self._build_ui()
+            self._bind_keys()
+
+            if start_path is not None:
+                self.open_path(start_path)
+            else:
+                self._show_empty()
+
+        def _build_ui(self) -> None:
+            root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+
+            tb = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+            tb.add_css_class("boru-toolbar")
+            self.btn_open = make_button("Dosya Aç", "default", lambda _b: self._pick_file())
+            self.btn_prev = make_button("← Önceki", "default", lambda _b: self.step_media(-1))
+            self.btn_next = make_button("Sonraki →", "default", lambda _b: self.step_media(1))
+            self.btn_zoom_out = make_button("−", "default", lambda _b: self.adjust_zoom(0.8))
+            self.btn_zoom_fit = make_button("Sığdır", "default", lambda _b: self.set_fit_mode(True))
+            self.btn_zoom_100 = make_button("1:1", "default", lambda _b: self.set_fit_mode(False, 1.0))
+            self.btn_zoom_in = make_button("+", "default", lambda _b: self.adjust_zoom(1.25))
+            self.btn_mpv = make_button("mpv (Donanım)", "default", lambda _b: self.open_in_mpv())
+            self.btn_drop = make_button("BörüDrop", "primary", lambda _b: self.send_current_to_drop())
+
+            tb.append(self.btn_open)
+            tb.append(self.btn_prev)
+            tb.append(self.btn_next)
+            sp = Gtk.Box()
+            sp.set_hexpand(True)
+            tb.append(sp)
+            tb.append(self.btn_zoom_out)
+            tb.append(self.btn_zoom_fit)
+            tb.append(self.btn_zoom_100)
+            tb.append(self.btn_zoom_in)
+            tb.append(self.btn_mpv)
+            tb.append(self.btn_drop)
+            root.append(tb)
+
+            self.stage = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+            self.stage.set_vexpand(True)
+            self.stage.set_hexpand(True)
+            root.append(self.stage)
+
+            # Bottom EXIF & resolution strip
+            strip = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+            self.meta_index_lbl = Gtk.Label(label="0 / 0")
+            self.meta_index_lbl.add_css_class("boru-mono")
+            self.meta_res_lbl = Gtk.Label(label="—")
+            self.meta_res_lbl.add_css_class("boru-mono")
+            self.meta_exif_lbl = Gtk.Label(label="")
+            self.meta_exif_lbl.set_hexpand(True)
+            self.meta_exif_lbl.set_xalign(0.0)
+            self.meta_exif_lbl.add_css_class("boru-caption")
+            strip.append(self.meta_index_lbl)
+            strip.append(self.meta_res_lbl)
+            strip.append(self.meta_exif_lbl)
+            self.set_statusbar(strip)
+            self.set_body(root)
+
+        def _bind_keys(self) -> None:
+            ctrl = Gtk.EventControllerKey()
+            ctrl.connect("key-pressed", self._on_key_pressed)
+            self.add_controller(ctrl)
+
+        def _on_key_pressed(self, _ctrl, keyval: int, _keycode: int, state: Gdk.ModifierType) -> bool:
+            if keyval == Gdk.KEY_Left:
+                self.step_media(-1)
+                return True
+            if keyval == Gdk.KEY_Right:
+                self.step_media(1)
+                return True
+            if keyval in (Gdk.KEY_plus, Gdk.KEY_equal, Gdk.KEY_KP_Add):
+                self.adjust_zoom(1.25)
+                return True
+            if keyval in (Gdk.KEY_minus, Gdk.KEY_KP_Subtract):
+                self.adjust_zoom(0.8)
+                return True
+            if keyval == Gdk.KEY_0:
+                self.set_fit_mode(True)
+                return True
+            if keyval == Gdk.KEY_1:
+                self.set_fit_mode(False, 1.0)
+                return True
+            if keyval in (Gdk.KEY_f, Gdk.KEY_F):
+                if self.is_fullscreen():
+                    self.unfullscreen()
+                else:
+                    self.fullscreen()
+                return True
+            if (state & Gdk.ModifierType.CONTROL_MASK) and keyval in (Gdk.KEY_o, Gdk.KEY_O):
+                self._pick_file()
+                return True
+            return False
+
+        def _show_empty(self) -> None:
+            clear_container(self.stage)
+            wrap = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+            wrap.set_vexpand(True)
+            wrap.set_valign(Gtk.Align.CENTER)
+            wrap.set_halign(Gtk.Align.CENTER)
+            wrap.append(make_empty_state("KurtGözü Hazır", "Fotoğraf veya video açmak için 'Dosya Aç' düğmesine tıklayın."))
+            wrap.append(make_button("Dosya Seç", "primary", lambda _b: self._pick_file()))
+            self.stage.append(wrap)
+            self.btn_mpv.set_visible(False)
+
+        def _pick_file(self) -> None:
+            if hasattr(Gtk, "FileDialog"):
+                dlg = Gtk.FileDialog()
+                dlg.set_title("Medya Aç")
+                ff = Gtk.FileFilter()
+                ff.set_name("Görsel ve Videolar")
+                for ext in sorted(ALL_MEDIA_EXTS):
+                    ff.add_pattern(f"*{ext}")
+                dlg.set_default_filter(ff)
+
+                def _done(d, res) -> None:
+                    try:
+                        f = d.open_finish(res)
+                        if f is not None and f.get_path():
+                            self.open_path(Path(f.get_path()))
+                    except Exception:
+                        pass
+
+                dlg.open(self, None, _done)
+
+        def open_path(self, path: Path) -> None:
+            resolved = path.resolve()
+            self.media_list = list_sibling_media(resolved)
+            if resolved.is_file() and resolved not in self.media_list:
+                self.media_list = [resolved]
+            if not self.media_list:
+                self._show_empty()
+                return
+            if resolved in self.media_list:
+                self.current_idx = self.media_list.index(resolved)
+            else:
+                self.current_idx = 0
+            self.fit_mode = True
+            self.zoom_factor = 1.0
+            self._render_current()
+
+        def step_media(self, delta: int) -> None:
+            if not self.media_list:
+                return
+            self.current_idx = (self.current_idx + delta) % len(self.media_list)
+            self.fit_mode = True
+            self.zoom_factor = 1.0
+            self._render_current()
+
+        def adjust_zoom(self, mult: float) -> None:
+            self.fit_mode = False
+            self.zoom_factor = max(0.1, min(8.0, self.zoom_factor * mult))
+            self._render_current()
+
+        def set_fit_mode(self, fit: bool, factor: float = 1.0) -> None:
+            self.fit_mode = fit
+            self.zoom_factor = factor
+            self._render_current()
+
+        def _stop_active_video(self) -> None:
+            if self.current_media_file is not None:
+                try:
+                    self.current_media_file.set_playing(False)
+                except Exception:
+                    pass
+                self.current_media_file = None
+
+        def _render_current(self) -> None:
+            self._stop_active_video()
+            clear_container(self.stage)
+            if not (0 <= self.current_idx < len(self.media_list)):
+                self._show_empty()
+                return
+
+            cur = self.media_list[self.current_idx]
+            meta = read_media_metadata(cur)
+            self.set_header_title("KurtGözü", cur.name)
+            self.meta_index_lbl.set_label(f"{self.current_idx + 1} / {len(self.media_list)}")
+
+            res_txt = f"{meta['width']}×{meta['height']}" if meta["width"] and meta["height"] else "—"
+            zoom_txt = "Sığdır" if self.fit_mode else f"%{int(self.zoom_factor * 100)}"
+            self.meta_res_lbl.set_label(f"{res_txt} • {meta['size_human']} • {zoom_txt}")
+
+            exif_parts: list[str] = []
+            if meta.get("codec"):
+                exif_parts.append(f"Codec: {meta['codec']}")
+            if meta.get("duration") is not None:
+                exif_parts.append(f"Süre: {meta['duration']} sn")
+            for k, v in (meta.get("exif") or {}).items():
+                exif_parts.append(f"{k}: {v}")
+            self.meta_exif_lbl.set_label("  |  ".join(exif_parts) if exif_parts else str(cur.parent))
+
+            is_video = cur.suffix.lower() in VIDEO_EXTS
+            self.btn_mpv.set_visible(is_video)
+            self.btn_zoom_out.set_visible(not is_video)
+            self.btn_zoom_fit.set_visible(not is_video)
+            self.btn_zoom_100.set_visible(not is_video)
+            self.btn_zoom_in.set_visible(not is_video)
+
+            if is_video:
+                mf = Gtk.MediaFile.new_for_file(Gio.File.new_for_path(str(cur)))
+                mf.set_playing(True)
+                self.current_media_file = mf
+                vid = Gtk.Video.new_for_media_stream(mf)
+                vid.set_autoplay(True)
+                vid.set_vexpand(True)
+                vid.set_hexpand(True)
+                self.stage.append(vid)
+            else:
+                try:
+                    tex = Gdk.Texture.new_from_filename(str(cur))
+                    pic = Gtk.Picture.new_for_paintable(tex)
+                    if self.fit_mode:
+                        pic.set_can_shrink(True)
+                        pic.set_content_fit(Gtk.ContentFit.CONTAIN)
+                        pic.set_vexpand(True)
+                        pic.set_hexpand(True)
+                        self.stage.append(pic)
+                    else:
+                        pic.set_can_shrink(False)
+                        w = max(1, int(tex.get_width() * self.zoom_factor))
+                        h = max(1, int(tex.get_height() * self.zoom_factor))
+                        pic.set_size_request(w, h)
+                        sc = Gtk.ScrolledWindow()
+                        sc.set_vexpand(True)
+                        sc.set_hexpand(True)
+                        sc.set_child(pic)
+                        self.stage.append(sc)
+                except Exception as exc:
+                    self.stage.append(make_badge(f"Görsel açılamadı: {exc}", "danger"))
+
+        def open_in_mpv(self) -> None:
+            if not (0 <= self.current_idx < len(self.media_list)):
+                return
+            cur = self.media_list[self.current_idx]
+            self._stop_active_video()
+            ok_sp, msg_sp = spawn_detached(["mpv", "--hwdec=auto", "--force-window=yes", str(cur)])
+            self.show_toast("mpv donanım hızlandırmalı başlatıldı." if ok_sp else msg_sp, "ok" if ok_sp else "danger")
+
+        def send_current_to_drop(self) -> None:
+            if not (0 <= self.current_idx < len(self.media_list)):
+                return
+            ok_d, msg_d = send_to_borudrop(paths=[self.media_list[self.current_idx]], source="boru-kurtgozu")
+            self.show_toast(msg_d, "ok" if ok_d else "danger")
+
+    app = BoruApplication("kurtgozu")
+
+    def _on_activate(_app: Gtk.Application) -> None:
+        win = KurtGozuWindow(app, Path(os.path.expanduser(target_arg)) if target_arg else None)
+        win.present()
+
+    app.connect("activate", _on_activate)
+    return int(app.run([]))
+
+
+def run_self_check() -> int:
+    with tempfile.TemporaryDirectory() as td:
+        d = Path(td)
+        png = d / "img2.png"
+        png.write_bytes(b"\x89PNG\r\n\x1a\n" + struct.pack(">I", 13) + b"IHDR" + struct.pack(">II", 1920, 1080) + b"\x08\x02\x00\x00\x00")
+        (d / "img10.jpg").write_bytes(
+            b"\xff\xd8\xff\xc0\x00\x0b\x08\x02\xd0\x05\x00\x01\x01\x11\x00\xff\xd9"
+        )
+        siblings = list_sibling_media(png)
+        assert [p.name for p in siblings] == ["img2.png", "img10.jpg"]
+        m1 = read_media_metadata(png)
+        assert m1["width"] == 1920 and m1["height"] == 1080
+        m2 = read_media_metadata(d / "img10.jpg")
+        assert m2["width"] == 1280 and m2["height"] == 720
+    print("[boru-kurtgozu] self-check OK")
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(prog="boru-kurtgozu", description="KurtGözü Medya Görüntüleyici & Video Oynatıcı")
+    p.add_argument("path", nargs="?", default=None, help="Açılacak görsel veya video dosyası")
+    p.add_argument("--check", action="store_true", help="GTK4 başlatmadan duman testi çalıştır")
+    return p
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv if argv is not None else sys.argv[1:])
+    if args.check:
+        return run_self_check()
+    return launch_gui(args.path)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

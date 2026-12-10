@@ -1,0 +1,295 @@
+#!/usr/bin/env python3
+"""boru-lofi-gen - BörüSounds Çevrimdışı Sıcak Analog Ambient/Lofi Parça Üreticisi.
+
+Yalnızca ılık analog low-pass pad, yumuşak düşük-geçişli bas dokusu ve hafif
+yağmur/vinil sıcaklığı üretir (belirgin piyano/gitar melodisi içermez).
+"""
+
+from __future__ import annotations
+
+import argparse
+import math
+import os
+import random
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+import wave
+from pathlib import Path
+
+TRACK_SPECS = [
+    {
+        "filename": "01-kum-beji-huzur.ogg",
+        "title": "Kum Beji Huzur",
+        "duration": 45,
+        "base_hz": 110.0,
+        "pad_hz": (165.0, 220.0, 275.0),
+        "rain_gain": 0.038,
+        "lp_hz": 440,
+        "seed": 101,
+    },
+    {
+        "filename": "02-gece-yagmuru-doku.ogg",
+        "title": "Gece Yağmuru Doku",
+        "duration": 45,
+        "base_hz": 98.0,
+        "pad_hz": (147.0, 196.0, 245.0),
+        "rain_gain": 0.052,
+        "lp_hz": 410,
+        "seed": 202,
+    },
+    {
+        "filename": "03-derin-odak-analog.ogg",
+        "title": "Derin Odak Analog",
+        "duration": 45,
+        "base_hz": 87.31,
+        "pad_hz": (130.81, 174.61, 218.27),
+        "rain_gain": 0.032,
+        "lp_hz": 390,
+        "seed": 303,
+    },
+]
+
+
+def synthesize_warm_pad_wav(
+    out_wav: Path,
+    duration_sec: float = 45.0,
+    base_hz: float = 110.0,
+    pad_hz: tuple[float, float, float] = (165.0, 220.0, 275.0),
+    rain_gain: float = 0.04,
+    seed: int = 101,
+    sample_rate: int = 44100,
+) -> Path:
+    """Pure-Python DSP synthesizer for seamless warm low-pass analog pad + rain/vinyl texture."""
+    out_wav.parent.mkdir(parents=True, exist_ok=True)
+    n_samples = max(1, int(round(duration_sec * sample_rate)))
+    rng = random.Random(seed)
+
+    # Quantize frequencies to exact integer cycles over duration for seamless click-free looping
+    q_base = max(1, round(base_hz * duration_sec)) / duration_sec
+    q_pads = [max(1, round(f * duration_sec)) / duration_sec for f in pad_hz]
+    lfo1 = max(1, round(0.08 * duration_sec)) / duration_sec
+    lfo2 = max(1, round(0.11 * duration_sec)) / duration_sec
+    lfo3 = max(1, round(0.05 * duration_sec)) / duration_sec
+
+    two_pi = 2.0 * math.pi
+    brown_l = 0.0
+    brown_r = 0.0
+    lp_l = 0.0
+    lp_r = 0.0
+    alpha = 0.06  # Gentle low-pass smoothing (~420 Hz @ 44.1 kHz)
+
+    frames = bytearray()
+    chunk = bytearray()
+    fade_samples = min(n_samples // 6, int(1.5 * sample_rate))
+
+    for i in range(n_samples):
+        t = i / float(sample_rate)
+        env1 = 0.65 + 0.35 * math.sin(two_pi * lfo1 * t)
+        env2 = 0.65 + 0.35 * math.sin(two_pi * lfo2 * t + 1.4)
+        env3 = 0.60 + 0.40 * math.sin(two_pi * lfo3 * t + 2.8)
+
+        sub = 0.20 * math.sin(two_pi * q_base * t) + 0.07 * math.sin(two_pi * (q_base * 0.5) * t)
+        pad_a = 0.11 * env1 * math.sin(two_pi * q_pads[0] * t)
+        pad_b = 0.09 * env2 * math.sin(two_pi * q_pads[1] * t + 0.4)
+        pad_c = 0.06 * env3 * math.sin(two_pi * q_pads[2] * t + 0.9)
+
+        # Warm stereo brown-noise rain/vinyl texture
+        brown_l = 0.985 * brown_l + rng.uniform(-0.04, 0.04)
+        brown_r = 0.985 * brown_r + rng.uniform(-0.04, 0.04)
+        lp_l += alpha * (brown_l - lp_l)
+        lp_r += alpha * (brown_r - lp_r)
+
+        left = sub + pad_a + 0.7 * pad_b + 0.5 * pad_c + rain_gain * lp_l
+        right = sub + 0.7 * pad_a + pad_b + 0.8 * pad_c + rain_gain * lp_r
+
+        # Soft fade envelope at boundaries for guaranteed click-free looping
+        win = 1.0
+        if fade_samples > 0:
+            if i < fade_samples:
+                win = 0.5 * (1.0 - math.cos(math.pi * i / float(fade_samples)))
+            elif i >= n_samples - fade_samples:
+                win = 0.5 * (1.0 - math.cos(math.pi * (n_samples - 1 - i) / float(fade_samples)))
+
+        s_l = max(-32767, min(32767, int(left * win * 22000.0)))
+        s_r = max(-32767, min(32767, int(right * win * 22000.0)))
+        chunk.extend(struct.pack("<hh", s_l, s_r))
+        if len(chunk) >= 65536:
+            frames.extend(chunk)
+            chunk.clear()
+
+    if chunk:
+        frames.extend(chunk)
+
+    with wave.open(str(out_wav), "wb") as wf:
+        wf.setnchannels(2)
+        wf.setsampwidth(2)
+        wf.setframerate(sample_rate)
+        wf.writeframes(bytes(frames))
+    return out_wav
+
+
+def generate_track_ffmpeg(spec: dict, out_ogg: Path) -> bool:
+    """Fast native ffmpeg DSP generation of warm analog low-pass pad + rain/vinyl .ogg."""
+    ffmpeg = shutil.which("ffmpeg")
+    if not ffmpeg:
+        return False
+
+    dur = int(spec["duration"])
+    b = float(spec["base_hz"])
+    p1, p2, p3 = spec["pad_hz"]
+    rg = float(spec["rain_gain"])
+    lp = int(spec["lp_hz"])
+    fade_out_st = max(1.0, dur - 2.5)
+
+    expr_l = (
+        f"0.22*sin(2*PI*{b}*t)+0.08*sin(2*PI*{b*0.5}*t)+"
+        f"0.11*(0.65+0.35*sin(2*PI*0.08*t))*sin(2*PI*{p1}*t)+"
+        f"0.08*(0.65+0.35*sin(2*PI*0.11*t+1.4))*sin(2*PI*{p2}*t)+"
+        f"0.05*(0.60+0.40*sin(2*PI*0.05*t+2.8))*sin(2*PI*{p3}*t)"
+    )
+    expr_r = (
+        f"0.22*sin(2*PI*{b}*t)+0.08*sin(2*PI*{b*0.5}*t)+"
+        f"0.08*(0.65+0.35*sin(2*PI*0.08*t+0.5))*sin(2*PI*{p1}*t+0.3)+"
+        f"0.11*(0.65+0.35*sin(2*PI*0.11*t+1.9))*sin(2*PI*{p2}*t)+"
+        f"0.06*(0.60+0.40*sin(2*PI*0.05*t+2.1))*sin(2*PI*{p3}*t+0.6)"
+    )
+    filt = (
+        f"[0:a]lowpass=f={lp},lowpass=f={lp}[pad];"
+        f"[1:a]lowpass=f=360,highpass=f=45,volume={rg}[rain];"
+        f"[pad][rain]amix=inputs=2:duration=shortest:normalize=0,"
+        f"afade=t=in:st=0:d=2.5,afade=t=out:st={fade_out_st}:d=2.5,"
+        f"volume=0.78[out]"
+    )
+    cmd = [
+        ffmpeg,
+        "-y",
+        "-v",
+        "error",
+        "-f",
+        "lavfi",
+        "-i",
+        f"aevalsrc={expr_l}|{expr_r}:s=44100:d={dur}",
+        "-f",
+        "lavfi",
+        "-i",
+        f"anoisesrc=color=brown:r=44100:d={dur}:seed={int(spec['seed'])}",
+        "-filter_complex",
+        filt,
+        "-map",
+        "[out]",
+        "-c:a",
+        "libvorbis",
+        "-q:a",
+        "4",
+        str(out_ogg),
+    ]
+    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=60.0, check=False)
+    return proc.returncode == 0 and out_ogg.is_file() and out_ogg.stat().st_size > 10240
+
+
+def encode_wav_to_ogg(wav_path: Path, out_ogg: Path) -> bool:
+    """Encode WAV to Ogg Vorbis using ffmpeg, oggenc, or gst-launch-1.0."""
+    if shutil.which("ffmpeg"):
+        proc = subprocess.run(
+            ["ffmpeg", "-y", "-v", "error", "-i", str(wav_path), "-c:a", "libvorbis", "-q:a", "4", str(out_ogg)],
+            capture_output=True,
+            timeout=60.0,
+            check=False,
+        )
+        if proc.returncode == 0 and out_ogg.is_file():
+            return True
+    if shutil.which("oggenc"):
+        proc = subprocess.run(
+            ["oggenc", "-Q", "-q", "4", "-o", str(out_ogg), str(wav_path)],
+            capture_output=True,
+            timeout=60.0,
+            check=False,
+        )
+        if proc.returncode == 0 and out_ogg.is_file():
+            return True
+    if shutil.which("gst-launch-1.0"):
+        proc = subprocess.run(
+            [
+                "gst-launch-1.0",
+                "-q",
+                "filesrc",
+                f"location={wav_path}",
+                "!",
+                "wavparse",
+                "!",
+                "audioconvert",
+                "!",
+                "vorbisenc",
+                "quality=0.4",
+                "!",
+                "oggmux",
+                "!",
+                "filesink",
+                f"location={out_ogg}",
+            ],
+            capture_output=True,
+            timeout=60.0,
+            check=False,
+        )
+        if proc.returncode == 0 and out_ogg.is_file():
+            return True
+    return False
+
+
+def generate_all(output_dir: Path) -> int:
+    output_dir.mkdir(parents=True, exist_ok=True)
+    for spec in TRACK_SPECS:
+        target = output_dir / spec["filename"]
+        if generate_track_ffmpeg(spec, target):
+            print(f"[boru-lofi-gen] Uretildi (ffmpeg): {target} ({target.stat().st_size} B)")
+            continue
+        with tempfile.TemporaryDirectory() as td:
+            wav_tmp = Path(td) / "tmp.wav"
+            synthesize_warm_pad_wav(
+                wav_tmp,
+                duration_sec=float(spec["duration"]),
+                base_hz=float(spec["base_hz"]),
+                pad_hz=spec["pad_hz"],
+                rain_gain=float(spec["rain_gain"]),
+                seed=int(spec["seed"]),
+            )
+            if encode_wav_to_ogg(wav_tmp, target):
+                print(f"[boru-lofi-gen] Uretildi (DSP+encoder): {target} ({target.stat().st_size} B)")
+            else:
+                print(f"[boru-lofi-gen] Hata: {target} OGG olarak kodlanamadi.", file=sys.stderr)
+                return 1
+    return 0
+
+
+def run_self_check() -> int:
+    with tempfile.TemporaryDirectory() as td:
+        wav_p = Path(td) / "test-pad.wav"
+        synthesize_warm_pad_wav(wav_p, duration_sec=2.0, sample_rate=22050)
+        assert wav_p.is_file() and wav_p.stat().st_size > 20000
+        with wave.open(str(wav_p), "rb") as wf:
+            assert wf.getnchannels() == 2
+            assert wf.getframerate() == 22050
+            assert wf.getnframes() == 44100
+    print("[boru-lofi-gen] self-check OK")
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(prog="boru-lofi-gen", description="BörüSounds Çevrimdışı Sıcak Analog Lofi Üreticisi")
+    p.add_argument("--output-dir", default="/usr/share/boru-os/sounds/lofi", help="Hedef .ogg çıktı klasörü")
+    p.add_argument("--check", action="store_true", help="Pure-Python DSP WAV sentez testi çalıştır")
+    return p
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv if argv is not None else sys.argv[1:])
+    if args.check:
+        return run_self_check()
+    return generate_all(Path(args.output_dir))
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

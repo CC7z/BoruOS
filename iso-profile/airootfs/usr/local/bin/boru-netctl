@@ -1,0 +1,446 @@
+#!/usr/bin/env python3
+"""boru-netctl - Börü OS Yerel Ağ Keşif, Bant Genişliği (tc/nftables) ve Erişim Kontrol Yardımcısı."""
+
+from __future__ import annotations
+
+import argparse
+import ipaddress
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any
+
+IFACE_RE = re.compile(r"^[a-zA-Z0-9._-]{1,15}$")
+MAC_RE = re.compile(r"^([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}$")
+STATE_DIR = Path(os.environ.get("BORU_NETCTL_STATE_DIR", "/run/boru-netctl"))
+
+
+def validate_iface(iface: str) -> str:
+    clean = iface.strip()
+    if not IFACE_RE.match(clean):
+        raise ValueError(f"Gecersiz ag arayuzu adi: {iface!r}")
+    return clean
+
+
+def validate_ipv4(ip_str: str) -> str:
+    addr = ipaddress.ip_address(ip_str.strip())
+    if addr.version != 4:
+        raise ValueError(f"Yalnizca IPv4 adresi desteklenir: {ip_str!r}")
+    if addr.is_multicast or addr.is_unspecified:
+        raise ValueError(f"Gecersiz hedef IPv4: {ip_str!r}")
+    return str(addr)
+
+
+def validate_rate_kbps(kbps: int) -> int:
+    val = int(kbps)
+    if val < 64 or val > 10_000_000:
+        raise ValueError(f"Hiz siniri 64..10000000 kbps araliginda olmali: {kbps}")
+    return val
+
+
+def parse_ip_neigh_json(raw: str) -> list[dict[str, str]]:
+    """Parse `ip -j neigh show` output."""
+    try:
+        data = json.loads(raw)
+    except json.JSONDecodeError:
+        return []
+    if not isinstance(data, list):
+        return []
+    devices: list[dict[str, str]] = []
+    for item in data:
+        if not isinstance(item, dict):
+            continue
+        dst = str(item.get("dst") or "").strip()
+        if not dst or ":" in dst:
+            continue
+        state_list = item.get("state") or []
+        state_str = ",".join(str(s) for s in state_list) if isinstance(state_list, list) else str(state_list)
+        devices.append(
+            {
+                "ip": dst,
+                "mac": str(item.get("lladdr") or "").lower(),
+                "iface": str(item.get("dev") or ""),
+                "state": state_str or "UNKNOWN",
+                "vendor": "",
+                "source": "ip-neigh",
+            }
+        )
+    return devices
+
+
+def parse_arp_scan_plain(raw: str, iface: str = "") -> list[dict[str, str]]:
+    """Parse `arp-scan --localnet --plain` output lines: `<ip>\\t<mac>\\t<vendor>`."""
+    devices: list[dict[str, str]] = []
+    for line in raw.splitlines():
+        s = line.strip()
+        if not s or s.startswith("#"):
+            continue
+        parts = s.split("\t")
+        if len(parts) < 2:
+            parts = s.split(None, 2)
+        if len(parts) < 2:
+            continue
+        ip_cand, mac_cand = parts[0].strip(), parts[1].strip().lower()
+        try:
+            ipaddress.ip_address(ip_cand)
+        except ValueError:
+            continue
+        if not MAC_RE.match(mac_cand):
+            continue
+        vendor = parts[2].strip() if len(parts) >= 3 else ""
+        devices.append(
+            {
+                "ip": ip_cand,
+                "mac": mac_cand,
+                "iface": iface,
+                "state": "REACHABLE",
+                "vendor": vendor,
+                "source": "arp-scan",
+            }
+        )
+    return devices
+
+
+def _run(argv: list[str], input_text: str | None = None) -> tuple[int, str, str]:
+    try:
+        p = subprocess.run(
+            argv,
+            input=input_text,
+            capture_output=True,
+            text=True,
+            timeout=10.0,
+            check=False,
+        )
+        return p.returncode, p.stdout or "", p.stderr or ""
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return 1, "", str(exc)
+
+
+def _rules_file() -> Path:
+    return STATE_DIR / "rules.json"
+
+
+def load_rules() -> dict[str, Any]:
+    fp = _rules_file()
+    if fp.is_file():
+        try:
+            data = json.loads(fp.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                return data
+        except (OSError, json.JSONDecodeError):
+            pass
+    return {"limits": {}, "blocked": []}
+
+
+def save_rules(data: dict[str, Any]) -> None:
+    STATE_DIR.mkdir(parents=True, exist_ok=True)
+    fp = _rules_file()
+    tmp = fp.with_name(f"rules.json.tmp.{os.getpid()}")
+    tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    os.replace(tmp, fp)
+
+
+def detect_default_iface() -> str:
+    rc, out, _ = _run(["ip", "-j", "route", "show", "default"])
+    if rc == 0 and out.strip():
+        try:
+            routes = json.loads(out)
+            if isinstance(routes, list) and routes:
+                dev = str(routes[0].get("dev") or "")
+                if dev and IFACE_RE.match(dev):
+                    return dev
+        except json.JSONDecodeError:
+            pass
+    rc2, out2, _ = _run(["ip", "-j", "link", "show", "up"])
+    if rc2 == 0 and out2.strip():
+        try:
+            links = json.loads(out2)
+            for lnk in links:
+                ifname = str(lnk.get("ifname") or "")
+                if ifname and ifname != "lo" and IFACE_RE.match(ifname):
+                    return ifname
+        except json.JSONDecodeError:
+            pass
+    return "eth0"
+
+
+def _ensure_nft_table_and_apply(rules: dict[str, Any]) -> tuple[bool, str]:
+    nft = shutil.which("nft")
+    if not nft:
+        return False, "nftables (nft) komutu bulunamadi."
+
+    lines = [
+        "table inet boru_netctl",
+        "delete table inet boru_netctl",
+        "table inet boru_netctl {",
+        "  chain input {",
+        "    type filter hook input priority 0; policy accept;",
+    ]
+    for ip in sorted(set(rules.get("blocked") or [])):
+        lines.append(f'    ip saddr {ip} drop comment "boru-block-{ip}"')
+    for ip, lim in sorted((rules.get("limits") or {}).items()):
+        down_kbytes = max(8, int(lim.get("down_kbps", 1024)) // 8)
+        lines.append(
+            f'    ip saddr {ip} limit rate over {down_kbytes} kbytes/second burst 64 kbytes drop comment "boru-limit-in-{ip}"'
+        )
+    lines.extend(
+        [
+            "  }",
+            "  chain output {",
+            "    type filter hook output priority 0; policy accept;",
+        ]
+    )
+    for ip in sorted(set(rules.get("blocked") or [])):
+        lines.append(f'    ip daddr {ip} drop comment "boru-block-{ip}"')
+    for ip, lim in sorted((rules.get("limits") or {}).items()):
+        up_kbytes = max(8, int(lim.get("up_kbps", 1024)) // 8)
+        lines.append(
+            f'    ip daddr {ip} limit rate over {up_kbytes} kbytes/second burst 64 kbytes drop comment "boru-limit-out-{ip}"'
+        )
+    lines.extend(
+        [
+            "  }",
+            "  chain forward {",
+            "    type filter hook forward priority 0; policy accept;",
+        ]
+    )
+    for ip in sorted(set(rules.get("blocked") or [])):
+        lines.append(f'    ip saddr {ip} drop comment "boru-block-fwd-{ip}"')
+        lines.append(f'    ip daddr {ip} drop comment "boru-block-fwd-{ip}"')
+    for ip, lim in sorted((rules.get("limits") or {}).items()):
+        down_kbytes = max(8, int(lim.get("down_kbps", 1024)) // 8)
+        up_kbytes = max(8, int(lim.get("up_kbps", 1024)) // 8)
+        lines.append(
+            f'    ip daddr {ip} limit rate over {down_kbytes} kbytes/second burst 64 kbytes drop comment "boru-limit-fwd-in-{ip}"'
+        )
+        lines.append(
+            f'    ip saddr {ip} limit rate over {up_kbytes} kbytes/second burst 64 kbytes drop comment "boru-limit-fwd-out-{ip}"'
+        )
+    lines.extend(["  }", "}"])
+
+    script = "\n".join(lines) + "\n"
+    rc, _out, err = _run([nft, "-f", "-"], input_text=script)
+    if rc != 0:
+        return False, err.strip() or f"nft hata kodu: {rc}"
+    return True, "nftables kurallari guncellendi"
+
+
+def _apply_tc_limits(iface: str, rules: dict[str, Any]) -> tuple[bool, str]:
+    tc = shutil.which("tc")
+    if not tc:
+        return True, "tc bulunamadi (nftables kotasi aktif)"
+
+    limits_for_iface = {ip: lim for ip, lim in (rules.get("limits") or {}).items() if lim.get("iface") == iface}
+    _run([tc, "qdisc", "del", "dev", iface, "root"])
+    if not limits_for_iface:
+        return True, "tc kurallari temizlendi"
+
+    rc, _o, e = _run([tc, "qdisc", "replace", "dev", iface, "root", "handle", "1:", "htb", "default", "99"])
+    if rc != 0:
+        return False, e.strip() or "tc root qdisc olusturulamadi"
+    _run([tc, "class", "replace", "dev", iface, "parent", "1:", "classid", "1:1", "htb", "rate", "1000mbit"])
+    _run([tc, "class", "replace", "dev", iface, "parent", "1:1", "classid", "1:99", "htb", "rate", "1000mbit"])
+
+    idx = 10
+    for ip, lim in sorted(limits_for_iface.items()):
+        cid = f"1:{idx}"
+        idx += 1
+        rate_kbit = f"{int(lim.get('up_kbps', 1024))}kbit"
+        _run([tc, "class", "replace", "dev", iface, "parent", "1:1", "classid", cid, "htb", "rate", rate_kbit, "ceil", rate_kbit])
+        _run([tc, "filter", "replace", "dev", iface, "protocol", "ip", "parent", "1:0", "prio", "1", "u32", "match", "ip", "dst", f"{ip}/32", "flowid", cid])
+    return True, "tc HTB trafik sekillendirme uygulandi"
+
+
+def cmd_scan(iface: str | None, as_json: bool) -> int:
+    target_iface = validate_iface(iface) if iface else detect_default_iface()
+    merged: dict[str, dict[str, str]] = {}
+
+    if shutil.which("ip"):
+        rc, out, _ = _run(["ip", "-j", "neigh", "show"])
+        if rc == 0:
+            for dev in parse_ip_neigh_json(out):
+                merged[dev["ip"]] = dev
+
+    if os.geteuid() == 0 and shutil.which("arp-scan"):
+        rc, out, _ = _run(["arp-scan", "--interface", target_iface, "--localnet", "--plain", "--quiet"])
+        if rc == 0:
+            for dev in parse_arp_scan_plain(out, iface=target_iface):
+                cur = merged.get(dev["ip"], {})
+                merged[dev["ip"]] = {
+                    "ip": dev["ip"],
+                    "mac": dev["mac"] or cur.get("mac", ""),
+                    "iface": dev["iface"] or cur.get("iface", target_iface),
+                    "state": dev["state"],
+                    "vendor": dev["vendor"] or cur.get("vendor", ""),
+                    "source": "arp-scan",
+                }
+
+    devices = sorted(merged.values(), key=lambda d: tuple(int(p) for p in d["ip"].split(".") if p.isdigit()))
+    payload = {"iface": target_iface, "devices": devices, "count": len(devices)}
+    if as_json:
+        print(json.dumps(payload, indent=2, ensure_ascii=False))
+    else:
+        print(f"Arayuz: {target_iface} ({len(devices)} cihaz)")
+        for d in devices:
+            print(f"  {d['ip']:<16} {d['mac']:<18} {d['state']:<12} {d['vendor']}")
+    return 0
+
+
+def cmd_limit(iface: str | None, ip_str: str, down_kbps: int, up_kbps: int, as_json: bool) -> int:
+    if os.geteuid() != 0:
+        msg = "Bant genisligi sinirlama root/pkexec yetkisi gerektirir."
+        print(json.dumps({"ok": False, "error": msg}) if as_json else msg, file=sys.stderr)
+        return 1
+    clean_iface = validate_iface(iface) if iface else detect_default_iface()
+    clean_ip = validate_ipv4(ip_str)
+    down = validate_rate_kbps(down_kbps)
+    up = validate_rate_kbps(up_kbps)
+
+    rules = load_rules()
+    rules.setdefault("limits", {})[clean_ip] = {
+        "iface": clean_iface,
+        "down_kbps": down,
+        "up_kbps": up,
+    }
+    ok_nft, msg_nft = _ensure_nft_table_and_apply(rules)
+    ok_tc, msg_tc = _apply_tc_limits(clean_iface, rules)
+    ok = ok_nft and ok_tc
+    if ok:
+        save_rules(rules)
+    payload = {"ok": ok, "ip": clean_ip, "iface": clean_iface, "down_kbps": down, "up_kbps": up, "nft": msg_nft, "tc": msg_tc}
+    print(json.dumps(payload, ensure_ascii=False) if as_json else f"[boru-netctl] {msg_nft} / {msg_tc}")
+    return 0 if ok else 1
+
+
+def cmd_block(ip_str: str, unblock: bool, as_json: bool) -> int:
+    if os.geteuid() != 0:
+        msg = "Ag kurali degistirmek root/pkexec yetkisi gerektirir."
+        print(json.dumps({"ok": False, "error": msg}) if as_json else msg, file=sys.stderr)
+        return 1
+    clean_ip = validate_ipv4(ip_str)
+    rules = load_rules()
+    blocked = set(rules.get("blocked") or [])
+    if unblock:
+        blocked.discard(clean_ip)
+        (rules.get("limits") or {}).pop(clean_ip, None)
+    else:
+        blocked.add(clean_ip)
+    rules["blocked"] = sorted(blocked)
+
+    ok_nft, msg_nft = _ensure_nft_table_and_apply(rules)
+    if ok_nft:
+        save_rules(rules)
+    payload = {"ok": ok_nft, "ip": clean_ip, "blocked": not unblock, "message": msg_nft}
+    print(json.dumps(payload, ensure_ascii=False) if as_json else f"[boru-netctl] {msg_nft}")
+    return 0 if ok_nft else 1
+
+
+def cmd_rules(as_json: bool) -> int:
+    rules = load_rules()
+    if as_json:
+        print(json.dumps({"iface_default": detect_default_iface(), **rules}, indent=2, ensure_ascii=False))
+    else:
+        print("Engellenen IP'ler:", ", ".join(rules.get("blocked") or []) or "yok")
+        for ip, lim in (rules.get("limits") or {}).items():
+            print(f"Limit {ip}: down={lim['down_kbps']} kbps, up={lim['up_kbps']} kbps ({lim['iface']})")
+    return 0
+
+
+def cmd_reset(as_json: bool) -> int:
+    if os.geteuid() != 0:
+        msg = "Kurallari sifirlamak root/pkexec yetkisi gerektirir."
+        print(json.dumps({"ok": False, "error": msg}) if as_json else msg, file=sys.stderr)
+        return 1
+    rules = load_rules()
+    ifaces = {lim.get("iface") for lim in (rules.get("limits") or {}).values() if lim.get("iface")}
+    ifaces.add(detect_default_iface())
+    if shutil.which("nft"):
+        _run(["nft", "delete", "table", "inet", "boru_netctl"])
+    if shutil.which("tc"):
+        for ifc in ifaces:
+            _run(["tc", "qdisc", "del", "dev", str(ifc), "root"])
+    save_rules({"limits": {}, "blocked": []})
+    payload = {"ok": True, "message": "Tum boru-netctl kurallari sifirlandi"}
+    print(json.dumps(payload, ensure_ascii=False) if as_json else payload["message"])
+    return 0
+
+
+def run_self_check() -> int:
+    assert validate_iface("wlan0") == "wlan0"
+    assert validate_ipv4("192.168.1.42") == "192.168.1.42"
+    assert validate_rate_kbps(2048) == 2048
+    for bad in ("eth0; rm -rf /", "127.0.0.1/24", "::1", "999.1.1.1"):
+        try:
+            if "." in bad or ":" in bad:
+                validate_ipv4(bad)
+            else:
+                validate_iface(bad)
+            raise AssertionError(f"Should reject {bad}")
+        except ValueError:
+            pass
+    neigh = parse_ip_neigh_json('[{"dst":"192.168.1.1","lladdr":"aa:bb:cc:dd:ee:ff","dev":"wlan0","state":["REACHABLE"]}]')
+    assert len(neigh) == 1 and neigh[0]["mac"] == "aa:bb:cc:dd:ee:ff"
+    arp = parse_arp_scan_plain("192.168.1.15\t00:11:22:33:44:55\tBoru Device\n", iface="wlan0")
+    assert len(arp) == 1 and arp[0]["vendor"] == "Boru Device"
+    print("[boru-netctl] self-check OK")
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(prog="boru-netctl", description="Börü OS Yerel Ağ Kontrol Yardımcısı (pkexec)")
+    p.add_argument("--check", action="store_true", help="Girdi doğrulama ve ayrıştırıcı testlerini çalıştır")
+    sub = p.add_subparsers(dest="command")
+
+    p_scan = sub.add_parser("scan", help="Yerel ağdaki cihazları tara")
+    p_scan.add_argument("--iface", default=None)
+    p_scan.add_argument("--json", action="store_true")
+
+    p_lim = sub.add_parser("limit", help="Seçili IP için bant genişliği sınırı uygula")
+    p_lim.add_argument("--iface", default=None)
+    p_lim.add_argument("--ip", required=True)
+    p_lim.add_argument("--down", type=int, required=True, help="İndirme sınırı (kbps)")
+    p_lim.add_argument("--up", type=int, required=True, help="Yükleme sınırı (kbps)")
+    p_lim.add_argument("--json", action="store_true")
+
+    p_blk = sub.add_parser("block", help="Seçili IP erişimini engelle (nftables)")
+    p_blk.add_argument("--ip", required=True)
+    p_blk.add_argument("--json", action="store_true")
+
+    p_ublk = sub.add_parser("unblock", help="Seçili IP engelini ve hız sınırını kaldır")
+    p_ublk.add_argument("--ip", required=True)
+    p_ublk.add_argument("--json", action="store_true")
+
+    p_rules = sub.add_parser("rules", help="Aktif kuralları listele")
+    p_rules.add_argument("--json", action="store_true")
+
+    p_rst = sub.add_parser("reset", help="Tüm yerel ağ kurallarını temizle")
+    p_rst.add_argument("--json", action="store_true")
+    return p
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv if argv is not None else sys.argv[1:])
+    if args.check:
+        return run_self_check()
+    if args.command == "scan":
+        return cmd_scan(args.iface, args.json)
+    if args.command == "limit":
+        return cmd_limit(args.iface, args.ip, args.down, args.up, args.json)
+    if args.command == "block":
+        return cmd_block(args.ip, unblock=False, as_json=args.json)
+    if args.command == "unblock":
+        return cmd_block(args.ip, unblock=True, as_json=args.json)
+    if args.command == "rules":
+        return cmd_rules(args.json)
+    if args.command == "reset":
+        return cmd_reset(args.json)
+    build_parser().print_help()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

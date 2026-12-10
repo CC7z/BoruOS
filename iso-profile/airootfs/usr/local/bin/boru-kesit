@@ -1,0 +1,418 @@
+#!/usr/bin/env python3
+"""boru-kesit - Kesit: Ekran Görüntüsü (Alan/Tam/Pencere), Canlı HEX/RGB Renk Seçici ve BörüDrop."""
+
+from __future__ import annotations
+
+import argparse
+import os
+import shutil
+import sys
+import time
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+
+_LIB_CANDIDATES = [
+    str(Path(__file__).resolve().parent.parent.parent / "lib" / "boru-os"),
+    "/usr/lib/boru-os",
+]
+for _cand in _LIB_CANDIDATES:
+    if Path(_cand).is_dir() and _cand not in sys.path:
+        sys.path.insert(0, _cand)
+
+from boru_ui.helpers import (  # noqa: E402
+    check_gtk4_available,
+    copy_to_clipboard,
+    run_cmd,
+    run_json_cmd,
+    send_to_borudrop,
+)
+
+
+def screenshots_dir() -> Path:
+    env = os.environ.get("BORU_SHOT_DIR", "").strip()
+    if env:
+        return Path(env)
+    return Path.home() / "Pictures" / "Screenshots"
+
+
+def parse_ppm_pixel(raw: bytes) -> tuple[int, int, int]:
+    """Parse P6 (binary) or P3 (ASCII) 1x1 PPM data into (R, G, B)."""
+    if raw.startswith(b"P6"):
+        idx = 2
+        tokens: list[bytes] = []
+        n = len(raw)
+        while len(tokens) < 3 and idx < n:
+            while idx < n and raw[idx] in b" \t\r\n":
+                idx += 1
+            if idx < n and raw[idx] == ord("#"):
+                while idx < n and raw[idx] != ord("\n"):
+                    idx += 1
+                continue
+            start = idx
+            while idx < n and raw[idx] not in b" \t\r\n":
+                idx += 1
+            if idx > start:
+                tokens.append(raw[start:idx])
+        if idx < n and raw[idx] in b" \t\r\n":
+            idx += 1
+        if len(tokens) == 3 and idx + 3 <= n:
+            return int(raw[idx]), int(raw[idx + 1]), int(raw[idx + 2])
+    elif raw.startswith(b"P3"):
+        cleaned = []
+        for line in raw.decode("ascii", errors="ignore").splitlines():
+            if not line.lstrip().startswith("#"):
+                cleaned.append(line)
+        parts = " ".join(cleaned).split()
+        if len(parts) >= 7:
+            return int(parts[4]), int(parts[5]), int(parts[6])
+    raise ValueError("Gecersiz PPM piksel verisi")
+
+
+def format_color_values(r: int, g: int, b: int) -> dict[str, str]:
+    r_c = max(0, min(255, int(r)))
+    g_c = max(0, min(255, int(g)))
+    b_c = max(0, min(255, int(b)))
+    return {
+        "hex": f"#{r_c:02X}{g_c:02X}{b_c:02X}",
+        "rgb": f"rgb({r_c}, {g_c}, {b_c})",
+    }
+
+
+def capture_screenshot(mode: str = "area", delay_sec: int = 0) -> tuple[bool, Path | None, str]:
+    """Capture screen via grim/slurp/hyprctl and save under ~/Pictures/Screenshots."""
+    if not shutil.which("grim"):
+        return False, None, "grim komutu kurulu değil."
+
+    if delay_sec > 0:
+        time.sleep(delay_sec)
+
+    out_dir = screenshots_dir()
+    out_dir.mkdir(parents=True, exist_ok=True)
+    out_file = out_dir / f"kesit-{datetime.now().strftime('%Y%m%d-%H%M%S')}.png"
+
+    if mode == "area":
+        if not shutil.which("slurp"):
+            return False, None, "Alan seçimi için slurp kurulu değil."
+        rc, geom, err = run_cmd(["slurp", "-b", "#2B303344", "-c", "#FAF4ECFF", "-s", "#E5D5C322", "-w", "1"], timeout=60.0)
+        geom = geom.strip()
+        if rc != 0 or not geom:
+            return False, None, "Alan seçimi iptal edildi."
+        rc2, _o, err2 = run_cmd(["grim", "-g", geom, str(out_file)], timeout=10.0)
+        if rc2 != 0:
+            return False, None, err2.strip() or err.strip() or "grim başarısız"
+    elif mode == "window":
+        geom = ""
+        if shutil.which("hyprctl"):
+            clients = run_json_cmd(["hyprctl", "clients", "-j"], timeout=3.0) or []
+            active = run_json_cmd(["hyprctl", "activewindow", "-j"], timeout=3.0) or {}
+            if isinstance(clients, list) and shutil.which("slurp"):
+                rects = []
+                for c in clients:
+                    if not isinstance(c, dict) or c.get("hidden"):
+                        continue
+                    at = c.get("at") or [0, 0]
+                    sz = c.get("size") or [0, 0]
+                    if sz[0] > 0 and sz[1] > 0:
+                        rects.append(f"{at[0]},{at[1]} {sz[0]}x{sz[1]}")
+                if rects:
+                    rc_s, g_s, _ = run_cmd(["slurp", "-r", "-b", "#2B303344", "-c", "#FAF4ECFF"], timeout=60.0, input_text="\n".join(rects) + "\n")
+                    if rc_s == 0 and g_s.strip():
+                        geom = g_s.strip()
+            if not geom and isinstance(active, dict) and active.get("at") and active.get("size"):
+                at = active["at"]
+                sz = active["size"]
+                geom = f"{at[0]},{at[1]} {sz[0]}x{sz[1]}"
+        cmd = ["grim", *(["-g", geom] if geom else []), str(out_file)]
+        rc2, _o, err2 = run_cmd(cmd, timeout=10.0)
+        if rc2 != 0:
+            return False, None, err2.strip() or "Pencere yakalanamadı"
+    else:
+        rc2, _o, err2 = run_cmd(["grim", str(out_file)], timeout=10.0)
+        if rc2 != 0:
+            return False, None, err2.strip() or "Ekran yakalanamadı"
+
+    if shutil.which("wl-copy") and out_file.is_file():
+        import subprocess
+
+        try:
+            with open(out_file, "rb") as fh:
+                subprocess.run(["wl-copy", "--type", "image/png"], stdin=fh, timeout=3.0, check=False)
+        except Exception:
+            pass
+    return True, out_file, f"Kesit kaydedildi: {out_file.name}"
+
+
+def pick_screen_color() -> tuple[bool, dict[str, str] | None, str]:
+    """Pick 1x1 screen pixel via slurp -p + grim -t ppm."""
+    if not shutil.which("slurp") or not shutil.which("grim"):
+        return False, None, "Renk seçimi için slurp ve grim gereklidir."
+    rc, pt, _ = run_cmd(["slurp", "-p", "-b", "#00000000"], timeout=60.0)
+    point = pt.strip().split()[0] if rc == 0 and pt.strip() else ""
+    if not point:
+        return False, None, "Renk seçimi iptal edildi."
+    import subprocess
+
+    try:
+        proc = subprocess.run(["grim", "-g", f"{point} 1x1", "-t", "ppm", "-"], capture_output=True, timeout=5.0, check=False)
+        if proc.returncode != 0:
+            return False, None, proc.stderr.decode("utf-8", errors="replace").strip() or "Piksel okunamadı"
+        r, g, b = parse_ppm_pixel(proc.stdout)
+        col = format_color_values(r, g, b)
+        copy_to_clipboard(col["hex"])
+        return True, col, f"Renk seçildi: {col['hex']} ({col['rgb']})"
+    except Exception as exc:
+        return False, None, str(exc)
+
+
+def launch_gui() -> int:
+    ok, msg = check_gtk4_available()
+    if not ok:
+        print(f"[boru-kesit] Hata: {msg}", file=sys.stderr)
+        return 1
+
+    import gi  # type: ignore
+
+    gi.require_version("Gtk", "4.0")
+    from gi.repository import GLib, Gtk  # type: ignore
+    from boru_ui.widgets import (  # noqa: E402
+        clear_container,
+        make_button,
+        make_card,
+        make_empty_state,
+        make_kv_row,
+        make_section_label,
+    )
+    from boru_ui.window import BoruApplication, BoruWindow  # noqa: E402
+
+    class KesitWindow(BoruWindow):
+        def __init__(self, app: Gtk.Application) -> None:
+            super().__init__(app, title="Kesit", subtitle="Ekran Yakalama & Renk Seçici", width=900, height=620)
+            self.last_image: Path | None = None
+            self.last_color: dict[str, str] | None = None
+            self.color_history: list[dict[str, str]] = []
+            self.delay_sec: int = 0
+            self._build_ui()
+
+        def _build_ui(self) -> None:
+            root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+            root.set_margin_start(12)
+            root.set_margin_end(12)
+            root.set_margin_top(12)
+            root.set_margin_bottom(12)
+
+            tb = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+            tb.append(make_button("Bölgesel Kesit", "primary", lambda _b: self._do_capture("area")))
+            tb.append(make_button("Tam Ekran", "default", lambda _b: self._do_capture("full")))
+            tb.append(make_button("Pencere Seç", "default", lambda _b: self._do_capture("window")))
+            tb.append(make_button("Renk Seç (HEX/RGB)", "ok", lambda _b: self._do_pick_color()))
+            sp = Gtk.Box()
+            sp.set_hexpand(True)
+            tb.append(sp)
+            tb.append(Gtk.Label(label="Gecikme:"))
+            self.delay_btns: dict[int, Gtk.Button] = {}
+            for sec in (0, 3, 5):
+                b = make_button(f"{sec}s", "flat", lambda _b, s=sec: self._set_delay(s))
+                self.delay_btns[sec] = b
+                tb.append(b)
+            root.append(tb)
+
+            main = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+            main.set_vexpand(True)
+
+            # Left: Screenshot preview
+            prev_card, self.prev_box = make_card("Kesit Önizlemesi", tight=False)
+            prev_card.set_hexpand(True)
+            prev_card.set_vexpand(True)
+            self.prev_box.set_vexpand(True)
+            self.prev_box.append(make_empty_state("Henüz Kesit Alınmadı", "Yukarıdaki yakalama modlarından birini seçin."))
+            main.append(prev_card)
+
+            # Right: Color picker + BörüDrop actions
+            side = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+            side.set_size_request(290, -1)
+
+            col_card, col_in = make_card("Canlı Renk Seçici", tight=True)
+            self.swatch = Gtk.DrawingArea()
+            self.swatch.set_content_height(56)
+            self.swatch.set_draw_func(self._draw_swatch)
+            col_in.append(self.swatch)
+            self.hex_lbl = Gtk.Label(label="#2B3033")
+            self.hex_lbl.add_css_class("boru-metric")
+            self.hex_lbl.set_selectable(True)
+            self.rgb_lbl = Gtk.Label(label="rgb(43, 48, 51)")
+            self.rgb_lbl.add_css_class("boru-mono")
+            self.rgb_lbl.set_selectable(True)
+            col_in.append(self.hex_lbl)
+            col_in.append(self.rgb_lbl)
+
+            cbtns = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+            cbtns.append(make_button("HEX Kopyala", "default", lambda _b: self._copy_hex()))
+            cbtns.append(make_button("Rengi BörüDrop'a At", "primary", lambda _b: self._drop_color()))
+            col_in.append(cbtns)
+            side.append(col_card)
+
+            hist_card, self.hist_box = make_card("Renk Geçmişi", tight=True)
+            hist_card.set_vexpand(True)
+            side.append(hist_card)
+
+            drop_card, drop_in = make_card("BörüDrop Aktarımı", tight=True)
+            drop_in.append(make_button("Son Kesiti BörüDrop'a Gönder", "primary", lambda _b: self._drop_image()))
+            drop_in.append(make_button("Ekran Görüntüleri Klasörünü Aç", "default", lambda _b: self._open_shots_dir()))
+            side.append(drop_card)
+
+            main.append(side)
+            root.append(main)
+            self.set_body(root)
+            self._set_delay(0)
+
+        def _set_delay(self, sec: int) -> None:
+            self.delay_sec = sec
+            for k, b in self.delay_btns.items():
+                if k == sec:
+                    b.add_css_class("boru-tab-active")
+                else:
+                    b.remove_css_class("boru-tab-active")
+
+        def _draw_swatch(self, _area, ctx, w: int, h: int) -> None:
+            hx = (self.last_color or {}).get("hex") or "#2B3033"
+            s = hx.lstrip("#")
+            r, g, b = int(s[0:2], 16) / 255.0, int(s[2:4], 16) / 255.0, int(s[4:6], 16) / 255.0
+            ctx.set_source_rgb(r, g, b)
+            ctx.rectangle(0, 0, w, h)
+            ctx.fill()
+
+        def _do_capture(self, mode: str) -> None:
+            self.set_visible(False)
+
+            def _run() -> bool:
+                ok_c, path, msg_c = capture_screenshot(mode=mode, delay_sec=max(1, self.delay_sec) if self.delay_sec else 0)
+                self.set_visible(True)
+                self.present()
+                if ok_c and path is not None:
+                    self.last_image = path
+                    clear_container(self.prev_box)
+                    pic = Gtk.Picture.new_for_filename(str(path))
+                    pic.set_can_shrink(True)
+                    pic.set_vexpand(True)
+                    pic.set_content_fit(Gtk.ContentFit.CONTAIN)
+                    self.prev_box.append(pic)
+                    self.prev_box.append(make_kv_row("Dosya", str(path)))
+                    self.show_toast(msg_c + " (Panoya kopyalandı)", "ok")
+                else:
+                    self.show_toast(msg_c, "warn")
+                return False
+
+            GLib.timeout_add(220, _run)
+
+        def _do_pick_color(self) -> None:
+            self.set_visible(False)
+
+            def _run() -> bool:
+                ok_p, col, msg_p = pick_screen_color()
+                self.set_visible(True)
+                self.present()
+                if ok_p and col is not None:
+                    self.last_color = col
+                    self.hex_lbl.set_label(col["hex"])
+                    self.rgb_lbl.set_label(col["rgb"])
+                    self.swatch.queue_draw()
+                    self.color_history.insert(0, col)
+                    self.color_history = self.color_history[:8]
+                    self._render_color_history()
+                    self.show_toast(msg_p + " (Kopyalandı)", "ok")
+                else:
+                    self.show_toast(msg_p, "warn")
+                return False
+
+            GLib.timeout_add(220, _run)
+
+        def _render_color_history(self) -> None:
+            clear_container(self.hist_box)
+            for item in self.color_history:
+                b = make_button(f"{item['hex']}  •  {item['rgb']}", "flat", lambda _b, c=item: self._select_hist_color(c))
+                b.add_css_class("boru-mono")
+                self.hist_box.append(b)
+
+        def _select_hist_color(self, col: dict[str, str]) -> None:
+            self.last_color = col
+            self.hex_lbl.set_label(col["hex"])
+            self.rgb_lbl.set_label(col["rgb"])
+            self.swatch.queue_draw()
+            copy_to_clipboard(col["hex"])
+            self.show_toast(f"Seçildi & kopyalandı: {col['hex']}", "info")
+
+        def _copy_hex(self) -> None:
+            hx = self.hex_lbl.get_text()
+            copy_to_clipboard(hx)
+            self.show_toast(f"Kopyalandı: {hx}", "ok")
+
+        def _drop_color(self) -> None:
+            hx = self.hex_lbl.get_text()
+            ok_d, msg_d = send_to_borudrop(text=hx, source="boru-kesit")
+            self.show_toast(msg_d, "ok" if ok_d else "danger")
+
+        def _drop_image(self) -> None:
+            if not self.last_image or not self.last_image.is_file():
+                self.show_toast("Önce bir ekran kesiti alın.", "warn")
+                return
+            ok_d, msg_d = send_to_borudrop(paths=[self.last_image], source="boru-kesit")
+            self.show_toast(msg_d, "ok" if ok_d else "danger")
+
+        def _open_shots_dir(self) -> None:
+            from boru_ui.helpers import spawn_detached
+
+            d = screenshots_dir()
+            d.mkdir(parents=True, exist_ok=True)
+            spawn_detached(["boru-files", str(d)])
+
+    app = BoruApplication("kesit")
+    app.connect("activate", lambda a: KesitWindow(a).present())
+    return int(app.run([]))
+
+
+def run_self_check() -> int:
+    ppm_p6 = b"P6\n1 1\n255\n\xfa\xf4\xec"
+    r, g, b = parse_ppm_pixel(ppm_p6)
+    col = format_color_values(r, g, b)
+    assert col["hex"] == "#FAF4EC" and col["rgb"] == "rgb(250, 244, 236)"
+    ppm_p3 = b"P3\n1 1\n255\n43 48 51\n"
+    r2, g2, b2 = parse_ppm_pixel(ppm_p3)
+    assert format_color_values(r2, g2, b2)["hex"] == "#2B3033"
+    print("[boru-kesit] self-check OK")
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(prog="boru-kesit", description="Börü OS Kesit: Ekran Yakalama & Renk Seçici")
+    p.add_argument("--area", action="store_true", help="Doğrudan bölgesel kesit al")
+    p.add_argument("--full", action="store_true", help="Doğrudan tam ekran kesiti al")
+    p.add_argument("--window", action="store_true", help="Doğrudan pencere kesiti al")
+    p.add_argument("--color", action="store_true", help="Doğrudan ekrandan renk seç")
+    p.add_argument("--drop", action="store_true", help="Yakalanan kesiti veya rengi BörüDrop'a gönder")
+    p.add_argument("--check", action="store_true", help="GTK4 başlatmadan duman testi çalıştır")
+    return p
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv if argv is not None else sys.argv[1:])
+    if args.check:
+        return run_self_check()
+    if args.area or args.full or args.window:
+        mode = "area" if args.area else ("window" if args.window else "full")
+        ok, path, msg = capture_screenshot(mode=mode)
+        if ok and path and args.drop:
+            send_to_borudrop(paths=[path], source="boru-kesit")
+        print(str(path) if ok and path else msg, file=sys.stdout if ok else sys.stderr)
+        return 0 if ok else 1
+    if args.color:
+        ok, col, msg = pick_screen_color()
+        if ok and col and args.drop:
+            send_to_borudrop(text=col["hex"], source="boru-kesit")
+        print(col["hex"] if ok and col else msg, file=sys.stdout if ok else sys.stderr)
+        return 0 if ok else 1
+    return launch_gui()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -10,6 +10,7 @@ rm -f /etc/systemd/system/getty.target.wants/getty@tty1.service
 systemctl disable getty@tty1.service 2>/dev/null || true
 
 systemctl enable NetworkManager.service
+systemctl enable bluetooth.service 2>/dev/null || true
 systemctl enable boru-battery-limit.service
 systemctl enable boru-powerd.service
 systemctl enable seatd.service
@@ -43,12 +44,15 @@ if [[ -f /etc/sudoers.d/10-boru-wheel ]]; then
   chmod 0440 /etc/sudoers.d/10-boru-wheel
 fi
 
-# Seed user defaults (Kum Beji light theme, GTK 20px lock, Foot, BoruDrop, Screenshots)
+# Seed user defaults (Kum Beji light theme, GTK 20px lock, Foot, BoruDrop, Screenshots, MangoHud, Pad, Sounds)
 mkdir -p \
   /home/boru/.config/boru-os \
   /home/boru/.config/gtk-3.0 \
   /home/boru/.config/gtk-4.0 \
   /home/boru/.config/foot \
+  /home/boru/.config/MangoHud \
+  /home/boru/.local/share/boru-pad \
+  /home/boru/.local/share/boru-sounds/lofi \
   /home/boru/BoruDrop \
   /home/boru/Pictures/Screenshots
 cp /etc/boru-os/theme/default-theme /home/boru/.config/boru-os/theme
@@ -56,7 +60,19 @@ cp /etc/gtk-3.0/settings.ini /home/boru/.config/gtk-3.0/settings.ini
 cp /etc/boru-os/theme/boru-gtk3.css /home/boru/.config/gtk-3.0/gtk.css
 cp /etc/gtk-4.0/settings.ini /home/boru/.config/gtk-4.0/settings.ini
 cp /etc/xdg/foot/foot.ini /home/boru/.config/foot/foot.ini
+cp /etc/boru-os/mangohud/MangoHud.conf /home/boru/.config/MangoHud/MangoHud.conf
 chown -R boru:boru /home/boru
+
+# Global `börü win` / `boru win` wrapper symlink + interactive bash integration
+if [[ -f /usr/local/bin/boru ]]; then
+  chmod 755 /usr/local/bin/boru
+  ln -sf /usr/local/bin/boru /usr/local/bin/börü
+fi
+if [[ -f /etc/bash.bashrc && -f /etc/profile.d/boru-win-shell.sh ]]; then
+  if ! grep -q 'boru-win-shell.sh' /etc/bash.bashrc; then
+    printf '\n[ -r /etc/profile.d/boru-win-shell.sh ] && . /etc/profile.d/boru-win-shell.sh\n' >> /etc/bash.bashrc
+  fi
+fi
 
 # 3. Enable [multilib] and strip build-time [boru-artcraft] file:// repo from live /etc/pacman.conf
 if [[ -f /etc/pacman.conf ]]; then
@@ -164,6 +180,92 @@ for req_file in \
   fi
 done
 
+echo "[customize_airootfs] Verifying Phase 3C-1 GTK4 UI Library & 12 Native Apps:"
+for pkg in gtk4 python-cairo mpv 7zip unrar unzip zip tar mangohud iproute2 nftables nmap arp-scan bluez bluez-utils pipewire-alsa gstreamer gst-plugins-base gst-plugins-good gst-libav vte4 polkit python-gobject python-psutil wireplumber; do
+  pacman -Q "${pkg}"
+done
+
+for req_3c1 in \
+  /usr/lib/boru-os/boru_ui/__init__.py \
+  /usr/lib/boru-os/boru_ui/tokens.py \
+  /usr/lib/boru-os/boru_ui/css.py \
+  /usr/lib/boru-os/boru_ui/helpers.py \
+  /usr/lib/boru-os/boru_ui/theme.py \
+  /usr/lib/boru-os/boru_ui/window.py \
+  /usr/lib/boru-os/boru_ui/widgets.py \
+  /etc/boru-os/mangohud/MangoHud.conf \
+  /etc/profile.d/boru-win-shell.sh \
+  /usr/share/polkit-1/actions/org.boruos.netctl.policy \
+  /usr/local/bin/boru-files \
+  /usr/local/bin/boru-kurtgozu \
+  /usr/local/bin/boru-pad \
+  /usr/local/bin/boru-hesap \
+  /usr/local/bin/boru-nabiz \
+  /usr/local/bin/boru-netctl \
+  /usr/local/bin/boru-kesit \
+  /usr/local/bin/boru-terminal \
+  /usr/local/bin/boru \
+  /usr/local/bin/boru-archive \
+  /usr/local/bin/boru-ayar \
+  /usr/local/bin/boru-case \
+  /usr/local/bin/boru-game \
+  /usr/local/bin/boru-sounds \
+  /usr/local/bin/boru-lofi-daemon \
+  /usr/local/bin/boru-lofi-gen \
+  /usr/share/applications/boru-files.desktop \
+  /usr/share/applications/boru-kurtgozu.desktop \
+  /usr/share/applications/boru-pad.desktop \
+  /usr/share/applications/boru-hesap.desktop \
+  /usr/share/applications/boru-nabiz.desktop \
+  /usr/share/applications/boru-kesit.desktop \
+  /usr/share/applications/boru-terminal.desktop \
+  /usr/share/applications/boru-archive.desktop \
+  /usr/share/applications/boru-ayar.desktop \
+  /usr/share/applications/boru-case.desktop \
+  /usr/share/applications/boru-game.desktop \
+  /usr/share/applications/boru-sounds.desktop; do
+  if [[ ! -f "${req_3c1}" ]]; then
+    echo "[customize_airootfs] ERROR: Missing Phase 3C-1 file: ${req_3c1}" >&2
+    exit 1
+  fi
+done
+
+# Compile-check boru_ui and all Phase 3C-1 Python tools inside target rootfs
+python3 -m py_compile \
+  /usr/lib/boru-os/boru_ui/*.py \
+  /usr/local/bin/boru-files \
+  /usr/local/bin/boru-kurtgozu \
+  /usr/local/bin/boru-pad \
+  /usr/local/bin/boru-hesap \
+  /usr/local/bin/boru-nabiz \
+  /usr/local/bin/boru-netctl \
+  /usr/local/bin/boru-kesit \
+  /usr/local/bin/boru-terminal \
+  /usr/local/bin/boru-archive \
+  /usr/local/bin/boru-ayar \
+  /usr/local/bin/boru-case \
+  /usr/local/bin/boru-game \
+  /usr/local/bin/boru-sounds \
+  /usr/local/bin/boru-lofi-daemon \
+  /usr/local/bin/boru-lofi-gen
+
+# Generate 3 offline warm analog ambient/lofi .ogg tracks for BörüSounds
+echo "[customize_airootfs] Generating 3 offline ambient/lofi .ogg tracks..."
+mkdir -p /usr/share/boru-os/sounds/lofi
+/usr/local/bin/boru-lofi-gen --output-dir /usr/share/boru-os/sounds/lofi
+for ogg in 01-kum-beji-huzur.ogg 02-gece-yagmuru-doku.ogg 03-derin-odak-analog.ogg; do
+  if [[ ! -s "/usr/share/boru-os/sounds/lofi/${ogg}" ]]; then
+    echo "[customize_airootfs] ERROR: Missing lofi track ${ogg}" >&2
+    exit 1
+  fi
+  sz=$(stat -c%s "/usr/share/boru-os/sounds/lofi/${ogg}")
+  if (( sz < 10240 )); then
+    echo "[customize_airootfs] ERROR: Lofi track ${ogg} unexpectedly small (${sz} B)" >&2
+    exit 1
+  fi
+done
+ls -lh /usr/share/boru-os/sounds/lofi/
+
 echo "[customize_airootfs] Enabled system services:"
 systemctl is-enabled greetd.service seatd.service NetworkManager.service boru-powerd.service boru-battery-limit.service || true
 
@@ -218,5 +320,5 @@ if command -v mkinitcpio >/dev/null 2>&1; then
 fi
 
 # 10. Record Boru OS release identifier
-printf 'BoruOS-Phase3B-%s\n' "$(date +%Y.%m.%d)" > /etc/boru-release
+printf 'BoruOS-Phase3C1-%s\n' "$(date +%Y.%m.%d)" > /etc/boru-release
 

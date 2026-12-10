@@ -1,0 +1,713 @@
+#!/usr/bin/env python3
+"""boru-nabiz - Sistem Nabız: Canlı Donanım/Node Telemetri, Süreçler, Ağ & Port Röntgeni, Yerel Ağ Kontrolü."""
+
+from __future__ import annotations
+
+import argparse
+import os
+import re
+import shutil
+import signal
+import sys
+from pathlib import Path
+from typing import Any
+
+_LIB_CANDIDATES = [
+    str(Path(__file__).resolve().parent.parent.parent / "lib" / "boru-os"),
+    "/usr/lib/boru-os",
+]
+for _cand in _LIB_CANDIDATES:
+    if Path(_cand).is_dir() and _cand not in sys.path:
+        sys.path.insert(0, _cand)
+
+from boru_ui.helpers import (  # noqa: E402
+    check_gtk4_available,
+    format_bytes,
+    format_rate,
+    run_cmd,
+    run_json_cmd,
+)
+
+SS_PROC_RE = re.compile(r'\(\("([^"]+)",pid=(\d+),fd=\d+\)\)')
+
+
+def parse_ss_output(raw: str) -> list[dict[str, Any]]:
+    """Parse `ss -tunapH` lines into structured socket/process entries."""
+    rows: list[dict[str, Any]] = []
+    for line in raw.splitlines():
+        s = line.strip()
+        if not s:
+            continue
+        parts = s.split(None, 5)
+        if len(parts) < 5:
+            continue
+        proto = parts[0].upper()
+        state = parts[1]
+        local_addr = parts[4]
+        peer_addr = parts[5].split()[0] if len(parts) >= 6 else "*"
+        proc_name = ""
+        pid: int | None = None
+        m = SS_PROC_RE.search(s)
+        if m:
+            proc_name = m.group(1)
+            pid = int(m.group(2))
+        rows.append(
+            {
+                "proto": proto,
+                "state": state,
+                "local": local_addr,
+                "remote": peer_addr,
+                "process": proc_name or "sistem",
+                "pid": pid,
+            }
+        )
+    return rows
+
+
+def collect_sockets() -> list[dict[str, Any]]:
+    """Collect active TCP/UDP sockets via ss -tunapH or psutil fallback."""
+    if shutil.which("ss"):
+        rc, out, _ = run_cmd(["ss", "-tunapH"], timeout=4.0)
+        if rc == 0 and out.strip():
+            return parse_ss_output(out)
+    try:
+        import psutil  # type: ignore
+
+        out: list[dict[str, Any]] = []
+        for c in psutil.net_connections(kind="inet"):
+            laddr = f"{c.laddr.ip}:{c.laddr.port}" if c.laddr else "*"
+            raddr = f"{c.raddr.ip}:{c.raddr.port}" if c.raddr else "*"
+            pname = "sistem"
+            if c.pid:
+                try:
+                    pname = psutil.Process(c.pid).name()
+                except Exception:
+                    pname = str(c.pid)
+            out.append(
+                {
+                    "proto": "TCP" if c.type == 1 else "UDP",
+                    "state": str(c.status or "-"),
+                    "local": laddr,
+                    "remote": raddr,
+                    "process": pname,
+                    "pid": c.pid,
+                }
+            )
+        return out
+    except Exception:
+        return []
+
+
+def collect_telemetry() -> dict[str, Any]:
+    """Gather CPU, RAM, disk, net IO, boru-power, and boru-node telemetry."""
+    cpu_pct = 0.0
+    ram_pct = 0.0
+    ram_used = 0
+    ram_total = 0
+    net_rx = 0
+    net_tx = 0
+    try:
+        import psutil  # type: ignore
+
+        cpu_pct = float(psutil.cpu_percent(interval=None))
+        vm = psutil.virtual_memory()
+        ram_pct = float(vm.percent)
+        ram_used = int(vm.used)
+        ram_total = int(vm.total)
+        nio = psutil.net_io_counters()
+        net_rx = int(nio.bytes_recv)
+        net_tx = int(nio.bytes_sent)
+    except Exception:
+        pass
+
+    pwr = run_json_cmd(["boru-power", "status", "--json"], timeout=3.0) or {}
+    nodes = run_json_cmd(["boru-node", "status", "--json"], timeout=3.0) or {}
+    return {
+        "cpu_pct": cpu_pct,
+        "ram_pct": ram_pct,
+        "ram_used": ram_used,
+        "ram_total": ram_total,
+        "net_rx": net_rx,
+        "net_tx": net_tx,
+        "power": pwr,
+        "nodes": nodes,
+    }
+
+
+def collect_processes(limit: int = 120) -> list[dict[str, Any]]:
+    try:
+        import psutil  # type: ignore
+    except Exception:
+        return []
+    items: list[dict[str, Any]] = []
+    for p in psutil.process_iter(["pid", "name", "username", "cpu_percent", "memory_info", "status"]):
+        try:
+            info = p.info
+            mem = info.get("memory_info")
+            rss = int(mem.rss) if mem else 0
+            items.append(
+                {
+                    "pid": int(info["pid"]),
+                    "name": str(info.get("name") or "?"),
+                    "user": str(info.get("username") or "?"),
+                    "cpu": float(info.get("cpu_percent") or 0.0),
+                    "rss": rss,
+                    "status": str(info.get("status") or ""),
+                }
+            )
+        except Exception:
+            continue
+    items.sort(key=lambda x: (x["cpu"], x["rss"]), reverse=True)
+    return items[:limit]
+
+
+def kill_pid(pid: int, force: bool = False) -> tuple[bool, str]:
+    sig = signal.SIGKILL if force else signal.SIGTERM
+    try:
+        os.kill(pid, sig)
+        return True, f"PID {pid} sonlandırıldı"
+    except PermissionError:
+        if shutil.which("pkexec"):
+            rc, _o, err = run_cmd(["pkexec", "kill", f"-{int(sig)}", str(pid)], timeout=10.0)
+            if rc == 0:
+                return True, f"PID {pid} yetkili olarak sonlandırıldı"
+            return False, err.strip() or "Yetki reddedildi"
+        return False, "İzin yetersiz (root yetkisi gerekli)"
+    except OSError as exc:
+        return False, str(exc)
+
+
+def launch_gui() -> int:
+    ok, msg = check_gtk4_available()
+    if not ok:
+        print(f"[boru-nabiz] Hata: {msg}", file=sys.stderr)
+        return 1
+
+    import gi  # type: ignore
+
+    gi.require_version("Gtk", "4.0")
+    from gi.repository import GLib, Gtk, Pango  # type: ignore
+    from boru_ui.tokens import get_palette  # noqa: E402
+    from boru_ui.widgets import (  # noqa: E402
+        clear_container,
+        make_badge,
+        make_button,
+        make_card,
+        make_empty_state,
+        make_heading,
+        make_kv_row,
+        make_metric_card,
+        make_section_label,
+    )
+    from boru_ui.window import BoruApplication, BoruWindow  # noqa: E402
+
+    class Sparkline(Gtk.DrawingArea):
+        def __init__(self, color_key: str) -> None:
+            super().__init__()
+            self.color_key = color_key
+            self.values: list[float] = [0.0] * 40
+            self.set_content_height(64)
+            self.set_hexpand(True)
+            self.set_draw_func(self._on_draw)
+
+        def push(self, val: float) -> None:
+            self.values.append(max(0.0, min(100.0, float(val))))
+            self.values = self.values[-40:]
+            self.queue_draw()
+
+        def _on_draw(self, _area, ctx, width: int, height: int) -> None:
+            from boru_ui.theme import ThemeManager
+
+            pal = get_palette(ThemeManager.get().mode)
+            bg = self._hex_rgb(pal["canvas"])
+            border = self._hex_rgb(pal["border"])
+            fg = self._hex_rgb(pal[self.color_key])
+
+            ctx.set_source_rgb(*bg)
+            ctx.rectangle(0, 0, width, height)
+            ctx.fill()
+
+            ctx.set_source_rgb(*border)
+            ctx.set_line_width(1.0)
+            ctx.rectangle(0.5, 0.5, max(1, width - 1), max(1, height - 1))
+            ctx.stroke()
+
+            if len(self.values) < 2:
+                return
+            ctx.set_source_rgb(*fg)
+            ctx.set_line_width(2.0)
+            step = width / float(len(self.values) - 1)
+            for idx, v in enumerate(self.values):
+                x = idx * step
+                y = height - 4 - (v / 100.0) * max(1, height - 8)
+                if idx == 0:
+                    ctx.move_to(x, y)
+                else:
+                    ctx.line_to(x, y)
+            ctx.stroke()
+
+        @staticmethod
+        def _hex_rgb(h: str) -> tuple[float, float, float]:
+            s = h.lstrip("#")
+            return (int(s[0:2], 16) / 255.0, int(s[2:4], 16) / 255.0, int(s[4:6], 16) / 255.0)
+
+    class NabizWindow(BoruWindow):
+        def __init__(self, app: Gtk.Application) -> None:
+            super().__init__(app, title="Sistem Nabız", subtitle="Telemetri & Ağ Röntgeni", width=1160, height=740)
+            self.active_tab = "overview"
+            self.prev_rx = 0
+            self.prev_tx = 0
+            self.rx_rate = 0.0
+            self.tx_rate = 0.0
+            self.lan_devices: list[dict[str, str]] = []
+
+            self._build_ui()
+            self._tick()
+            GLib.timeout_add(1500, self._tick)
+
+        def _build_ui(self) -> None:
+            root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+
+            nav = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+            nav.add_css_class("boru-toolbar")
+            self.tab_btns: dict[str, Gtk.Button] = {}
+            for key, label in (
+                ("overview", "Genel Bakış"),
+                ("procs", "Süreçler"),
+                ("xray", "Ağ & Port Röntgeni"),
+                ("lan", "Yerel Ağ Kontrolü (SU)"),
+            ):
+                b = make_button(label, "default", lambda _b, k=key: self.switch_tab(k))
+                b.add_css_class("boru-tab")
+                self.tab_btns[key] = b
+                nav.append(b)
+            sp = Gtk.Box()
+            sp.set_hexpand(True)
+            nav.append(sp)
+            nav.append(make_button("Yenile", "primary", lambda _b: self._tick()))
+            root.append(nav)
+
+            self.stack = Gtk.Stack()
+            self.stack.set_vexpand(True)
+
+            self.stack.add_named(self._build_overview_tab(), "overview")
+            self.stack.add_named(self._build_procs_tab(), "procs")
+            self.stack.add_named(self._build_xray_tab(), "xray")
+            self.stack.add_named(self._build_lan_tab(), "lan")
+            root.append(self.stack)
+
+            self.set_body(root)
+
+            sb = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+            self.sb_lbl = Gtk.Label(label="Telemetri aktif")
+            self.sb_lbl.add_css_class("boru-mono")
+            self.sb_lbl.set_hexpand(True)
+            self.sb_lbl.set_xalign(0.0)
+            sb.append(self.sb_lbl)
+            self.set_statusbar(sb)
+            self.switch_tab("overview")
+
+        def _build_overview_tab(self) -> Gtk.Widget:
+            sc = Gtk.ScrolledWindow()
+            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+            box.set_margin_start(14)
+            box.set_margin_end(14)
+            box.set_margin_top(14)
+            box.set_margin_bottom(14)
+
+            row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+            c_cpu, self.m_cpu, self.m_cpu_sub = make_metric_card("CPU Kullanımı", "--%", "Sıcaklık: --")
+            c_ram, self.m_ram, self.m_ram_sub = make_metric_card("Bellek (RAM)", "--%", "-- / --")
+            c_pwr, self.m_pwr, self.m_pwr_sub = make_metric_card("Güç & Profil", "-- W", "Profil: --")
+            c_net, self.m_net, self.m_net_sub = make_metric_card("Ağ Hızı", "0 B/s", "Yükleme: 0 B/s")
+            for c in (c_cpu, c_ram, c_pwr, c_net):
+                row.append(c)
+            box.append(row)
+
+            charts = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+            cc1, cc1_in = make_card("CPU Yük Geçmişi", tight=True)
+            cc1.set_hexpand(True)
+            self.cpu_spark = Sparkline("info")
+            cc1_in.append(self.cpu_spark)
+
+            cc2, cc2_in = make_card("RAM Kullanım Geçmişi", tight=True)
+            cc2.set_hexpand(True)
+            self.ram_spark = Sparkline("ok")
+            cc2_in.append(self.ram_spark)
+            charts.append(cc1)
+            charts.append(cc2)
+            box.append(charts)
+
+            gpu_card, self.gpu_box = make_card("GPU & Donanım", tight=True)
+            box.append(gpu_card)
+
+            node_card, self.node_box = make_card("BörüNode Sunucu Düğümleri (cgroups v2)", tight=True)
+            box.append(node_card)
+
+            sc.set_child(box)
+            return sc
+
+        def _build_procs_tab(self) -> Gtk.Widget:
+            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+            box.set_margin_start(12)
+            box.set_margin_end(12)
+            box.set_margin_top(12)
+            box.set_margin_bottom(12)
+
+            bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+            self.proc_search = Gtk.Entry()
+            self.proc_search.set_placeholder_text("Süreç adı veya PID filtrele...")
+            self.proc_search.set_hexpand(True)
+            self.proc_search.connect("changed", lambda _e: self._refresh_procs())
+            bar.append(self.proc_search)
+            bar.append(make_button("Süreçleri Yenile", "default", lambda _b: self._refresh_procs()))
+            box.append(bar)
+
+            sc = Gtk.ScrolledWindow()
+            sc.set_vexpand(True)
+            self.proc_list = Gtk.ListBox()
+            sc.set_child(self.proc_list)
+            box.append(sc)
+            return box
+
+        def _build_xray_tab(self) -> Gtk.Widget:
+            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+            box.set_margin_start(12)
+            box.set_margin_end(12)
+            box.set_margin_top(12)
+            box.set_margin_bottom(12)
+
+            bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+            self.xray_search = Gtk.Entry()
+            self.xray_search.set_placeholder_text("Port, IP veya uygulama filtrele (örn: 8080, firefox)...")
+            self.xray_search.set_hexpand(True)
+            self.xray_search.connect("changed", lambda _e: self._refresh_xray())
+            self.xray_rate_lbl = Gtk.Label(label="↓ 0 B/s  ↑ 0 B/s")
+            self.xray_rate_lbl.add_css_class("boru-mono")
+            bar.append(self.xray_search)
+            bar.append(self.xray_rate_lbl)
+            bar.append(make_button("Portları Tara", "primary", lambda _b: self._refresh_xray()))
+            box.append(bar)
+
+            sc = Gtk.ScrolledWindow()
+            sc.set_vexpand(True)
+            self.xray_list = Gtk.ListBox()
+            sc.set_child(self.xray_list)
+            box.append(sc)
+            return box
+
+        def _build_lan_tab(self) -> Gtk.Widget:
+            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+            box.set_margin_start(12)
+            box.set_margin_end(12)
+            box.set_margin_top(12)
+            box.set_margin_bottom(12)
+
+            bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+            bar.append(make_button("Yerel Ağı Tara (pkexec)", "primary", lambda _b: self._lan_scan(elevated=True)))
+            bar.append(make_button("Komşu Önbelleği", "default", lambda _b: self._lan_scan(elevated=False)))
+            bar.append(make_button("Kuralları Sıfırla (pkexec)", "danger", lambda _b: self._lan_reset()))
+            sp = Gtk.Box()
+            sp.set_hexpand(True)
+            bar.append(sp)
+            self.lan_iface_entry = Gtk.Entry()
+            self.lan_iface_entry.set_placeholder_text("Arayüz (oto)")
+            self.lan_iface_entry.set_width_chars(12)
+            bar.append(self.lan_iface_entry)
+            box.append(bar)
+
+            ctrl_card, ctrl_in = make_card("Seçili Cihaz / IP Bant Genişliği (tc) ve Erişim Kontrolü (nftables)", tight=True)
+            form = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+            self.lan_ip_entry = Gtk.Entry()
+            self.lan_ip_entry.set_placeholder_text("Hedef IPv4 (örn: 192.168.1.50)")
+            self.lan_ip_entry.set_hexpand(True)
+            self.lan_down_entry = Gtk.Entry()
+            self.lan_down_entry.set_text("4096")
+            self.lan_down_entry.set_width_chars(8)
+            self.lan_down_entry.set_tooltip_text("İndirme sınırı (kbps)")
+            self.lan_up_entry = Gtk.Entry()
+            self.lan_up_entry.set_text("2048")
+            self.lan_up_entry.set_width_chars(8)
+            self.lan_up_entry.set_tooltip_text("Yükleme sınırı (kbps)")
+            form.append(self.lan_ip_entry)
+            form.append(Gtk.Label(label="İndirme kbps:"))
+            form.append(self.lan_down_entry)
+            form.append(Gtk.Label(label="Yükleme kbps:"))
+            form.append(self.lan_up_entry)
+            form.append(make_button("Hız Sınırla", "warn", lambda _b: self._lan_limit()))
+            form.append(make_button("Engelle", "danger", lambda _b: self._lan_block(unblock=False)))
+            form.append(make_button("Engeli Kaldır", "ok", lambda _b: self._lan_block(unblock=True)))
+            ctrl_in.append(form)
+            box.append(ctrl_card)
+
+            sc = Gtk.ScrolledWindow()
+            sc.set_vexpand(True)
+            self.lan_list = Gtk.ListBox()
+            sc.set_child(self.lan_list)
+            box.append(sc)
+            return box
+
+        def switch_tab(self, key: str) -> None:
+            self.active_tab = key
+            self.stack.set_visible_child_name(key)
+            for k, b in self.tab_btns.items():
+                if k == key:
+                    b.add_css_class("boru-tab-active")
+                else:
+                    b.remove_css_class("boru-tab-active")
+            if key == "procs":
+                self._refresh_procs()
+            elif key == "xray":
+                self._refresh_xray()
+            elif key == "lan" and not self.lan_devices:
+                self._lan_scan(elevated=False)
+
+        def _tick(self) -> bool:
+            tel = collect_telemetry()
+            if self.prev_rx > 0:
+                self.rx_rate = max(0.0, (tel["net_rx"] - self.prev_rx) / 1.5)
+                self.tx_rate = max(0.0, (tel["net_tx"] - self.prev_tx) / 1.5)
+            self.prev_rx = tel["net_rx"]
+            self.prev_tx = tel["net_tx"]
+
+            self.m_cpu.set_label(f"{tel['cpu_pct']:.1f}%")
+            self.m_ram.set_label(f"{tel['ram_pct']:.1f}%")
+            self.m_ram_sub.set_label(f"{format_bytes(tel['ram_used'])} / {format_bytes(tel['ram_total'])}")
+            self.m_net.set_label(f"↓ {format_rate(self.rx_rate)}")
+            self.m_net_sub.set_label(f"↑ {format_rate(self.tx_rate)}")
+            self.xray_rate_lbl.set_label(f"↓ {format_rate(self.rx_rate)}  ↑ {format_rate(self.tx_rate)}")
+
+            self.cpu_spark.push(tel["cpu_pct"])
+            self.ram_spark.push(tel["ram_pct"])
+
+            pwr = tel.get("power") or {}
+            p_info = pwr.get("power") or {}
+            c_info = pwr.get("cpu") or {}
+            watts = p_info.get("watts")
+            prof = str(pwr.get("profile") or "balanced").upper()
+            temp_c = c_info.get("temp_c")
+            self.m_cpu_sub.set_label(f"Sıcaklık: {temp_c} °C" if temp_c is not None else "Sıcaklık: —")
+            self.m_pwr.set_label(f"{watts} W" if watts is not None else prof)
+            self.m_pwr_sub.set_label(f"Profil: {prof} • Gov: {c_info.get('governor') or '—'}")
+
+            clear_container(self.gpu_box)
+            gpus = (pwr.get("gpu") or {}).get("gpus") or []
+            if not gpus:
+                self.gpu_box.append(make_kv_row("GPU Telemetri", "Donanım sensörü algılanmadı"))
+            else:
+                for g in gpus:
+                    gt = f"{g['temp_c']} °C" if g.get("temp_c") is not None else "—"
+                    self.gpu_box.append(make_kv_row(f"{g.get('vendor', 'GPU')} [{g.get('pci', '')}]", f"{g.get('runtime_status', '')} • {gt}"))
+
+            clear_container(self.node_box)
+            nodes_data = (tel.get("nodes") or {}).get("nodes") or []
+            if not nodes_data:
+                self.node_box.append(make_kv_row("BörüNode", "Aktif sunucu düğümü yok"))
+            else:
+                for nd in nodes_data:
+                    self.node_box.append(make_kv_row(str(nd.get("name", "node")), str(nd.get("active_state", "unknown"))))
+
+            self.sb_lbl.set_label(
+                f"CPU %{tel['cpu_pct']:.1f}  •  RAM %{tel['ram_pct']:.1f}  •  Profil {prof}  •  ↓ {format_rate(self.rx_rate)} ↑ {format_rate(self.tx_rate)}"
+            )
+            if self.active_tab == "procs":
+                self._refresh_procs()
+            elif self.active_tab == "xray":
+                self._refresh_xray()
+            return True
+
+        def _refresh_procs(self) -> None:
+            clear_container(self.proc_list)
+            q = self.proc_search.get_text().strip().lower()
+            procs = [p for p in collect_processes() if not q or q in p["name"].lower() or q in str(p["pid"])]
+            if not procs:
+                self.proc_list.append(make_empty_state("Süreç Yok", "Filtreyle eşleşen çalışan süreç bulunamadı."))
+                return
+            for p in procs[:80]:
+                row = Gtk.ListBoxRow()
+                box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+                pid_l = Gtk.Label(label=str(p["pid"]))
+                pid_l.add_css_class("boru-mono")
+                pid_l.set_size_request(70, -1)
+                name_l = Gtk.Label(label=p["name"])
+                name_l.set_xalign(0.0)
+                name_l.set_hexpand(True)
+                name_l.set_ellipsize(Pango.EllipsizeMode.END)
+                usr_l = Gtk.Label(label=p["user"])
+                usr_l.add_css_class("boru-caption")
+                usr_l.set_size_request(90, -1)
+                cpu_l = Gtk.Label(label=f"{p['cpu']:.1f}%")
+                cpu_l.add_css_class("boru-mono")
+                cpu_l.set_size_request(64, -1)
+                ram_l = Gtk.Label(label=format_bytes(p["rss"]))
+                ram_l.add_css_class("boru-mono")
+                ram_l.set_size_request(82, -1)
+                btn_term = make_button("Sonlandır", "warn", lambda _b, pid=p["pid"]: self._kill_proc(pid, False))
+                btn_kill = make_button("Zorla", "danger", lambda _b, pid=p["pid"]: self._kill_proc(pid, True))
+                box.append(pid_l)
+                box.append(name_l)
+                box.append(usr_l)
+                box.append(cpu_l)
+                box.append(ram_l)
+                box.append(btn_term)
+                box.append(btn_kill)
+                row.set_child(box)
+                self.proc_list.append(row)
+
+        def _kill_proc(self, pid: int, force: bool) -> None:
+            ok_k, msg_k = kill_pid(pid, force=force)
+            self.show_toast(msg_k, "ok" if ok_k else "danger")
+            self._refresh_procs()
+            self._refresh_xray()
+
+        def _refresh_xray(self) -> None:
+            clear_container(self.xray_list)
+            q = self.xray_search.get_text().strip().lower()
+            sockets = [
+                s for s in collect_sockets()
+                if not q or q in s["local"].lower() or q in s["remote"].lower() or q in s["process"].lower() or q in str(s.get("pid") or "")
+            ]
+            if not sockets:
+                self.xray_list.append(make_empty_state("Açık Soket Yok", "Eşleşen TCP/UDP soketi bulunamadı."))
+                return
+            for s in sockets[:100]:
+                row = Gtk.ListBoxRow()
+                box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+                pb = make_badge(s["proto"], "info")
+                sb = make_badge(s["state"], "ok" if s["state"] == "LISTEN" else "neutral")
+                loc_l = Gtk.Label(label=f"{s['local']}  →  {s['remote']}")
+                loc_l.set_xalign(0.0)
+                loc_l.set_hexpand(True)
+                loc_l.set_ellipsize(Pango.EllipsizeMode.END)
+                loc_l.add_css_class("boru-mono")
+                proc_txt = f"{s['process']} (PID {s['pid']})" if s.get("pid") else s["process"]
+                proc_l = Gtk.Label(label=proc_txt)
+                proc_l.add_css_class("boru-caption")
+                box.append(pb)
+                box.append(sb)
+                box.append(loc_l)
+                box.append(proc_l)
+                if s.get("pid"):
+                    box.append(make_button("Portu/Süreci Kes", "danger", lambda _b, pid=int(s["pid"]): self._kill_proc(pid, False)))
+                row.set_child(box)
+                self.xray_list.append(row)
+
+        def _lan_scan(self, elevated: bool) -> None:
+            iface = self.lan_iface_entry.get_text().strip()
+            cmd = ["boru-netctl", "scan", "--json"]
+            if iface:
+                cmd.extend(["--iface", iface])
+            if elevated and os.geteuid() != 0 and shutil.which("pkexec"):
+                cmd = ["pkexec", "/usr/local/bin/boru-netctl", "scan", "--json", *(["--iface", iface] if iface else [])]
+            data = run_json_cmd(cmd, timeout=15.0)
+            rules = run_json_cmd(["boru-netctl", "rules", "--json"], timeout=5.0) or {}
+            blocked = set(rules.get("blocked") or [])
+            limits = rules.get("limits") or {}
+
+            clear_container(self.lan_list)
+            if not isinstance(data, dict):
+                self.lan_list.append(make_empty_state("Tarama Yapılamadı", "Yetkilendirme iptal edildi veya ağ arayüzü bulunamadı."))
+                return
+            self.lan_devices = data.get("devices") or []
+            if not self.lan_iface_entry.get_text().strip() and data.get("iface"):
+                self.lan_iface_entry.set_text(str(data["iface"]))
+
+            if not self.lan_devices:
+                self.lan_list.append(make_empty_state("Cihaz Bulunamadı", "Yerel ağda aktif komşu veya ARP yanıtı görülmedi."))
+                return
+
+            for dev in self.lan_devices:
+                ip = dev.get("ip", "")
+                row = Gtk.ListBoxRow()
+                box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+                ip_l = Gtk.Label(label=ip)
+                ip_l.add_css_class("boru-mono")
+                ip_l.set_size_request(135, -1)
+                mac_l = Gtk.Label(label=dev.get("mac", "—"))
+                mac_l.add_css_class("boru-mono")
+                mac_l.set_size_request(155, -1)
+                vnd_l = Gtk.Label(label=dev.get("vendor") or dev.get("state") or "")
+                vnd_l.set_xalign(0.0)
+                vnd_l.set_hexpand(True)
+                box.append(ip_l)
+                box.append(mac_l)
+                box.append(vnd_l)
+                if ip in blocked:
+                    box.append(make_badge("ENGELLİ", "danger"))
+                if ip in limits:
+                    lim = limits[ip]
+                    box.append(make_badge(f"{lim.get('down_kbps')}/{lim.get('up_kbps')} kbps", "warn"))
+                box.append(make_button("Seç", "default", lambda _b, target=ip: self.lan_ip_entry.set_text(target)))
+                row.set_child(box)
+                self.lan_list.append(row)
+
+        def _run_netctl_pkexec(self, args: list[str]) -> None:
+            cmd = ["/usr/local/bin/boru-netctl", *args, "--json"]
+            if os.geteuid() != 0:
+                if not shutil.which("pkexec"):
+                    self.show_toast("pkexec kurulu değil.", "danger")
+                    return
+                cmd = ["pkexec", *cmd]
+            res = run_json_cmd(cmd, timeout=20.0)
+            if isinstance(res, dict) and res.get("ok"):
+                self.show_toast(str(res.get("message") or res.get("nft") or "Kural uygulandı."), "ok")
+                self._lan_scan(elevated=False)
+            else:
+                err = (res or {}).get("error") if isinstance(res, dict) else "İşlem reddedildi veya hata oluştu."
+                self.show_toast(str(err), "danger")
+
+        def _lan_limit(self) -> None:
+            ip = self.lan_ip_entry.get_text().strip()
+            if not ip:
+                self.show_toast("Önce hedef IPv4 seçin veya yazın.", "warn")
+                return
+            down = self.lan_down_entry.get_text().strip() or "4096"
+            up = self.lan_up_entry.get_text().strip() or "2048"
+            iface = self.lan_iface_entry.get_text().strip()
+            args = ["limit", "--ip", ip, "--down", down, "--up", up]
+            if iface:
+                args.extend(["--iface", iface])
+            self._run_netctl_pkexec(args)
+
+        def _lan_block(self, unblock: bool) -> None:
+            ip = self.lan_ip_entry.get_text().strip()
+            if not ip:
+                self.show_toast("Önce hedef IPv4 seçin.", "warn")
+                return
+            self._run_netctl_pkexec(["unblock" if unblock else "block", "--ip", ip])
+
+        def _lan_reset(self) -> None:
+            self._run_netctl_pkexec(["reset"])
+
+    app = BoruApplication("nabiz")
+    app.connect("activate", lambda a: NabizWindow(a).present())
+    return int(app.run([]))
+
+
+def run_self_check() -> int:
+    sample = 'tcp   LISTEN 0      128    127.0.0.1:8080     0.0.0.0:*    users:(("python3",pid=4321,fd=5))\n'
+    parsed = parse_ss_output(sample)
+    assert len(parsed) == 1
+    assert parsed[0]["proto"] == "TCP"
+    assert parsed[0]["local"] == "127.0.0.1:8080"
+    assert parsed[0]["process"] == "python3"
+    assert parsed[0]["pid"] == 4321
+    print("[boru-nabiz] self-check OK")
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(prog="boru-nabiz", description="Sistem Nabız: Börü OS Sistem & Ağ İzleyicisi")
+    p.add_argument("--check", action="store_true", help="GTK4 başlatmadan duman testi çalıştır")
+    return p
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv if argv is not None else sys.argv[1:])
+    if args.check:
+        return run_self_check()
+    return launch_gui()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

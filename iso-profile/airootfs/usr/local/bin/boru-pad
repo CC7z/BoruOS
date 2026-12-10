@@ -1,0 +1,639 @@
+#!/usr/bin/env python3
+"""boru-pad - Pad: Otomatik Kayıtlı, Sekmeli ve Markdown Önizlemeli Not/Metin Editörü."""
+
+from __future__ import annotations
+
+import argparse
+import html
+import json
+import os
+import re
+import sys
+import tempfile
+import uuid
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+_LIB_CANDIDATES = [
+    str(Path(__file__).resolve().parent.parent.parent / "lib" / "boru-os"),
+    "/usr/lib/boru-os",
+]
+for _cand in _LIB_CANDIDATES:
+    if Path(_cand).is_dir() and _cand not in sys.path:
+        sys.path.insert(0, _cand)
+
+from boru_ui.helpers import check_gtk4_available, send_to_borudrop  # noqa: E402
+
+
+def default_data_dir() -> Path:
+    env = os.environ.get("BORU_PAD_DATA_DIR", "").strip()
+    if env:
+        return Path(env)
+    return Path(os.environ.get("XDG_DATA_HOME") or (Path.home() / ".local/share")) / "boru-pad"
+
+
+class PadSessionStore:
+    """Crash-safe autosave & unsaved draft persistence under ~/.local/share/boru-pad/."""
+
+    def __init__(self, data_dir: Path | None = None) -> None:
+        self.root = data_dir or default_data_dir()
+        self.drafts_dir = self.root / "drafts"
+        self.session_file = self.root / "session.json"
+
+    def ensure_dirs(self) -> None:
+        self.drafts_dir.mkdir(parents=True, exist_ok=True)
+
+    def save_session(self, docs: list[dict[str, Any]], active_idx: int) -> None:
+        self.ensure_dirs()
+        meta_docs: list[dict[str, Any]] = []
+        active_ids: set[str] = set()
+        for doc in docs:
+            doc_id = str(doc.get("id") or uuid.uuid4().hex[:12])
+            active_ids.add(doc_id)
+            draft_path = self.drafts_dir / f"{doc_id}.txt"
+            draft_path.write_text(str(doc.get("content", "")), encoding="utf-8")
+            meta_docs.append(
+                {
+                    "id": doc_id,
+                    "title": str(doc.get("title") or "Adsız Not"),
+                    "file_path": doc.get("file_path"),
+                    "dirty": bool(doc.get("dirty", False)),
+                    "updated_at": datetime.now(timezone.utc).isoformat(),
+                }
+            )
+        # Clean orphan draft files
+        for p in self.drafts_dir.glob("*.txt"):
+            if p.stem not in active_ids:
+                try:
+                    p.unlink()
+                except OSError:
+                    pass
+
+        payload = {
+            "schema_version": "1.0",
+            "active_index": max(0, min(active_idx, max(0, len(meta_docs) - 1))),
+            "documents": meta_docs,
+        }
+        tmp = self.session_file.with_name(f"session.json.tmp.{os.getpid()}")
+        tmp.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        os.replace(tmp, self.session_file)
+
+    def load_session(self) -> tuple[list[dict[str, Any]], int]:
+        if not self.session_file.is_file():
+            return [], 0
+        try:
+            payload = json.loads(self.session_file.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return [], 0
+        docs: list[dict[str, Any]] = []
+        for entry in payload.get("documents") or []:
+            doc_id = str(entry.get("id") or "")
+            if not doc_id:
+                continue
+            draft_path = self.drafts_dir / f"{doc_id}.txt"
+            content = ""
+            if draft_path.is_file():
+                try:
+                    content = draft_path.read_text(encoding="utf-8")
+                except OSError:
+                    content = ""
+            elif entry.get("file_path") and Path(entry["file_path"]).is_file():
+                try:
+                    content = Path(entry["file_path"]).read_text(encoding="utf-8")
+                except OSError:
+                    content = ""
+            docs.append(
+                {
+                    "id": doc_id,
+                    "title": str(entry.get("title") or "Adsız Not"),
+                    "file_path": entry.get("file_path"),
+                    "dirty": bool(entry.get("dirty", False)),
+                    "content": content,
+                }
+            )
+        return docs, int(payload.get("active_index") or 0)
+
+
+def _inline_md_to_pango(text: str) -> str:
+    """Convert inline Markdown spans (**bold**, *italic*, `code`) into valid Pango markup."""
+    escaped = html.escape(text, quote=False)
+    escaped = re.sub(r"`([^`]+)`", r'<tt>\1</tt>', escaped)
+    escaped = re.sub(r"\*\*([^*]+)\*\*", r"<b>\1</b>", escaped)
+    escaped = re.sub(r"\*([^*]+)\*", r"<i>\1</i>", escaped)
+    return escaped
+
+
+def render_markdown_blocks(markdown_text: str) -> list[dict[str, str]]:
+    """Parse Markdown into structured blocks for crisp GTK4 native rendering."""
+    blocks: list[dict[str, str]] = []
+    lines = markdown_text.splitlines()
+    i = 0
+    while i < len(lines):
+        line = lines[i]
+        stripped = line.strip()
+        if stripped.startswith("```"):
+            lang = stripped[3:].strip()
+            code_lines: list[str] = []
+            i += 1
+            while i < len(lines) and not lines[i].strip().startswith("```"):
+                code_lines.append(lines[i])
+                i += 1
+            blocks.append({"type": "code", "lang": lang, "text": "\n".join(code_lines)})
+            i += 1
+            continue
+        if stripped in ("---", "***", "___"):
+            blocks.append({"type": "hr", "text": ""})
+            i += 1
+            continue
+        m_hdr = re.match(r"^(#{1,4})\s+(.*)$", line)
+        if m_hdr:
+            lvl = len(m_hdr.group(1))
+            blocks.append({"type": f"h{lvl}", "markup": _inline_md_to_pango(m_hdr.group(2)), "text": m_hdr.group(2)})
+            i += 1
+            continue
+        if stripped.startswith("> "):
+            blocks.append({"type": "quote", "markup": _inline_md_to_pango(stripped[2:]), "text": stripped[2:]})
+            i += 1
+            continue
+        m_list = re.match(r"^(\s*[-*+]|\s*\d+\.)\s+(.*)$", line)
+        if m_list:
+            blocks.append({"type": "list", "markup": f"•  {_inline_md_to_pango(m_list.group(2))}", "text": m_list.group(2)})
+            i += 1
+            continue
+        if not stripped:
+            i += 1
+            continue
+        para_lines = [line]
+        i += 1
+        while i < len(lines) and lines[i].strip() and not re.match(r"^(#|```|>|\s*[-*+]\s|\s*\d+\.\s|---$|\*\*\*$)", lines[i]):
+            para_lines.append(lines[i])
+            i += 1
+        joined = "\n".join(para_lines)
+        blocks.append({"type": "paragraph", "markup": _inline_md_to_pango(joined), "text": joined})
+    return blocks
+
+
+def launch_gui(initial_files: list[str]) -> int:
+    ok, msg = check_gtk4_available()
+    if not ok:
+        print(f"[boru-pad] Hata: {msg}", file=sys.stderr)
+        return 1
+
+    import gi  # type: ignore
+
+    gi.require_version("Gtk", "4.0")
+    from gi.repository import Gdk, GLib, Gtk  # type: ignore
+    from boru_ui.widgets import clear_container, make_button, make_divider, make_empty_state  # noqa: E402
+    from boru_ui.window import BoruApplication, BoruWindow  # noqa: E402
+
+    class PadWindow(BoruWindow):
+        def __init__(self, app: Gtk.Application, open_paths: list[Path]) -> None:
+            super().__init__(app, title="Pad", subtitle="Otomatik Kayıtlı", width=1060, height=700)
+            self.store = PadSessionStore()
+            self.docs: list[dict[str, Any]] = []
+            self.active_idx: int = 0
+            self.preview_visible: bool = False
+            self._loading_buffer: bool = False
+            self._save_timer_id: int | None = None
+
+            self._build_ui()
+            self._bind_shortcuts()
+            self._restore_and_open(open_paths)
+
+            self.connect("close-request", self._on_close_request)
+            GLib.timeout_add(2000, self._on_autosave_tick)
+
+        def _build_ui(self) -> None:
+            root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+
+            self.tab_bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
+            self.tab_bar.add_css_class("boru-toolbar")
+            self.tab_strip = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
+            tab_sc = Gtk.ScrolledWindow()
+            tab_sc.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.NEVER)
+            tab_sc.set_hexpand(True)
+            tab_sc.set_child(self.tab_strip)
+            self.tab_bar.append(tab_sc)
+            self.tab_bar.append(make_button("+ Yeni", "flat", lambda _b: self.new_doc()))
+            root.append(self.tab_bar)
+
+            tb = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+            tb.add_css_class("boru-toolbar")
+            tb.append(make_button("Aç", "default", lambda _b: self._open_dialog()))
+            tb.append(make_button("Kaydet", "primary", lambda _b: self.save_current(save_as=False)))
+            tb.append(make_button("Farklı Kaydet", "default", lambda _b: self.save_current(save_as=True)))
+            self.btn_md = make_button("Markdown Önizleme", "default", lambda _b: self.toggle_preview())
+            tb.append(self.btn_md)
+            sp = Gtk.Box()
+            sp.set_hexpand(True)
+            tb.append(sp)
+            self.find_entry = Gtk.Entry()
+            self.find_entry.set_placeholder_text("Metin bul (Ctrl+F)...")
+            self.find_entry.set_width_chars(20)
+            self.find_entry.connect("activate", lambda _e: self.find_next())
+            tb.append(self.find_entry)
+            tb.append(make_button("Bul", "default", lambda _b: self.find_next()))
+            tb.append(make_button("BörüDrop", "default", lambda _b: self.send_to_drop()))
+            root.append(tb)
+
+            self.split = Gtk.Paned(orientation=Gtk.Orientation.HORIZONTAL)
+            self.split.set_vexpand(True)
+
+            self.text_view = Gtk.TextView()
+            self.text_view.set_wrap_mode(Gtk.WrapMode.WORD_CHAR)
+            self.text_view.set_monospace(True)
+            self.text_view.set_left_margin(14)
+            self.text_view.set_right_margin(14)
+            self.text_view.set_top_margin(12)
+            self.text_view.set_bottom_margin(12)
+            self.text_view.add_css_class("boru-mono")
+            self.buffer = self.text_view.get_buffer()
+            self.buffer.connect("changed", self._on_buffer_changed)
+
+            ed_sc = Gtk.ScrolledWindow()
+            ed_sc.set_vexpand(True)
+            ed_sc.set_hexpand(True)
+            ed_sc.set_child(self.text_view)
+            self.split.set_start_child(ed_sc)
+
+            self.preview_scroll = Gtk.ScrolledWindow()
+            self.preview_scroll.set_vexpand(True)
+            self.preview_scroll.set_visible(False)
+            self.preview_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+            self.preview_box.add_css_class("boru-card")
+            self.preview_box.set_margin_start(10)
+            self.preview_box.set_margin_end(10)
+            self.preview_box.set_margin_top(10)
+            self.preview_box.set_margin_bottom(10)
+            self.preview_scroll.set_child(self.preview_box)
+            self.split.set_end_child(self.preview_scroll)
+
+            root.append(self.split)
+            self.set_body(root)
+
+            sb = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+            self.stats_lbl = Gtk.Label(label="0 satır • 0 kelime • 0 karakter")
+            self.stats_lbl.add_css_class("boru-mono")
+            self.stats_lbl.set_hexpand(True)
+            self.stats_lbl.set_xalign(0.0)
+            self.save_lbl = Gtk.Label(label="Otomatik taslak koruması aktif")
+            self.save_lbl.add_css_class("boru-caption")
+            sb.append(self.stats_lbl)
+            sb.append(self.save_lbl)
+            self.set_statusbar(sb)
+
+        def _bind_shortcuts(self) -> None:
+            ctrl = Gtk.EventControllerKey()
+            ctrl.connect("key-pressed", self._on_key_pressed)
+            self.add_controller(ctrl)
+
+        def _on_key_pressed(self, _c, keyval: int, _kc: int, state: Gdk.ModifierType) -> bool:
+            is_ctrl = bool(state & Gdk.ModifierType.CONTROL_MASK)
+            is_shift = bool(state & Gdk.ModifierType.SHIFT_MASK)
+            if is_ctrl and keyval in (Gdk.KEY_n, Gdk.KEY_N):
+                self.new_doc()
+                return True
+            if is_ctrl and keyval in (Gdk.KEY_o, Gdk.KEY_O):
+                self._open_dialog()
+                return True
+            if is_ctrl and is_shift and keyval in (Gdk.KEY_s, Gdk.KEY_S):
+                self.save_current(save_as=True)
+                return True
+            if is_ctrl and keyval in (Gdk.KEY_s, Gdk.KEY_S):
+                self.save_current(save_as=False)
+                return True
+            if is_ctrl and keyval in (Gdk.KEY_w, Gdk.KEY_W):
+                self.close_doc(self.active_idx)
+                return True
+            if is_ctrl and keyval in (Gdk.KEY_m, Gdk.KEY_M):
+                self.toggle_preview()
+                return True
+            if is_ctrl and keyval in (Gdk.KEY_f, Gdk.KEY_F):
+                self.find_entry.grab_focus()
+                return True
+            return False
+
+        def _restore_and_open(self, open_paths: list[Path]) -> None:
+            restored, saved_idx = self.store.load_session()
+            self.docs = restored
+            self.active_idx = saved_idx
+
+            for p in open_paths:
+                existing = next((i for i, d in enumerate(self.docs) if d.get("file_path") == str(p)), None)
+                if existing is not None:
+                    self.active_idx = existing
+                else:
+                    content = ""
+                    if p.is_file():
+                        try:
+                            content = p.read_text(encoding="utf-8", errors="replace")
+                        except OSError:
+                            content = ""
+                    self.docs.append(
+                        {
+                            "id": uuid.uuid4().hex[:12],
+                            "title": p.name,
+                            "file_path": str(p),
+                            "dirty": False,
+                            "content": content,
+                        }
+                    )
+                    self.active_idx = len(self.docs) - 1
+
+            if not self.docs:
+                self.docs.append(
+                    {
+                        "id": uuid.uuid4().hex[:12],
+                        "title": "Not 1",
+                        "file_path": None,
+                        "dirty": False,
+                        "content": "",
+                    }
+                )
+                self.active_idx = 0
+
+            self._load_active_into_editor()
+
+        def _sync_active_from_editor(self) -> None:
+            if not (0 <= self.active_idx < len(self.docs)):
+                return
+            start, end = self.buffer.get_bounds()
+            self.docs[self.active_idx]["content"] = self.buffer.get_text(start, end, True)
+
+        def _load_active_into_editor(self) -> None:
+            self._loading_buffer = True
+            doc = self.docs[self.active_idx]
+            self.buffer.set_text(doc.get("content", ""))
+            self._loading_buffer = False
+            self._rebuild_tabs()
+            self._update_stats()
+            if self.preview_visible:
+                self._render_preview()
+
+        def _rebuild_tabs(self) -> None:
+            clear_container(self.tab_strip)
+            for idx, doc in enumerate(self.docs):
+                box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=3)
+                marker = " •" if doc.get("dirty") else ""
+                btn = Gtk.Button(label=f"{doc.get('title', 'Not')}{marker}")
+                btn.add_css_class("boru-tab")
+                if idx == self.active_idx:
+                    btn.add_css_class("boru-tab-active")
+                btn.connect("clicked", lambda _b, i=idx: self.switch_doc(i))
+                box.append(btn)
+                xbtn = Gtk.Button(label="×")
+                xbtn.add_css_class("boru-btn-flat")
+                xbtn.connect("clicked", lambda _b, i=idx: self.close_doc(i))
+                box.append(xbtn)
+                self.tab_strip.append(box)
+            cur = self.docs[self.active_idx]
+            self.set_header_title("Pad", cur.get("file_path") or cur.get("title") or "Taslak")
+
+        def new_doc(self) -> None:
+            self._sync_active_from_editor()
+            n = len(self.docs) + 1
+            self.docs.append(
+                {
+                    "id": uuid.uuid4().hex[:12],
+                    "title": f"Not {n}",
+                    "file_path": None,
+                    "dirty": False,
+                    "content": "",
+                }
+            )
+            self.active_idx = len(self.docs) - 1
+            self._load_active_into_editor()
+            self.store.save_session(self.docs, self.active_idx)
+
+        def switch_doc(self, idx: int) -> None:
+            if idx == self.active_idx or not (0 <= idx < len(self.docs)):
+                return
+            self._sync_active_from_editor()
+            self.active_idx = idx
+            self._load_active_into_editor()
+
+        def close_doc(self, idx: int) -> None:
+            self._sync_active_from_editor()
+            if len(self.docs) <= 1:
+                self.docs[0] = {
+                    "id": uuid.uuid4().hex[:12],
+                    "title": "Not 1",
+                    "file_path": None,
+                    "dirty": False,
+                    "content": "",
+                }
+                self.active_idx = 0
+                self._load_active_into_editor()
+            else:
+                self.docs.pop(idx)
+                if self.active_idx >= len(self.docs):
+                    self.active_idx = len(self.docs) - 1
+                self._load_active_into_editor()
+            self.store.save_session(self.docs, self.active_idx)
+
+        def _on_buffer_changed(self, _buf) -> None:
+            if self._loading_buffer:
+                return
+            self._sync_active_from_editor()
+            self.docs[self.active_idx]["dirty"] = True
+            self._rebuild_tabs()
+            self._update_stats()
+            if self.preview_visible:
+                self._render_preview()
+
+        def _update_stats(self) -> None:
+            txt = self.docs[self.active_idx].get("content", "")
+            lines = txt.count("\n") + 1 if txt else 0
+            words = len(txt.split())
+            self.stats_lbl.set_label(f"{lines} satır • {words} kelime • {len(txt)} karakter")
+
+        def _on_autosave_tick(self) -> bool:
+            self._sync_active_from_editor()
+            self.store.save_session(self.docs, self.active_idx)
+            self.save_lbl.set_label(f"Taslak kaydedildi ({datetime.now().strftime('%H:%M:%S')})")
+            return True
+
+        def _on_close_request(self, _win) -> bool:
+            self._sync_active_from_editor()
+            self.store.save_session(self.docs, self.active_idx)
+            return False
+
+        def toggle_preview(self) -> None:
+            self.preview_visible = not self.preview_visible
+            self.preview_scroll.set_visible(self.preview_visible)
+            if self.preview_visible:
+                self._render_preview()
+                self.split.set_position(520)
+
+        def _render_preview(self) -> None:
+            clear_container(self.preview_box)
+            txt = self.docs[self.active_idx].get("content", "")
+            blocks = render_markdown_blocks(txt)
+            if not blocks:
+                self.preview_box.append(make_empty_state("Önizleme Boş", "Markdown biçimli içerik yazmaya başlayın."))
+                return
+            for blk in blocks:
+                btype = blk["type"]
+                if btype == "hr":
+                    self.preview_box.append(make_divider())
+                elif btype == "code":
+                    tv = Gtk.TextView()
+                    tv.set_editable(False)
+                    tv.set_monospace(True)
+                    tv.add_css_class("boru-card-tight")
+                    tv.get_buffer().set_text(blk["text"])
+                    self.preview_box.append(tv)
+                else:
+                    lbl = Gtk.Label()
+                    lbl.set_xalign(0.0)
+                    lbl.set_wrap(True)
+                    lbl.set_selectable(True)
+                    try:
+                        lbl.set_markup(blk.get("markup", ""))
+                    except Exception:
+                        lbl.set_text(blk.get("text", ""))
+                    if btype in ("h1", "h2"):
+                        lbl.add_css_class("boru-display" if btype == "h1" else "boru-heading")
+                    elif btype in ("h3", "h4"):
+                        lbl.add_css_class("boru-heading")
+                    elif btype == "quote":
+                        lbl.add_css_class("boru-card-tight")
+                        lbl.add_css_class("boru-muted")
+                    self.preview_box.append(lbl)
+
+        def find_next(self) -> None:
+            q = self.find_entry.get_text()
+            if not q:
+                return
+            ins = self.buffer.get_iter_at_mark(self.buffer.get_insert())
+            res = ins.forward_search(q, Gtk.TextSearchFlags.CASE_INSENSITIVE, None)
+            if res is None:
+                res = self.buffer.get_start_iter().forward_search(q, Gtk.TextSearchFlags.CASE_INSENSITIVE, None)
+            if res is not None:
+                m_start, m_end = res
+                self.buffer.select_range(m_start, m_end)
+                self.text_view.scroll_to_iter(m_start, 0.2, False, 0.0, 0.0)
+            else:
+                self.show_toast(f"Bulunamadı: {q}", "warn")
+
+        def _open_dialog(self) -> None:
+            if hasattr(Gtk, "FileDialog"):
+                dlg = Gtk.FileDialog()
+                dlg.set_title("Dosya Aç")
+
+                def _done(d, res) -> None:
+                    try:
+                        f = d.open_finish(res)
+                        if f and f.get_path():
+                            p = Path(f.get_path())
+                            content = p.read_text(encoding="utf-8", errors="replace")
+                            self._sync_active_from_editor()
+                            self.docs.append(
+                                {
+                                    "id": uuid.uuid4().hex[:12],
+                                    "title": p.name,
+                                    "file_path": str(p),
+                                    "dirty": False,
+                                    "content": content,
+                                }
+                            )
+                            self.active_idx = len(self.docs) - 1
+                            self._load_active_into_editor()
+                            self.store.save_session(self.docs, self.active_idx)
+                    except Exception:
+                        pass
+
+                dlg.open(self, None, _done)
+
+        def save_current(self, save_as: bool = False) -> None:
+            self._sync_active_from_editor()
+            doc = self.docs[self.active_idx]
+            fp = doc.get("file_path")
+            if fp and not save_as:
+                try:
+                    Path(fp).write_text(doc.get("content", ""), encoding="utf-8")
+                    doc["dirty"] = False
+                    self._rebuild_tabs()
+                    self.store.save_session(self.docs, self.active_idx)
+                    self.show_toast(f"Kaydedildi: {Path(fp).name}", "ok")
+                except OSError as exc:
+                    self.show_toast(f"Kaydedilemedi: {exc}", "danger")
+                return
+
+            if hasattr(Gtk, "FileDialog"):
+                dlg = Gtk.FileDialog()
+                dlg.set_title("Dosyayı Kaydet")
+                dlg.set_initial_name(doc.get("title") or "not.md")
+
+                def _done(d, res) -> None:
+                    try:
+                        f = d.save_finish(res)
+                        if f and f.get_path():
+                            target = Path(f.get_path())
+                            target.write_text(doc.get("content", ""), encoding="utf-8")
+                            doc["file_path"] = str(target)
+                            doc["title"] = target.name
+                            doc["dirty"] = False
+                            self._rebuild_tabs()
+                            self.store.save_session(self.docs, self.active_idx)
+                            self.show_toast(f"Kaydedildi: {target.name}", "ok")
+                    except Exception:
+                        pass
+
+                dlg.save(self, None, _done)
+
+        def send_to_drop(self) -> None:
+            self._sync_active_from_editor()
+            doc = self.docs[self.active_idx]
+            fp = doc.get("file_path")
+            if fp and not doc.get("dirty") and Path(fp).is_file():
+                ok_d, msg_d = send_to_borudrop(paths=[fp], source="boru-pad")
+            else:
+                ok_d, msg_d = send_to_borudrop(text=doc.get("content", "")[:4096], source="boru-pad")
+            self.show_toast(msg_d, "ok" if ok_d else "danger")
+
+    app = BoruApplication("pad")
+
+    def _on_activate(_app: Gtk.Application) -> None:
+        paths = [Path(os.path.expanduser(p)) for p in initial_files]
+        win = PadWindow(app, paths)
+        win.present()
+
+    app.connect("activate", _on_activate)
+    return int(app.run([]))
+
+
+def run_self_check() -> int:
+    with tempfile.TemporaryDirectory() as td:
+        store = PadSessionStore(Path(td))
+        sample_docs = [
+            {"id": "d1", "title": "Not 1", "file_path": None, "dirty": True, "content": "# Merhaba\n**kalin** ve `kod`"}
+        ]
+        store.save_session(sample_docs, 0)
+        loaded, idx = store.load_session()
+        assert idx == 0 and len(loaded) == 1
+        assert loaded[0]["dirty"] is True
+        assert "**kalin**" in loaded[0]["content"]
+        blocks = render_markdown_blocks("# Baslik\n- Madde 1\n```py\nprint(1)\n```\n")
+        assert [b["type"] for b in blocks] == ["h1", "list", "code"]
+    print("[boru-pad] self-check OK")
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(prog="boru-pad", description="Börü OS Pad (Otomatik Kayıtlı Not & Markdown Editörü)")
+    p.add_argument("files", nargs="*", help="Açılacak metin veya Markdown dosyaları")
+    p.add_argument("--check", action="store_true", help="GTK4 başlatmadan duman testi çalıştır")
+    return p
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv if argv is not None else sys.argv[1:])
+    if args.check:
+        return run_self_check()
+    return launch_gui(args.files)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

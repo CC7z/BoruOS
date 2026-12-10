@@ -1,0 +1,10 @@
+[Desktop Entry]
+Name=Hesap
+Comment=Standart, Bilimsel ve Programcı Hesap Makinesi
+Exec=/usr/local/bin/boru-hesap
+Icon=accessories-calculator
+Terminal=false
+Type=Application
+Categories=Utility;Calculator;
+StartupWMClass=org.boruos.hesap
+Keywords=hesap;calculator;bilimsel;programci;hex;bin;

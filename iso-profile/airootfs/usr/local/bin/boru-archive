@@ -1,0 +1,584 @@
+#!/usr/bin/env python3
+"""boru-archive - Arşiv Yöneticisi: .zip, .7z, .tar.gz, .tar.zst, .rar Önizleme, Açma ve Sıkıştırma."""
+
+from __future__ import annotations
+
+import argparse
+import os
+import re
+import shutil
+import sys
+import tarfile
+import tempfile
+import threading
+import zipfile
+from pathlib import Path
+from typing import Any
+
+_LIB_CANDIDATES = [
+    str(Path(__file__).resolve().parent.parent.parent / "lib" / "boru-os"),
+    "/usr/lib/boru-os",
+]
+for _cand in _LIB_CANDIDATES:
+    if Path(_cand).is_dir() and _cand not in sys.path:
+        sys.path.insert(0, _cand)
+
+from boru_ui.helpers import (  # noqa: E402
+    check_gtk4_available,
+    format_bytes,
+    run_cmd,
+    send_to_borudrop,
+    spawn_detached,
+)
+
+
+def detect_archive_format(path: Path) -> str:
+    low = path.name.lower()
+    for ext, fmt in (
+        (".tar.gz", "tar.gz"),
+        (".tgz", "tar.gz"),
+        (".tar.bz2", "tar.bz2"),
+        (".tbz2", "tar.bz2"),
+        (".tar.xz", "tar.xz"),
+        (".txz", "tar.xz"),
+        (".tar.zst", "tar.zst"),
+        (".tzst", "tar.zst"),
+        (".tar", "tar"),
+        (".zip", "zip"),
+        (".7z", "7z"),
+        (".rar", "rar"),
+    ):
+        if low.endswith(ext):
+            return fmt
+    return "unknown"
+
+
+def list_archive_entries(path: Path) -> tuple[list[dict[str, Any]], str | None]:
+    """List archive members across .zip, .tar*, .7z, .rar."""
+    if not path.is_file():
+        return [], f"Dosya bulunamadı: {path}"
+    fmt = detect_archive_format(path)
+    entries: list[dict[str, Any]] = []
+
+    try:
+        if fmt == "zip":
+            with zipfile.ZipFile(path, "r") as zf:
+                for info in zf.infolist():
+                    dt = f"{info.date_time[0]:04d}-{info.date_time[1]:02d}-{info.date_time[2]:02d} {info.date_time[3]:02d}:{info.date_time[4]:02d}"
+                    entries.append(
+                        {
+                            "name": info.filename,
+                            "size": int(info.file_size),
+                            "packed": int(info.compress_size),
+                            "is_dir": info.is_dir(),
+                            "modified": dt,
+                        }
+                    )
+            return entries, None
+
+        if fmt in ("tar", "tar.gz", "tar.bz2", "tar.xz"):
+            with tarfile.open(path, "r:*") as tf:
+                for m in tf.getmembers():
+                    entries.append(
+                        {
+                            "name": m.name,
+                            "size": int(m.size),
+                            "packed": int(m.size),
+                            "is_dir": m.isdir(),
+                            "modified": "",
+                        }
+                    )
+            return entries, None
+
+        if fmt == "tar.zst":
+            if not shutil.which("tar"):
+                return [], "tar komutu bulunamadı"
+            rc, out, err = run_cmd(["tar", "--zstd", "-tvf", str(path)], timeout=20.0)
+            if rc != 0:
+                return [], err.strip() or "tar.zst okunamadı"
+            for line in out.splitlines():
+                parts = line.split(None, 5)
+                if len(parts) >= 6:
+                    sz = int(parts[2]) if parts[2].isdigit() else 0
+                    entries.append(
+                        {
+                            "name": parts[5],
+                            "size": sz,
+                            "packed": sz,
+                            "is_dir": parts[0].startswith("d"),
+                            "modified": f"{parts[3]} {parts[4]}",
+                        }
+                    )
+            return entries, None
+
+        if fmt == "7z" or (fmt == "rar" and shutil.which("7z") and not shutil.which("unrar")):
+            if not shutil.which("7z"):
+                return [], "7zip (7z) kurulu değil"
+            rc, out, err = run_cmd(["7z", "l", "-slt", str(path)], timeout=25.0)
+            if rc != 0:
+                return [], err.strip() or "7z listeleme başarısız"
+            cur: dict[str, Any] = {}
+            for line in out.splitlines() + [""]:
+                s = line.strip()
+                if not s:
+                    if cur.get("name"):
+                        entries.append(cur)
+                    cur = {}
+                    continue
+                if "=" in s:
+                    k, v = [x.strip() for x in s.split("=", 1)]
+                    if k == "Path" and v != str(path):
+                        cur["name"] = v
+                        cur.setdefault("size", 0)
+                        cur.setdefault("packed", 0)
+                        cur.setdefault("is_dir", False)
+                        cur.setdefault("modified", "")
+                    elif k == "Size" and v.isdigit():
+                        cur["size"] = int(v)
+                    elif k == "Packed Size" and v.isdigit():
+                        cur["packed"] = int(v)
+                    elif k == "Folder":
+                        cur["is_dir"] = (v == "+")
+                    elif k == "Modified":
+                        cur["modified"] = v[:16]
+            return entries, None
+
+        if fmt == "rar":
+            if shutil.which("unrar"):
+                rc, out, err = run_cmd(["unrar", "lb", str(path)], timeout=20.0)
+                if rc != 0:
+                    return [], err.strip() or "unrar listeleme başarısız"
+                for line in out.splitlines():
+                    if line.strip():
+                        entries.append(
+                            {
+                                "name": line.strip(),
+                                "size": 0,
+                                "packed": 0,
+                                "is_dir": line.strip().endswith("/"),
+                                "modified": "",
+                            }
+                        )
+                return entries, None
+            return [], "unrar veya 7z kurulu değil"
+
+        return [], f"Desteklenmeyen arşiv biçimi: {path.name}"
+    except Exception as exc:
+        return [], str(exc)
+
+
+def _safe_extract_zip(zf: zipfile.ZipFile, dest: Path) -> None:
+    dest_resolved = dest.resolve()
+    for info in zf.infolist():
+        target = (dest / info.filename).resolve()
+        if not str(target).startswith(str(dest_resolved) + os.sep) and target != dest_resolved:
+            raise ValueError(f"Güvensiz arşiv yolu engellendi: {info.filename}")
+    zf.extractall(dest)
+
+
+def _safe_extract_tar(tf: tarfile.TarFile, dest: Path) -> None:
+    dest_resolved = dest.resolve()
+    for m in tf.getmembers():
+        target = (dest / m.name).resolve()
+        if not str(target).startswith(str(dest_resolved) + os.sep) and target != dest_resolved:
+            raise ValueError(f"Güvensiz tar yolu engellendi: {m.name}")
+    if sys.version_info >= (3, 12):
+        tf.extractall(dest, filter="tar")
+    else:
+        tf.extractall(dest)
+
+
+def extract_archive(archive_path: Path, dest_dir: Path, smart_subdir: bool = True) -> tuple[bool, Path, str]:
+    """Extract archive safely into dest_dir (with anti-tarbomb smart folder option)."""
+    fmt = detect_archive_format(archive_path)
+    entries, err = list_archive_entries(archive_path)
+    target_dir = dest_dir
+    if smart_subdir and entries:
+        top_names = {e["name"].strip("/").split("/")[0] for e in entries if e.get("name")}
+        if len(top_names) > 1 or (len(entries) == 1 and not entries[0].get("is_dir")):
+            stem = re.sub(r"\.(tar\.(gz|bz2|xz|zst)|tgz|tbz2|txz|tzst|zip|7z|rar)$", "", archive_path.name, flags=re.I)
+            target_dir = dest_dir / (stem or archive_path.stem)
+
+    target_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        if fmt == "zip":
+            with zipfile.ZipFile(archive_path, "r") as zf:
+                _safe_extract_zip(zf, target_dir)
+            return True, target_dir, f"Çıkartıldı: {target_dir}"
+        if fmt in ("tar", "tar.gz", "tar.bz2", "tar.xz"):
+            with tarfile.open(archive_path, "r:*") as tf:
+                _safe_extract_tar(tf, target_dir)
+            return True, target_dir, f"Çıkartıldı: {target_dir}"
+        if fmt == "tar.zst":
+            rc, _o, err_s = run_cmd(["tar", "--zstd", "-xf", str(archive_path), "-C", str(target_dir)], timeout=120.0)
+            return rc == 0, target_dir, (f"Çıkartıldı: {target_dir}" if rc == 0 else err_s.strip() or "tar.zst açma hatası")
+        if fmt == "7z":
+            rc, _o, err_s = run_cmd(["7z", "x", "-y", f"-o{target_dir}", str(archive_path)], timeout=120.0)
+            return rc == 0, target_dir, (f"Çıkartıldı: {target_dir}" if rc == 0 else err_s.strip() or "7z açma hatası")
+        if fmt == "rar":
+            if shutil.which("unrar"):
+                rc, _o, err_s = run_cmd(["unrar", "x", "-o+", str(archive_path), str(target_dir) + "/"], timeout=120.0)
+                return rc == 0, target_dir, (f"Çıkartıldı: {target_dir}" if rc == 0 else err_s.strip() or "unrar hatası")
+            if shutil.which("7z"):
+                rc, _o, err_s = run_cmd(["7z", "x", "-y", f"-o{target_dir}", str(archive_path)], timeout=120.0)
+                return rc == 0, target_dir, (f"Çıkartıldı: {target_dir}" if rc == 0 else err_s.strip() or "7z rar hatası")
+            return False, target_dir, "unrar veya 7z bulunamadı"
+        return False, target_dir, f"Desteklenmeyen biçim: {err or fmt}"
+    except Exception as exc:
+        return False, target_dir, str(exc)
+
+
+def create_archive(sources: list[Path], out_path: Path, fmt: str | None = None) -> tuple[bool, str]:
+    """Compress sources into .zip, .7z, .tar.gz, or .tar.zst."""
+    target_fmt = fmt or detect_archive_format(out_path)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        if target_fmt == "zip":
+            with zipfile.ZipFile(out_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
+                for src in sources:
+                    if src.is_dir():
+                        for root_d, _dirs, files in os.walk(src):
+                            for fn in files:
+                                fp = Path(root_d) / fn
+                                zf.write(fp, arcname=str(Path(src.name) / fp.relative_to(src)))
+                    elif src.is_file():
+                        zf.write(src, arcname=src.name)
+            return True, f"Oluşturuldu: {out_path.name}"
+
+        if target_fmt in ("tar", "tar.gz", "tar.bz2", "tar.xz"):
+            mode = {"tar": "w", "tar.gz": "w:gz", "tar.bz2": "w:bz2", "tar.xz": "w:xz"}[target_fmt]
+            with tarfile.open(out_path, mode) as tf:
+                for src in sources:
+                    tf.add(src, arcname=src.name)
+            return True, f"Oluşturuldu: {out_path.name}"
+
+        if target_fmt == "tar.zst":
+            parent = str(sources[0].parent) if sources else "."
+            names = [s.name for s in sources]
+            rc, _o, err_s = run_cmd(["tar", "--zstd", "-cf", str(out_path), "-C", parent, *names], timeout=120.0)
+            return rc == 0, (f"Oluşturuldu: {out_path.name}" if rc == 0 else err_s.strip() or "tar.zst oluşturulamadı")
+
+        if target_fmt == "7z":
+            if not shutil.which("7z"):
+                return False, "7z komutu bulunamadı"
+            rc, _o, err_s = run_cmd(["7z", "a", "-y", str(out_path), *[str(s) for s in sources]], timeout=120.0)
+            return rc == 0, (f"Oluşturuldu: {out_path.name}" if rc == 0 else err_s.strip() or "7z sıkıştırma hatası")
+
+        return False, f"Desteklenmeyen hedef biçim: {target_fmt}"
+    except Exception as exc:
+        return False, str(exc)
+
+
+def launch_gui(initial_archive: str | None) -> int:
+    ok, msg = check_gtk4_available()
+    if not ok:
+        print(f"[boru-archive] Hata: {msg}", file=sys.stderr)
+        return 1
+
+    import gi  # type: ignore
+
+    gi.require_version("Gtk", "4.0")
+    from gi.repository import GLib, Gtk, Pango  # type: ignore
+    from boru_ui.widgets import (  # noqa: E402
+        clear_container,
+        make_badge,
+        make_button,
+        make_empty_state,
+        make_error_state,
+        make_metric_card,
+    )
+    from boru_ui.window import BoruApplication, BoruWindow  # noqa: E402
+
+    class ArchiveWindow(BoruWindow):
+        def __init__(self, app: Gtk.Application, arc_path: Path | None) -> None:
+            super().__init__(app, title="Arşiv Yöneticisi", subtitle=".zip • .7z • .tar.zst • .rar", width=980, height=640)
+            self.current_archive: Path | None = arc_path
+            self.entries: list[dict[str, Any]] = []
+            self._build_ui()
+            if arc_path is not None:
+                self.load_archive(arc_path)
+            else:
+                self._show_empty()
+
+        def _build_ui(self) -> None:
+            root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+            root.set_margin_start(12)
+            root.set_margin_end(12)
+            root.set_margin_top(12)
+            root.set_margin_bottom(12)
+
+            tb = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+            tb.append(make_button("Arşiv Aç", "default", lambda _b: self._pick_open()))
+            tb.append(make_button("Buraya Çıkart", "primary", lambda _b: self._extract_here()))
+            tb.append(make_button("Klasöre Çıkart...", "default", lambda _b: self._pick_extract_dir()))
+            tb.append(make_button("Yeni Arşiv Oluştur", "ok", lambda _b: self._create_new_dialog()))
+            sp = Gtk.Box()
+            sp.set_hexpand(True)
+            tb.append(sp)
+            self.filter_entry = Gtk.Entry()
+            self.filter_entry.set_placeholder_text("Arşiv içinde ara...")
+            self.filter_entry.connect("changed", lambda _e: self._render_entries())
+            tb.append(self.filter_entry)
+            tb.append(make_button("BörüDrop", "default", lambda _b: self._send_to_drop()))
+            root.append(tb)
+
+            cards = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+            c_fmt, self.m_fmt, _ = make_metric_card("Biçim", "—")
+            c_cnt, self.m_cnt, _ = make_metric_card("Öğe Sayısı", "0")
+            c_sz, self.m_sz, self.m_sz_sub = make_metric_card("Açık Boyut", "0 B", "Arşiv: 0 B")
+            for c in (c_fmt, c_cnt, c_sz):
+                cards.append(c)
+            root.append(cards)
+
+            self.progress = Gtk.ProgressBar()
+            self.progress.set_visible(False)
+            root.append(self.progress)
+
+            sc = Gtk.ScrolledWindow()
+            sc.set_vexpand(True)
+            self.entry_list = Gtk.ListBox()
+            sc.set_child(self.entry_list)
+            root.append(sc)
+
+            self.set_body(root)
+
+            sb = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+            self.sb_lbl = Gtk.Label(label="Hazır")
+            self.sb_lbl.add_css_class("boru-mono")
+            self.sb_lbl.set_hexpand(True)
+            self.sb_lbl.set_xalign(0.0)
+            sb.append(self.sb_lbl)
+            self.set_statusbar(sb)
+
+        def _show_empty(self) -> None:
+            clear_container(self.entry_list)
+            self.entry_list.append(make_empty_state("Arşiv Seçilmedi", "Önizlemek veya çıkartmak için bir .zip, .7z, .tar.gz, .tar.zst veya .rar dosyası açın."))
+
+        def load_archive(self, path: Path) -> None:
+            self.current_archive = path.resolve()
+            self.set_header_title("Arşiv Yöneticisi", self.current_archive.name)
+            entries, err = list_archive_entries(self.current_archive)
+            if err is not None:
+                clear_container(self.entry_list)
+                self.entry_list.append(make_error_state("Arşiv Okunamadı", err))
+                self.show_toast(err, "danger")
+                return
+            self.entries = entries
+            fmt = detect_archive_format(self.current_archive).upper()
+            total_sz = sum(int(e.get("size") or 0) for e in entries)
+            arc_sz = self.current_archive.stat().st_size if self.current_archive.is_file() else 0
+            self.m_fmt.set_label(fmt)
+            self.m_cnt.set_label(str(len(entries)))
+            self.m_sz.set_label(format_bytes(total_sz))
+            self.m_sz_sub.set_label(f"Arşiv: {format_bytes(arc_sz)}")
+            self.sb_lbl.set_label(str(self.current_archive))
+            self._render_entries()
+
+        def _render_entries(self) -> None:
+            clear_container(self.entry_list)
+            q = self.filter_entry.get_text().strip().lower()
+            filtered = [e for e in self.entries if not q or q in str(e.get("name", "")).lower()]
+            if not filtered:
+                self.entry_list.append(make_empty_state("Öğe Yok", "Arşiv boş veya filtreyle eşleşen öğe bulunamadı."))
+                return
+            for e in filtered[:500]:
+                row = Gtk.ListBoxRow()
+                box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+                box.append(make_badge("KLASÖR" if e.get("is_dir") else "DOSYA", "info" if e.get("is_dir") else "neutral"))
+                nl = Gtk.Label(label=str(e.get("name", "")))
+                nl.set_xalign(0.0)
+                nl.set_hexpand(True)
+                nl.set_ellipsize(Pango.EllipsizeMode.MIDDLE)
+                nl.add_css_class("boru-mono")
+                sl = Gtk.Label(label="—" if e.get("is_dir") else format_bytes(e.get("size", 0)))
+                sl.add_css_class("boru-mono")
+                sl.set_size_request(90, -1)
+                ml = Gtk.Label(label=str(e.get("modified") or ""))
+                ml.add_css_class("boru-caption")
+                box.append(nl)
+                box.append(sl)
+                box.append(ml)
+                row.set_child(box)
+                self.entry_list.append(row)
+
+        def _pick_open(self) -> None:
+            if hasattr(Gtk, "FileDialog"):
+                dlg = Gtk.FileDialog()
+                dlg.set_title("Arşiv Aç")
+
+                def _done(d, res) -> None:
+                    try:
+                        f = d.open_finish(res)
+                        if f and f.get_path():
+                            self.load_archive(Path(f.get_path()))
+                    except Exception:
+                        pass
+
+                dlg.open(self, None, _done)
+
+        def _extract_here(self) -> None:
+            if not self.current_archive:
+                self.show_toast("Önce bir arşiv açın.", "warn")
+                return
+            self._run_extract_bg(self.current_archive, self.current_archive.parent)
+
+        def _pick_extract_dir(self) -> None:
+            if not self.current_archive:
+                self.show_toast("Önce bir arşiv açın.", "warn")
+                return
+            if hasattr(Gtk, "FileDialog"):
+                dlg = Gtk.FileDialog()
+                dlg.set_title("Hedef Klasör Seç")
+
+                def _done(d, res) -> None:
+                    try:
+                        f = d.select_folder_finish(res)
+                        if f and f.get_path() and self.current_archive:
+                            self._run_extract_bg(self.current_archive, Path(f.get_path()))
+                    except Exception:
+                        pass
+
+                dlg.select_folder(self, None, _done)
+
+        def _run_extract_bg(self, arc: Path, dest: Path) -> None:
+            self.progress.set_visible(True)
+            self.progress.set_fraction(0.25)
+            self.sb_lbl.set_label(f"Çıkartılıyor: {arc.name}...")
+
+            def _worker() -> None:
+                ok_x, out_dir, msg_x = extract_archive(arc, dest, smart_subdir=True)
+
+                def _finish() -> bool:
+                    self.progress.set_fraction(1.0 if ok_x else 0.0)
+                    self.progress.set_visible(False)
+                    self.sb_lbl.set_label(msg_x)
+                    self.show_toast(msg_x, "ok" if ok_x else "danger")
+                    if ok_x:
+                        spawn_detached(["boru-files", str(out_dir)])
+                    return False
+
+                GLib.idle_add(_finish)
+
+            threading.Thread(target=_worker, daemon=True).start()
+
+        def _create_new_dialog(self) -> None:
+            if not hasattr(Gtk, "FileDialog"):
+                return
+            dlg = Gtk.FileDialog()
+            dlg.set_title("Arşivlenecek Dosya/Klasörleri Seç")
+
+            def _picked_src(d, res) -> None:
+                try:
+                    files = d.open_multiple_finish(res)
+                    src_paths = [Path(files.get_item(i).get_path()) for i in range(files.get_n_items()) if files.get_item(i).get_path()]
+                    if not src_paths:
+                        return
+                    save_dlg = Gtk.FileDialog()
+                    save_dlg.set_title("Hedef Arşiv (.zip / .7z / .tar.gz / .tar.zst)")
+                    save_dlg.set_initial_name(f"{src_paths[0].stem}.tar.zst")
+
+                    def _picked_out(sd, sres) -> None:
+                        try:
+                            out_f = sd.save_finish(sres)
+                            if out_f and out_f.get_path():
+                                out_p = Path(out_f.get_path())
+                                self.progress.set_visible(True)
+                                self.progress.set_fraction(0.35)
+
+                                def _w() -> None:
+                                    ok_c, msg_c = create_archive(src_paths, out_p)
+
+                                    def _done_ui() -> bool:
+                                        self.progress.set_visible(False)
+                                        self.show_toast(msg_c, "ok" if ok_c else "danger")
+                                        if ok_c:
+                                            self.load_archive(out_p)
+                                        return False
+
+                                    GLib.idle_add(_done_ui)
+
+                                threading.Thread(target=_w, daemon=True).start()
+                        except Exception:
+                            pass
+
+                    save_dlg.save(self, None, _picked_out)
+                except Exception:
+                    pass
+
+            dlg.open_multiple(self, None, _picked_src)
+
+        def _send_to_drop(self) -> None:
+            if not self.current_archive:
+                return
+            ok_d, msg_d = send_to_borudrop(paths=[self.current_archive], source="boru-archive")
+            self.show_toast(msg_d, "ok" if ok_d else "danger")
+
+    app = BoruApplication("archive")
+
+    def _on_activate(_app: Gtk.Application) -> None:
+        arc = Path(os.path.expanduser(initial_archive)) if initial_archive else None
+        ArchiveWindow(app, arc).present()
+
+    app.connect("activate", _on_activate)
+    return int(app.run([]))
+
+
+def run_self_check() -> int:
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        src = root / "sample.txt"
+        src.write_text("boru archive test\n", encoding="utf-8")
+
+        for ext in ("zip", "tar.gz"):
+            arc = root / f"test.{ext}"
+            ok_c, _ = create_archive([src], arc)
+            assert ok_c and arc.is_file()
+            entries, err = list_archive_entries(arc)
+            assert err is None and len(entries) == 1 and entries[0]["name"] == "sample.txt"
+            out_d = root / f"out_{ext.replace('.', '_')}"
+            ok_x, final_d, _ = extract_archive(arc, out_d)
+            assert ok_x and (final_d / "sample.txt").read_text(encoding="utf-8") == "boru archive test\n"
+    print("[boru-archive] self-check OK")
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(prog="boru-archive", description="Börü OS Arşiv Yöneticisi (.zip/.7z/.tar.zst/.rar)")
+    p.add_argument("archive", nargs="?", default=None, help="Açılacak arşiv dosyası")
+    p.add_argument("--list", dest="list_path", default=None, help="Arşiv içeriğini yazdır")
+    p.add_argument("--extract", dest="extract_path", default=None, help="Arşivi çıkart")
+    p.add_argument("--to", dest="dest_dir", default=".", help="Çıkartma hedef dizini")
+    p.add_argument("--compress", nargs="+", default=None, help="Kaynak dosya/klasörleri sıkıştır")
+    p.add_argument("--out", dest="out_archive", default=None, help="Oluşturulacak arşiv yolu")
+    p.add_argument("--check", action="store_true", help="GTK4 başlatmadan duman testi çalıştır")
+    return p
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv if argv is not None else sys.argv[1:])
+    if args.check:
+        return run_self_check()
+    if args.list_path:
+        entries, err = list_archive_entries(Path(args.list_path))
+        if err:
+            print(f"[boru-archive] Hata: {err}", file=sys.stderr)
+            return 1
+        for e in entries:
+            print(f"{e['size']:>10}  {e['name']}")
+        return 0
+    if args.extract_path:
+        ok, _d, msg = extract_archive(Path(args.extract_path), Path(args.dest_dir))
+        print(msg, file=sys.stdout if ok else sys.stderr)
+        return 0 if ok else 1
+    if args.compress:
+        if not args.out_archive:
+            print("[boru-archive] Hata: --out gerekli", file=sys.stderr)
+            return 2
+        ok, msg = create_archive([Path(s) for s in args.compress], Path(args.out_archive))
+        print(msg, file=sys.stdout if ok else sys.stderr)
+        return 0 if ok else 1
+    return launch_gui(args.archive)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

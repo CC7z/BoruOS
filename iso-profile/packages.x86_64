@@ -100,3 +100,27 @@ grim
 slurp
 foot
 
+# Phase 3C-1: Native GTK4 Desktop Suite & System Utilities
+gtk4
+python-cairo
+mpv
+7zip
+unrar
+unzip
+zip
+tar
+mangohud
+iproute2
+nftables
+nmap
+arp-scan
+bluez
+bluez-utils
+pipewire-alsa
+gstreamer
+gst-plugins-base
+gst-plugins-good
+gst-libav
+vte4
+polkit
+

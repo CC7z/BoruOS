@@ -1,0 +1,704 @@
+#!/usr/bin/env python3
+"""boru-ayar - Ayarlar: Görünüm, Ekran, Güç/Batarya, Ağ/Bluetooth, Ses, Klavye, Depolama/Dual-Boot, Sistem/OTA."""
+
+from __future__ import annotations
+
+import argparse
+import configparser
+import json
+import os
+import re
+import shutil
+import sys
+import tempfile
+from pathlib import Path
+from typing import Any
+
+_LIB_CANDIDATES = [
+    str(Path(__file__).resolve().parent.parent.parent / "lib" / "boru-os"),
+    "/usr/lib/boru-os",
+]
+for _cand in _LIB_CANDIDATES:
+    if Path(_cand).is_dir() and _cand not in sys.path:
+        sys.path.insert(0, _cand)
+
+from boru_ui.helpers import (  # noqa: E402
+    check_gtk4_available,
+    format_bytes,
+    run_cmd,
+    run_json_cmd,
+    set_active_theme,
+    spawn_detached,
+)
+from boru_ui.tokens import get_active_theme  # noqa: E402
+
+
+def parse_hypr_keybindings(conf_path: Path | None = None) -> list[dict[str, str]]:
+    """Extract Hyprland keybindings from hyprland.conf or hyprland.lua."""
+    candidates = [conf_path] if conf_path else [
+        Path("/etc/boru-os/hypr/hyprland.conf"),
+        Path("/etc/boru-os/hypr/hyprland.lua"),
+    ]
+    bindings: list[dict[str, str]] = []
+    for p in candidates:
+        if not p or not p.is_file():
+            continue
+        txt = p.read_text(encoding="utf-8", errors="replace")
+        for line in txt.splitlines():
+            s = line.strip()
+            if s.startswith("bind"):
+                m = re.match(r"^bind[elmr]*\s*=\s*([^,]+),\s*([^,]+),\s*(.+)$", s)
+                if m:
+                    mod = m.group(1).strip().replace("$mainMod", "SUPER")
+                    key = m.group(2).strip()
+                    act = m.group(3).strip()
+                    bindings.append({"combo": f"{mod} + {key}".strip(" +"), "action": act})
+            elif s.startswith("hl.bind("):
+                m = re.match(r'^hl\.bind\(\s*"([^"]+)"\s*,\s*(.+?)\s*(?:,\s*\{.*\})?\)$', s)
+                if m:
+                    bindings.append({"combo": m.group(1), "action": m.group(2)})
+        if bindings:
+            break
+    return bindings
+
+
+def update_gtk_font_size(size_pt: int, cfg_home: Path | None = None) -> None:
+    """Update IBM Plex Sans font size in gtk-3.0 and gtk-4.0 settings.ini."""
+    base = cfg_home or Path(os.environ.get("XDG_CONFIG_HOME") or (Path.home() / ".config"))
+    pt = max(8, min(18, int(size_pt)))
+    for ver in ("gtk-3.0", "gtk-4.0"):
+        ini = base / ver / "settings.ini"
+        ini.parent.mkdir(parents=True, exist_ok=True)
+        cp = configparser.ConfigParser()
+        if ini.is_file():
+            cp.read(ini, encoding="utf-8")
+        if not cp.has_section("Settings"):
+            cp.add_section("Settings")
+        cp.set("Settings", "gtk-font-name", f"IBM Plex Sans {pt}")
+        cp.set("Settings", "gtk-decoration-layout", ":minimize,maximize,close")
+        with open(ini, "w", encoding="utf-8") as fh:
+            cp.write(fh, space_around_delimiters=False)
+
+
+def format_monitor_rule(name: str, width: int, height: int, hz: float, x: int, y: int, scale: float) -> str:
+    """Format valid Hyprland monitor= rule string."""
+    return f"{name},{int(width)}x{int(height)}@{hz:.2f},{int(x)}x{int(y)},{scale:.2f}"
+
+
+def read_battery_limit() -> tuple[bool, int | None, list[Path]]:
+    """Read kernel battery charge_control_end_threshold sysfs values."""
+    paths = sorted(Path("/sys/class/power_supply").glob("BAT*/charge_control_end_threshold"))
+    for p in paths:
+        try:
+            val = int(p.read_text(encoding="utf-8").strip())
+            return val <= 82, val, paths
+        except Exception:
+            continue
+    return True, None, paths
+
+
+def launch_gui(start_tab: str = "appearance") -> int:
+    ok, msg = check_gtk4_available()
+    if not ok:
+        print(f"[boru-ayar] Hata: {msg}", file=sys.stderr)
+        return 1
+
+    import gi  # type: ignore
+
+    gi.require_version("Gtk", "4.0")
+    from gi.repository import Gtk, Pango  # type: ignore
+    from boru_ui.widgets import (  # noqa: E402
+        clear_container,
+        make_badge,
+        make_button,
+        make_card,
+        make_empty_state,
+        make_heading,
+        make_kv_row,
+        make_muted_label,
+        make_section_label,
+    )
+    from boru_ui.window import BoruApplication, BoruWindow  # noqa: E402
+
+    class AyarWindow(BoruWindow):
+        def __init__(self, app: Gtk.Application, initial_tab: str) -> None:
+            super().__init__(app, title="Ayarlar", subtitle="Börü OS Kontrol Merkezi", width=1120, height=720)
+            self.nav_btns: dict[str, Gtk.Button] = {}
+            self._build_ui()
+            self.select_tab(initial_tab)
+
+        def _build_ui(self) -> None:
+            outer = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=0)
+
+            side = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+            side.add_css_class("boru-sidebar")
+            side.set_size_request(230, -1)
+            side.append(make_section_label("Sistem Kategorileri"))
+
+            tabs = [
+                ("appearance", "Görünüm & Tema"),
+                ("display", "Ekran & Monitör"),
+                ("power", "Güç & Batarya"),
+                ("network", "Ağ & Bluetooth"),
+                ("audio", "Ses (PipeWire)"),
+                ("keyboard", "Klavye & Kısayollar"),
+                ("storage", "Depolama & Dual-Boot"),
+                ("system", "Sistem & Geri Dönüş"),
+            ]
+            self.stack = Gtk.Stack()
+            self.stack.set_hexpand(True)
+            self.stack.set_vexpand(True)
+
+            builders = {
+                "appearance": self._build_appearance_tab,
+                "display": self._build_display_tab,
+                "power": self._build_power_tab,
+                "network": self._build_network_tab,
+                "audio": self._build_audio_tab,
+                "keyboard": self._build_keyboard_tab,
+                "storage": self._build_storage_tab,
+                "system": self._build_system_tab,
+            }
+
+            for key, title in tabs:
+                b = make_button(title, "flat", lambda _b, k=key: self.select_tab(k))
+                b.add_css_class("boru-nav-item")
+                lbl = b.get_child()
+                if isinstance(lbl, Gtk.Label):
+                    lbl.set_xalign(0.0)
+                self.nav_btns[key] = b
+                side.append(b)
+                self.stack.add_named(self._wrap_scroll(builders[key]()), key)
+
+            outer.append(side)
+            outer.append(self.stack)
+            self.set_body(outer)
+
+        def _wrap_scroll(self, widget: Gtk.Widget) -> Gtk.ScrolledWindow:
+            sc = Gtk.ScrolledWindow()
+            sc.set_hexpand(True)
+            sc.set_vexpand(True)
+            widget.set_margin_start(16)
+            widget.set_margin_end(16)
+            widget.set_margin_top(16)
+            widget.set_margin_bottom(16)
+            sc.set_child(widget)
+            return sc
+
+        def select_tab(self, key: str) -> None:
+            if key not in self.nav_btns:
+                key = "appearance"
+            self.stack.set_visible_child_name(key)
+            for k, btn in self.nav_btns.items():
+                if k == key:
+                    btn.add_css_class("boru-nav-item-active")
+                else:
+                    btn.remove_css_class("boru-nav-item-active")
+
+        def _build_appearance_tab(self) -> Gtk.Widget:
+            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
+            box.append(make_heading("Görünüm & Tema"))
+
+            c1, c1_in = make_card("Börü OS Yüzey Teması")
+            row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+            row.append(make_button("Kum Beji (Aydınlık)", "default", lambda _b: self._apply_theme("light")))
+            row.append(make_button("RAL 7016 (Karanlık)", "primary", lambda _b: self._apply_theme("dark")))
+            self.cur_theme_lbl = make_badge(get_active_theme().upper(), "info")
+            row.append(self.cur_theme_lbl)
+            c1_in.append(row)
+            c1_in.append(make_muted_label("Tema değişikliği GTK4, GTK3, Foot, Hyprland ve BörüWeb'e canlı yansır."))
+            box.append(c1)
+
+            c2, c2_in = make_card("Tipografi & Ölçek")
+            frow = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+            frow.append(Gtk.Label(label="IBM Plex Sans Boyutu (pt):"))
+            self.font_spin = Gtk.SpinButton.new_with_range(8, 18, 1)
+            self.font_spin.set_value(10)
+            frow.append(self.font_spin)
+            frow.append(make_button("Yazı Boyutunu Kaydet", "default", lambda _b: self._save_font_size()))
+            c2_in.append(frow)
+            c2_in.append(make_kv_row("Sans Font", "IBM Plex Sans"))
+            c2_in.append(make_kv_row("Monospace Font", "JetBrains Mono"))
+            box.append(c2)
+            return box
+
+        def _apply_theme(self, mode: str) -> None:
+            ok_t, msg_t = set_active_theme(mode)
+            self.theme_manager.force_reload(mode)
+            self.cur_theme_lbl.set_label(mode.upper())
+            self.show_toast(f"Tema uygulandı: {mode}" if ok_t else msg_t, "ok" if ok_t else "danger")
+
+        def _save_font_size(self) -> None:
+            sz = int(self.font_spin.get_value())
+            update_gtk_font_size(sz)
+            self.show_toast(f"IBM Plex Sans {sz}pt olarak kaydedildi.", "ok")
+
+        def _build_display_tab(self) -> Gtk.Widget:
+            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+            hdr = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+            hdr.append(make_heading("Ekran & Hyprland Monitörleri"))
+            sp = Gtk.Box()
+            sp.set_hexpand(True)
+            hdr.append(sp)
+            hdr.append(make_button("Monitörleri Yenile", "default", lambda _b: self._refresh_monitors()))
+            box.append(hdr)
+            self.monitors_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+            box.append(self.monitors_box)
+            self._refresh_monitors()
+            return box
+
+        def _refresh_monitors(self) -> None:
+            clear_container(self.monitors_box)
+            mons = run_json_cmd(["hyprctl", "monitors", "-j"], timeout=3.0)
+            if not isinstance(mons, list) or not mons:
+                self.monitors_box.append(make_empty_state("Hyprland Monitör Verisi Yok", "Aktif Hyprland oturumu dışında çalışıyorsunuz veya hyprctl yanıt vermedi."))
+                return
+            for m in mons:
+                name = str(m.get("name") or "eDP-1")
+                w = int(m.get("width") or 1920)
+                h = int(m.get("height") or 1080)
+                hz = float(m.get("refreshRate") or 60.0)
+                scale = float(m.get("scale") or 1.0)
+                x = int(m.get("x") or 0)
+                y = int(m.get("y") or 0)
+
+                card, cin = make_card(f"Monitör: {name} ({m.get('description', '')})")
+                cin.append(make_kv_row("Aktif Mod", f"{w}×{h} @ {hz:.2f} Hz (Ölçek {scale:.2f})"))
+
+                ctrl = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+                res_e = Gtk.Entry()
+                res_e.set_text(f"{w}x{h}")
+                res_e.set_width_chars(11)
+                hz_e = Gtk.Entry()
+                hz_e.set_text(f"{hz:.2f}")
+                hz_e.set_width_chars(7)
+                sc_e = Gtk.Entry()
+                sc_e.set_text(f"{scale:.2f}")
+                sc_e.set_width_chars(6)
+                ctrl.append(Gtk.Label(label="Çözünürlük:"))
+                ctrl.append(res_e)
+                ctrl.append(Gtk.Label(label="Hz:"))
+                ctrl.append(hz_e)
+                ctrl.append(Gtk.Label(label="Ölçek:"))
+                ctrl.append(sc_e)
+
+                def _apply(_b, mn=name, re_e=res_e, he=hz_e, se=sc_e, mx=x, my=y) -> None:
+                    try:
+                        rw, rh = [int(v) for v in re_e.get_text().lower().split("x", 1)]
+                        rule = format_monitor_rule(mn, rw, rh, float(he.get_text()), mx, my, float(se.get_text()))
+                        rc, _o, err = run_cmd(["hyprctl", "keyword", "monitor", rule], timeout=4.0)
+                        cfg = Path.home() / ".config" / "boru-os" / "monitors.conf"
+                        cfg.parent.mkdir(parents=True, exist_ok=True)
+                        cfg.write_text(f"monitor = {rule}\n", encoding="utf-8")
+                        self.show_toast(f"Monitör uygulandı: {rule}" if rc == 0 else err, "ok" if rc == 0 else "danger")
+                    except Exception as exc:
+                        self.show_toast(f"Geçersiz değer: {exc}", "danger")
+
+                ctrl.append(make_button("Uygula", "primary", _apply))
+                cin.append(ctrl)
+                self.monitors_box.append(card)
+
+        def _build_power_tab(self) -> Gtk.Widget:
+            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+            box.append(make_heading("Güç Profilleri & %80 Batarya Koruması"))
+
+            c1, c1_in = make_card("boru-power Profili")
+            prow = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+            for p_key, p_lbl in (("arm", "ARM (7.5W Tasarruf)"), ("balanced", "Balanced (Dengeli)"), ("turbo", "Turbo (Performans)")):
+                prow.append(make_button(p_lbl, "primary" if p_key == "balanced" else "default", lambda _b, pk=p_key: self._set_power_profile(pk)))
+            c1_in.append(prow)
+            self.pwr_info_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+            c1_in.append(self.pwr_info_box)
+            box.append(c1)
+
+            c2, c2_in = make_card("Batarya Ömrü & Uyku")
+            brow = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+            brow.append(Gtk.Label(label="%80 Maksimum Şarj Sınırı (boru-battery-limit):"))
+            self.bat_sw = Gtk.Switch()
+            en, cur_val, _ = read_battery_limit()
+            self.bat_sw.set_active(en)
+            self.bat_sw.connect("state-set", self._on_bat_limit_toggle)
+            brow.append(self.bat_sw)
+            if cur_val is not None:
+                brow.append(make_badge(f"Şu an: %{cur_val}", "ok"))
+            c2_in.append(brow)
+
+            srow = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+            srow.append(Gtk.Label(label="Ekran Karartma / Uyku (sn):"))
+            self.idle_entry = Gtk.Entry()
+            self.idle_entry.set_text("300")
+            self.idle_entry.set_width_chars(8)
+            srow.append(self.idle_entry)
+            srow.append(make_button("Kaydet", "default", lambda _b: self._save_idle()))
+            c2_in.append(srow)
+            box.append(c2)
+
+            self._refresh_power_status()
+            return box
+
+        def _refresh_power_status(self) -> None:
+            clear_container(self.pwr_info_box)
+            st = run_json_cmd(["boru-power", "status", "--json"], timeout=4.0)
+            if not isinstance(st, dict):
+                self.pwr_info_box.append(make_muted_label("boru-power telemetrisi okunamadı."))
+                return
+            pwr = st.get("power") or {}
+            cpu = st.get("cpu") or {}
+            self.pwr_info_box.append(make_kv_row("Aktif Profil", str(st.get("profile", "—")).upper()))
+            self.pwr_info_box.append(make_kv_row("Güç Tüketimi", f"{pwr.get('watts')} W" if pwr.get("watts") is not None else "Ölçüm yok"))
+            self.pwr_info_box.append(make_kv_row("CPU Governor", str(cpu.get("governor") or "—")))
+            self.pwr_info_box.append(make_kv_row("Çekirdekler", f"{cpu.get('online_cores', '?')} / {cpu.get('total_cores', '?')}"))
+
+        def _set_power_profile(self, prof: str) -> None:
+            res = run_json_cmd(["boru-power", "set", prof, "--json"], timeout=6.0)
+            if isinstance(res, dict) and res.get("ok"):
+                self.show_toast(f"Güç profili: {prof.upper()}", "ok")
+            else:
+                self.show_toast(str((res or {}).get("error") or "Profil değiştirilemedi"), "danger")
+            self._refresh_power_status()
+
+        def _on_bat_limit_toggle(self, _sw, state: bool) -> bool:
+            target = "80" if state else "100"
+            _, _, paths = read_battery_limit()
+            if not paths:
+                self.show_toast("Donanım şarj eşiği arayüzü bulunamadı.", "warn")
+                return False
+            cmd = ["bash", "-c", f"for f in /sys/class/power_supply/BAT*/charge_control_end_threshold; do echo {target} > \"$f\"; done"]
+            if os.geteuid() != 0 and shutil.which("pkexec"):
+                cmd = ["pkexec", *cmd]
+            rc, _o, err = run_cmd(cmd, timeout=12.0)
+            self.show_toast(f"Batarya şarj sınırı %{target} ayarlandı." if rc == 0 else (err.strip() or "Yetki gerekli"), "ok" if rc == 0 else "danger")
+            return False
+
+        def _save_idle(self) -> None:
+            val = self.idle_entry.get_text().strip() or "300"
+            cfg = Path.home() / ".config" / "boru-os" / "idle.conf"
+            cfg.parent.mkdir(parents=True, exist_ok=True)
+            cfg.write_text(f"idle_seconds={val}\n", encoding="utf-8")
+            self.show_toast(f"Uyku zaman aşımı {val}s olarak kaydedildi.", "ok")
+
+        def _build_network_tab(self) -> Gtk.Widget:
+            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+            box.append(make_heading("Ağ (NetworkManager) & Bluetooth (BlueZ)"))
+
+            ncard, nin = make_card("Wi-Fi & Ethernet (nmcli)")
+            nbar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+            self.wifi_pass_entry = Gtk.Entry()
+            self.wifi_pass_entry.set_placeholder_text("Wi-Fi şifresi (gerekirse)...")
+            self.wifi_pass_entry.set_visibility(False)
+            self.wifi_pass_entry.set_hexpand(True)
+            nbar.append(self.wifi_pass_entry)
+            nbar.append(make_button("Ağları Tara", "primary", lambda _b: self._refresh_wifi()))
+            nin.append(nbar)
+            self.wifi_list = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+            nin.append(self.wifi_list)
+            box.append(ncard)
+
+            bcard, bin_box = make_card("Bluetooth Cihazları (bluetoothctl)")
+            bbar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+            bbar.append(make_button("BT Aç", "ok", lambda _b: self._bt_cmd(["power", "on"])))
+            bbar.append(make_button("BT Kapat", "default", lambda _b: self._bt_cmd(["power", "off"])))
+            bbar.append(make_button("Cihazları Yenile", "primary", lambda _b: self._refresh_bt()))
+            bin_box.append(bbar)
+            self.bt_list = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+            bin_box.append(self.bt_list)
+            box.append(bcard)
+
+            self._refresh_wifi()
+            self._refresh_bt()
+            return box
+
+        def _refresh_wifi(self) -> None:
+            clear_container(self.wifi_list)
+            if not shutil.which("nmcli"):
+                self.wifi_list.append(make_muted_label("nmcli bulunamadı."))
+                return
+            rc, out, _ = run_cmd(["nmcli", "-t", "-f", "ACTIVE,SSID,SIGNAL,SECURITY", "dev", "wifi", "list"], timeout=8.0)
+            if rc != 0 or not out.strip():
+                self.wifi_list.append(make_muted_label("Aktif Wi-Fi ağı listelenemedi."))
+                return
+            for line in out.splitlines()[:15]:
+                parts = line.split(":")
+                if len(parts) < 4:
+                    continue
+                active, ssid, sig, sec = parts[0], parts[1] or "(Gizli)", parts[2], parts[3]
+                row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+                lbl = Gtk.Label(label=f"{'★ ' if active == 'yes' else ''}{ssid} ({sig}% • {sec or 'Açık'})")
+                lbl.set_xalign(0.0)
+                lbl.set_hexpand(True)
+                row.append(lbl)
+                row.append(make_button("Bağlan", "default", lambda _b, s=ssid: self._connect_wifi(s)))
+                self.wifi_list.append(row)
+
+        def _connect_wifi(self, ssid: str) -> None:
+            pw = self.wifi_pass_entry.get_text()
+            cmd = ["nmcli", "dev", "wifi", "connect", ssid]
+            if pw:
+                cmd.extend(["password", pw])
+            rc, out, err = run_cmd(cmd, timeout=20.0)
+            self.show_toast(out.strip() or f"{ssid} bağlandı" if rc == 0 else (err.strip() or "Bağlantı başarısız"), "ok" if rc == 0 else "danger")
+            self._refresh_wifi()
+
+        def _bt_cmd(self, args: list[str]) -> None:
+            if not shutil.which("bluetoothctl"):
+                self.show_toast("bluetoothctl kurulu değil.", "warn")
+                return
+            rc, out, err = run_cmd(["bluetoothctl", *args], timeout=6.0)
+            self.show_toast(out.strip() or "Komut uygulandı" if rc == 0 else err.strip(), "ok" if rc == 0 else "danger")
+            self._refresh_bt()
+
+        def _refresh_bt(self) -> None:
+            clear_container(self.bt_list)
+            if not shutil.which("bluetoothctl"):
+                self.bt_list.append(make_muted_label("bluetoothctl bulunamadı."))
+                return
+            rc, out, _ = run_cmd(["bluetoothctl", "devices"], timeout=5.0)
+            lines = [l.strip() for l in out.splitlines() if l.strip().startswith("Device ")] if rc == 0 else []
+            if not lines:
+                self.bt_list.append(make_muted_label("Eşleştirilmiş Bluetooth cihazı yok."))
+                return
+            for line in lines[:20]:
+                parts = line.split(None, 2)
+                if len(parts) < 3:
+                    continue
+                mac, name = parts[1], parts[2]
+                row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+                lbl = Gtk.Label(label=f"{name} ({mac})")
+                lbl.set_xalign(0.0)
+                lbl.set_hexpand(True)
+                row.append(lbl)
+                row.append(make_button("Bağlan", "ok", lambda _b, m=mac: self._bt_cmd(["connect", m])))
+                row.append(make_button("Eşle", "default", lambda _b, m=mac: self._bt_cmd(["pair", m])))
+                row.append(make_button("Sil", "danger", lambda _b, m=mac: self._bt_cmd(["remove", m])))
+                self.bt_list.append(row)
+
+        def _build_audio_tab(self) -> Gtk.Widget:
+            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+            hdr = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+            hdr.append(make_heading("Ses Cihazları & PipeWire Profilleri"))
+            sp = Gtk.Box()
+            sp.set_hexpand(True)
+            hdr.append(sp)
+            hdr.append(make_button("Yenile", "default", lambda _b: self._refresh_audio()))
+            box.append(hdr)
+            self.audio_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+            box.append(self.audio_box)
+            self._refresh_audio()
+            return box
+
+        def _refresh_audio(self) -> None:
+            clear_container(self.audio_box)
+            sinks = run_json_cmd(["pactl", "-f", "json", "list", "sinks"], timeout=4.0) or []
+            sources = run_json_cmd(["pactl", "-f", "json", "list", "sources"], timeout=4.0) or []
+
+            scard, sin = make_card("Çıkış Cihazları (Hoparlör / Kulaklık)")
+            if not sinks:
+                sin.append(make_muted_label("PipeWire çıkış aygıtı algılanmadı."))
+            else:
+                for s in sinks:
+                    name = str(s.get("name") or "")
+                    desc = str(s.get("description") or name)
+                    row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+                    lbl = Gtk.Label(label=desc)
+                    lbl.set_xalign(0.0)
+                    lbl.set_hexpand(True)
+                    row.append(lbl)
+                    row.append(make_button("Varsayılan Yap", "primary", lambda _b, n=name: self._set_default_audio("sink", n)))
+                    sin.append(row)
+            self.audio_box.append(scard)
+
+            mcard, min_box = make_card("Giriş Cihazları (Mikrofon)")
+            real_srcs = [s for s in sources if ".monitor" not in str(s.get("name", ""))]
+            if not real_srcs:
+                min_box.append(make_muted_label("PipeWire mikrofon aygıtı algılanmadı."))
+            else:
+                for s in real_srcs:
+                    name = str(s.get("name") or "")
+                    desc = str(s.get("description") or name)
+                    row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+                    lbl = Gtk.Label(label=desc)
+                    lbl.set_xalign(0.0)
+                    lbl.set_hexpand(True)
+                    row.append(lbl)
+                    row.append(make_button("Varsayılan Yap", "default", lambda _b, n=name: self._set_default_audio("source", n)))
+                    min_box.append(row)
+            self.audio_box.append(mcard)
+
+        def _set_default_audio(self, kind: str, name: str) -> None:
+            sub = "set-default-sink" if kind == "sink" else "set-default-source"
+            rc, _o, err = run_cmd(["pactl", sub, name], timeout=4.0)
+            self.show_toast("Varsayılan cihaz güncellendi." if rc == 0 else err, "ok" if rc == 0 else "danger")
+
+        def _build_keyboard_tab(self) -> Gtk.Widget:
+            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+            box.append(make_heading("Klavye Düzeni & Hyprland Kısayolları"))
+
+            kcard, kin = make_card("Klavye Düzeni (tr / us)")
+            krow = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+            krow.append(make_button("Türkçe Q (tr)", "primary", lambda _b: self._set_kb("tr")))
+            krow.append(make_button("İngilizce (us)", "default", lambda _b: self._set_kb("us")))
+            krow.append(make_button("İkisi (tr,us • Alt+Shift)", "default", lambda _b: self._set_kb("tr,us")))
+            kin.append(krow)
+            box.append(kcard)
+
+            bcard, bin_box = make_card("Sistem Kısayolları (Hyprland)")
+            search = Gtk.Entry()
+            search.set_placeholder_text("Kısayol ara...")
+            bin_box.append(search)
+            list_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+            bin_box.append(list_box)
+
+            bindings = parse_hypr_keybindings()
+
+            def _render_kb(q: str = "") -> None:
+                clear_container(list_box)
+                ql = q.strip().lower()
+                for item in bindings:
+                    if ql and ql not in item["combo"].lower() and ql not in item["action"].lower():
+                        continue
+                    list_box.append(make_kv_row(item["combo"], item["action"]))
+
+            search.connect("changed", lambda e: _render_kb(e.get_text()))
+            _render_kb()
+            box.append(bcard)
+            return box
+
+        def _set_kb(self, layout: str) -> None:
+            rc, _o, err = run_cmd(["hyprctl", "keyword", "input:kb_layout", layout], timeout=4.0)
+            self.show_toast(f"Klavye düzeni: {layout}" if rc == 0 else (err.strip() or "Hyprland dışında"), "ok" if rc == 0 else "warn")
+
+        def _build_storage_tab(self) -> Gtk.Widget:
+            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+            hdr = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+            hdr.append(make_heading("Depolama & Dual-Boot Windows"))
+            sp = Gtk.Box()
+            sp.set_hexpand(True)
+            hdr.append(sp)
+            hdr.append(make_button("Yenile", "default", lambda _b: self._refresh_storage()))
+            box.append(hdr)
+            self.storage_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+            box.append(self.storage_box)
+            self._refresh_storage()
+            return box
+
+        def _refresh_storage(self) -> None:
+            clear_container(self.storage_box)
+            dcard, din = make_card("Bağlı Disk Bölümleri")
+            try:
+                import psutil  # type: ignore
+
+                for part in psutil.disk_partitions(all=False):
+                    try:
+                        usage = psutil.disk_usage(part.mountpoint)
+                        din.append(
+                            make_kv_row(
+                                f"{part.device} → {part.mountpoint} ({part.fstype})",
+                                f"{format_bytes(usage.used)} / {format_bytes(usage.total)} (%{usage.percent:.0f})",
+                            )
+                        )
+                    except OSError:
+                        continue
+            except Exception as exc:
+                din.append(make_muted_label(f"Disk bilgisi okunamadı: {exc}"))
+            self.storage_box.append(dcard)
+
+            wcard, win_box = make_card("Dual-Boot Windows (NTFS / BörüWin)")
+            wdata = run_json_cmd(["boru-win", "paths", "--json"], timeout=5.0) or {}
+            dbs = wdata.get("dual_boot_windows") or []
+            if not dbs:
+                win_box.append(make_muted_label("Algılanan harici/dual-boot NTFS Windows bölümü yok."))
+            else:
+                for db in dbs:
+                    row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+                    lbl = Gtk.Label(label=f"{db.get('device')} ({db.get('label', 'Windows')})")
+                    lbl.set_xalign(0.0)
+                    lbl.set_hexpand(True)
+                    row.append(lbl)
+                    if db.get("mounted") and db.get("mountpoint"):
+                        mp = str(db["mountpoint"])
+                        row.append(make_badge(f"Bağlı: {mp}", "ok"))
+                        row.append(make_button("Klasörler'de Aç", "primary", lambda _b, p=mp: spawn_detached(["boru-files", p])))
+                    else:
+                        dev = str(db.get("device") or "")
+                        row.append(make_button("Tek Tıkla Bağla (NTFS)", "primary", lambda _b, d=dev: self._mount_win(d)))
+                    win_box.append(row)
+            self.storage_box.append(wcard)
+
+        def _mount_win(self, dev: str) -> None:
+            res = run_json_cmd(["boru-win", "mount-windows", "--device", dev, "--json"], timeout=15.0)
+            if isinstance(res, dict) and res.get("ok"):
+                self.show_toast(f"Bağlandı: {res.get('mountpoint')}", "ok")
+                self._refresh_storage()
+            else:
+                self.show_toast(str((res or {}).get("error") or "Bağlanamadı"), "danger")
+
+        def _build_system_tab(self) -> Gtk.Widget:
+            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+            box.append(make_heading("Sistem Bilgisi & Btrfs Geri Dönüş (boru-ota)"))
+
+            scard, sin = make_card("Börü OS Sürüm & Çekirdek")
+            rel = "BoruOS"
+            if Path("/etc/boru-release").is_file():
+                rel = Path("/etc/boru-release").read_text(encoding="utf-8").strip()
+            sin.append(make_kv_row("Sürüm", rel))
+            sin.append(make_kv_row("Çekirdek", os.uname().release))
+            sin.append(make_kv_row("Mimari", os.uname().machine))
+            sin.append(make_kv_row("Oturum", os.environ.get("XDG_SESSION_TYPE", "wayland")))
+            box.append(scard)
+
+            ocard, oin = make_card("Btrfs Anlık Görüntü & Geri Dönüş (boru-ota)")
+            rc, out, err = run_cmd(["boru-ota", "status"], timeout=5.0)
+            tv = Gtk.TextView()
+            tv.set_editable(False)
+            tv.set_monospace(True)
+            tv.get_buffer().set_text(out.strip() or err.strip() or "boru-ota yanıt vermedi")
+            oin.append(tv)
+
+            obtn = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+            obtn.append(make_button("Güncelleme Kontrol Et", "default", lambda _b: self._ota_run(["boru-ota", "check"])))
+            obtn.append(make_button("Anlık Görüntü Al (pkexec)", "primary", lambda _b: self._ota_run(["pkexec", "/usr/local/bin/boru-ota", "snapshot"])))
+            obtn.append(make_button("Son Noktaya Geri Dön (pkexec)", "danger", lambda _b: self._ota_run(["pkexec", "/usr/local/bin/boru-ota", "rollback"])))
+            oin.append(obtn)
+            box.append(ocard)
+            return box
+
+        def _ota_run(self, cmd: list[str]) -> None:
+            rc, out, err = run_cmd(cmd, timeout=30.0)
+            msg_o = (out or err).strip().splitlines()[-1] if (out or err).strip() else f"Çıkış kodu {rc}"
+            self.show_toast(msg_o, "ok" if rc == 0 else "danger")
+
+    app = BoruApplication("ayar")
+    app.connect("activate", lambda a: AyarWindow(a, start_tab).present())
+    return int(app.run([]))
+
+
+def run_self_check() -> int:
+    with tempfile.TemporaryDirectory() as td:
+        d = Path(td)
+        conf = d / "hypr.conf"
+        conf.write_text("bind = $mainMod, Return, exec, boru-terminal\n", encoding="utf-8")
+        binds = parse_hypr_keybindings(conf)
+        assert len(binds) == 1 and binds[0]["combo"] == "SUPER + Return"
+        update_gtk_font_size(11, d)
+        assert "IBM Plex Sans 11" in (d / "gtk-4.0" / "settings.ini").read_text(encoding="utf-8")
+    assert format_monitor_rule("eDP-1", 1920, 1080, 144, 0, 0, 1.0) == "eDP-1,1920x1080@144.00,0x0,1.00"
+    print("[boru-ayar] self-check OK")
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(prog="boru-ayar", description="Börü OS Merkezi Sistem Ayarları")
+    p.add_argument("--tab", default="appearance", help="Açılış sekmesi (appearance|display|power|network|audio|keyboard|storage|system)")
+    p.add_argument("--check", action="store_true", help="GTK4 başlatmadan duman testi çalıştır")
+    return p
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv if argv is not None else sys.argv[1:])
+    if args.check:
+        return run_self_check()
+    return launch_gui(args.tab)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

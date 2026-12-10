@@ -1,0 +1,93 @@
+#!/usr/bin/env bash
+# boru / börü - Börü OS Merkezi Kabuk Sarmalayıcısı (`börü win` / `boru win`)
+
+set -euo pipefail
+
+usage() {
+  cat <<'EOF'
+Kullanım:
+  börü win [pwsh|cmd|env|build|paths|prefixes|status|run|install|inspect|mount-windows] [argümanlar...]
+  boru win ...
+
+Açıklama:
+  Mevcut terminal oturumunda Sanal C:\ ortamıyla Windows PowerShell (pwsh) veya
+  cmd.exe oturumuna geçer, ya da doğrudan BörüWin komutlarını çalıştırır.
+EOF
+}
+
+if [[ $# -eq 0 ]]; then
+  usage
+  exit 0
+fi
+
+sub="${1:-}"
+shift || true
+
+case "${sub}" in
+  -h|--help|help)
+    usage
+    exit 0
+    ;;
+  --check)
+    echo "[boru] wrapper check OK"
+    exit 0
+    ;;
+  win|Win|WIN)
+    subcmd="${1:-}"
+    case "${subcmd}" in
+      "")
+        if command -v pwsh >/dev/null 2>&1 || [[ -x /opt/microsoft/powershell/7/pwsh ]]; then
+          exec boru-wincmd pwsh
+        else
+          exec boru-wincmd cmd
+        fi
+        ;;
+      -h|--help|help)
+        cat <<'EOF'
+Kullanım: börü win [alt-komut]
+  (boş)          Sanal C:\ ortamında PowerShell (pwsh) veya cmd oturumu açar
+  pwsh [...]     boru-wincmd pwsh oturumu başlatır
+  cmd [...]      boru-wincmd cmd oturumu başlatır
+  env [...]      Sanal C:\ (%APPDATA%, %USERPROFILE%, %PATH%) değişkenlerini yazdırır
+  build [...]    mingw-w64 ile Windows .exe/.dll derler
+  paths [...]    Sanal C:\ ve Dual-Boot Windows yol haritasını gösterir
+  prefixes       Mevcut BörüWin prefixlerini listeler
+  status         BörüWin araç durumunu gösterir
+  run <exe>      Windows .exe çalıştırır
+  install <msi>  .msi paketini kurar
+  inspect <msi>  .msi metadata bilgisini okur
+  mount-windows  Dual-Boot NTFS Windows bölümünü bağlar
+EOF
+        exit 0
+        ;;
+      pwsh|cmd|env|build)
+        shift
+        exec boru-wincmd "${subcmd}" "$@"
+        ;;
+      paths|prefixes|status|run|install|inspect|mount-windows)
+        shift
+        exec boru-win "${subcmd}" "$@"
+        ;;
+      *)
+        if command -v pwsh >/dev/null 2>&1 || [[ -x /opt/microsoft/powershell/7/pwsh ]]; then
+          exec boru-wincmd pwsh --command "$*"
+        else
+          exec boru-wincmd cmd --command "$*"
+        fi
+        ;;
+    esac
+    ;;
+  theme)
+    exec boru-theme "$@"
+    ;;
+  power)
+    exec boru-power "$@"
+    ;;
+  drop)
+    exec boru-dropd "$@"
+    ;;
+  *)
+    echo "[boru] Bilinmeyen alt komut: '${sub}'. Yardım için: boru --help" >&2
+    exit 2
+    ;;
+esac

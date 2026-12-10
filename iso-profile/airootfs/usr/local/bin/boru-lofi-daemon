@@ -1,0 +1,403 @@
+#!/usr/bin/env python3
+"""boru-lofi-daemon - BörüSounds Otomatik Odaklayıcı Lofi Motoru.
+
+Sistemde aktif medya oynatıcılarını (playerctl + PipeWire sink-inputs) izler;
+medya yokken veya son medya durduktan >= 60 sn sonra fade-in ile lofi başlatır,
+herhangi bir harici ses/medya başladığı an fade-out ile durur.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+from typing import Any
+
+SYSTEM_LOFI_DIR = Path("/usr/share/boru-os/sounds/lofi")
+AUDIO_EXTS = {".ogg", ".opus", ".flac", ".mp3", ".wav", ".m4a"}
+LOFI_CLIENT_MARKER = "boru-lofi-engine"
+
+
+def config_file_path() -> Path:
+    env = os.environ.get("BORU_LOFI_CONFIG", "").strip()
+    if env:
+        return Path(env)
+    return Path(os.environ.get("XDG_CONFIG_HOME") or (Path.home() / ".config")) / "boru-os" / "lofi.json"
+
+
+def user_lofi_dir() -> Path:
+    return Path(os.environ.get("XDG_DATA_HOME") or (Path.home() / ".local/share")) / "boru-sounds" / "lofi"
+
+
+def runtime_dir() -> Path:
+    base = Path(os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}")
+    return base / "boru-lofi"
+
+
+def state_file_path() -> Path:
+    return runtime_dir() / "state.json"
+
+
+def ipc_socket_path() -> Path:
+    return runtime_dir() / "mpv.sock"
+
+
+def load_lofi_config(path: Path | None = None) -> dict[str, Any]:
+    fp = path or config_file_path()
+    cfg: dict[str, Any] = {
+        "enabled": True,
+        "idle_seconds": 60,
+        "volume": 28,
+        "custom_dirs": [],
+    }
+    if fp.is_file():
+        try:
+            data = json.loads(fp.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                cfg.update(data)
+        except (OSError, json.JSONDecodeError):
+            pass
+    cfg["enabled"] = bool(cfg.get("enabled", True))
+    cfg["idle_seconds"] = max(5, min(3600, int(cfg.get("idle_seconds", 60))))
+    cfg["volume"] = max(0, min(100, int(cfg.get("volume", 28))))
+    if not isinstance(cfg.get("custom_dirs"), list):
+        cfg["custom_dirs"] = []
+    return cfg
+
+
+def save_lofi_config(cfg: dict[str, Any], path: Path | None = None) -> None:
+    fp = path or config_file_path()
+    fp.parent.mkdir(parents=True, exist_ok=True)
+    tmp = fp.with_name(f"lofi.json.tmp.{os.getpid()}")
+    tmp.write_text(json.dumps(cfg, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    os.replace(tmp, fp)
+
+
+def discover_lofi_tracks(cfg: dict[str, Any] | None = None, system_dir: Path | None = None, user_dir: Path | None = None) -> list[Path]:
+    """Collect built-in and user custom lofi audio files."""
+    c = cfg or load_lofi_config()
+    dirs: list[Path] = [system_dir or SYSTEM_LOFI_DIR, user_dir or user_lofi_dir()]
+    for extra in c.get("custom_dirs") or []:
+        p = Path(os.path.expanduser(str(extra)))
+        if p not in dirs:
+            dirs.append(p)
+
+    tracks: list[Path] = []
+    seen: set[Path] = set()
+    for d in dirs:
+        if not d.is_dir():
+            continue
+        for entry in sorted(d.iterdir()):
+            if entry.is_file() and entry.suffix.lower() in AUDIO_EXTS:
+                res = entry.resolve()
+                if res not in seen:
+                    seen.add(res)
+                    tracks.append(entry)
+    return tracks
+
+
+def is_external_media_playing() -> tuple[bool, list[str]]:
+    """Detect whether any external playerctl or PipeWire audio stream is active."""
+    reasons: list[str] = []
+
+    if shutil.which("playerctl"):
+        try:
+            proc = subprocess.run(["playerctl", "-a", "status"], capture_output=True, text=True, timeout=2.0, check=False)
+            if proc.returncode == 0:
+                for line in proc.stdout.splitlines():
+                    if line.strip().lower() == "playing":
+                        reasons.append("playerctl:Playing")
+                        break
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+
+    if shutil.which("pactl"):
+        try:
+            proc = subprocess.run(["pactl", "-f", "json", "list", "sink-inputs"], capture_output=True, text=True, timeout=2.5, check=False)
+            if proc.returncode == 0 and proc.stdout.strip():
+                items = json.loads(proc.stdout)
+                if isinstance(items, list):
+                    for si in items:
+                        if not isinstance(si, dict):
+                            continue
+                        if si.get("corked") is True:
+                            continue
+                        props = si.get("properties") or {}
+                        app_name = str(props.get("application.name") or "")
+                        media_name = str(props.get("media.name") or "")
+                        node_name = str(props.get("node.name") or "")
+                        joined = f"{app_name} {media_name} {node_name}".lower()
+                        if LOFI_CLIENT_MARKER in joined:
+                            continue
+                        if props.get("node.passive") == "true":
+                            continue
+                        reasons.append(f"pipewire:{app_name or media_name or 'stream'}")
+        except (OSError, subprocess.TimeoutExpired, json.JSONDecodeError):
+            pass
+
+    return bool(reasons), reasons
+
+
+def evaluate_lofi_decision(
+    enabled: bool,
+    external_playing: bool,
+    now_ts: float,
+    last_external_stop_ts: float | None,
+    idle_seconds: int,
+) -> tuple[str, float]:
+    """Pure state-machine transition helper -> ('play'|'stop'|'wait', remaining_sec)."""
+    if not enabled:
+        return "stop", 0.0
+    if external_playing:
+        return "stop", float(idle_seconds)
+    if last_external_stop_ts is None:
+        return "play", 0.0
+    elapsed = max(0.0, now_ts - last_external_stop_ts)
+    if elapsed >= float(idle_seconds):
+        return "play", 0.0
+    return "wait", float(idle_seconds) - elapsed
+
+
+class LofiEngine:
+    def __init__(self) -> None:
+        self.proc: subprocess.Popen[bytes] | None = None
+        self.current_volume: float = 0.0
+        self.running = True
+        self.last_external_playing: bool = False
+        self.last_external_stop_ts: float | None = None
+
+    def is_alive(self) -> bool:
+        return self.proc is not None and self.proc.poll() is None
+
+    def _ipc_cmd(self, command: list[Any]) -> dict[str, Any] | None:
+        sock_p = ipc_socket_path()
+        if not sock_p.exists():
+            return None
+        try:
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as cli:
+                cli.settimeout(1.0)
+                cli.connect(str(sock_p))
+                cli.sendall((json.dumps({"command": command}) + "\n").encode("utf-8"))
+                raw = cli.recv(4096).decode("utf-8", errors="replace").strip()
+                return json.loads(raw.splitlines()[0]) if raw else None
+        except (OSError, json.JSONDecodeError):
+            return None
+
+    def start_with_fade_in(self, tracks: list[Path], target_vol: int) -> bool:
+        if not tracks or not shutil.which("mpv"):
+            return False
+        runtime_dir().mkdir(parents=True, exist_ok=True)
+        sock_p = ipc_socket_path()
+        if sock_p.exists():
+            try:
+                sock_p.unlink()
+            except OSError:
+                pass
+
+        cmd = [
+            "mpv",
+            "--no-video",
+            "--really-quiet",
+            "--loop-playlist=inf",
+            "--shuffle",
+            f"--audio-client-name={LOFI_CLIENT_MARKER}",
+            f"--title={LOFI_CLIENT_MARKER}",
+            "--volume=0",
+            f"--input-ipc-server={sock_p}",
+            *[str(t) for t in tracks],
+        ]
+        self.proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL)
+        for _ in range(20):
+            if sock_p.exists() or not self.is_alive():
+                break
+            time.sleep(0.1)
+
+        steps = 12
+        for s in range(1, steps + 1):
+            if not self.is_alive():
+                return False
+            vol = (target_vol * s) / float(steps)
+            self._ipc_cmd(["set_property", "volume", round(vol, 1)])
+            self.current_volume = vol
+            time.sleep(0.18)
+        return self.is_alive()
+
+    def stop_with_fade_out(self) -> None:
+        if not self.is_alive():
+            self.proc = None
+            self.current_volume = 0.0
+            return
+        start_vol = max(0.0, self.current_volume)
+        steps = 8
+        for s in range(steps - 1, -1, -1):
+            if not self.is_alive():
+                break
+            vol = (start_vol * s) / float(steps)
+            self._ipc_cmd(["set_property", "volume", round(vol, 1)])
+            time.sleep(0.15)
+        self._ipc_cmd(["quit"])
+        if self.proc is not None:
+            try:
+                self.proc.wait(timeout=2.0)
+            except subprocess.TimeoutExpired:
+                self.proc.terminate()
+        self.proc = None
+        self.current_volume = 0.0
+
+    def next_track(self) -> bool:
+        if self.is_alive():
+            return self._ipc_cmd(["playlist-next"]) is not None
+        return False
+
+    def write_state(self, status_text: str, decision: str, remaining: float, reasons: list[str], cfg: dict[str, Any], tracks: list[Path]) -> None:
+        runtime_dir().mkdir(parents=True, exist_ok=True)
+        cur_title = ""
+        if self.is_alive():
+            resp = self._ipc_cmd(["get_property", "media-title"])
+            if isinstance(resp, dict) and resp.get("data"):
+                cur_title = str(resp["data"])
+        payload = {
+            "enabled": cfg["enabled"],
+            "playing": self.is_alive(),
+            "decision": decision,
+            "status_text": status_text,
+            "remaining_seconds": round(remaining, 1),
+            "external_reasons": reasons,
+            "current_track": cur_title,
+            "track_count": len(tracks),
+            "volume": cfg["volume"],
+            "idle_seconds": cfg["idle_seconds"],
+            "updated_at": time.time(),
+        }
+        fp = state_file_path()
+        tmp = fp.with_name(f"state.json.tmp.{os.getpid()}")
+        tmp.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        os.replace(tmp, fp)
+
+    def step(self) -> None:
+        cfg = load_lofi_config()
+        tracks = discover_lofi_tracks(cfg)
+        ext_playing, reasons = is_external_media_playing()
+        now = time.time()
+
+        if ext_playing:
+            self.last_external_playing = True
+        elif self.last_external_playing:
+            self.last_external_playing = False
+            self.last_external_stop_ts = now
+
+        decision, remaining = evaluate_lofi_decision(
+            enabled=cfg["enabled"],
+            external_playing=ext_playing,
+            now_ts=now,
+            last_external_stop_ts=self.last_external_stop_ts,
+            idle_seconds=cfg["idle_seconds"],
+        )
+
+        if decision == "play":
+            if not self.is_alive() and tracks:
+                self.start_with_fade_in(tracks, cfg["volume"])
+            elif self.is_alive() and abs(self.current_volume - cfg["volume"]) >= 2.0:
+                self._ipc_cmd(["set_property", "volume", cfg["volume"]])
+                self.current_volume = float(cfg["volume"])
+            status_txt = f"Oynatılıyor ({len(tracks)} parça)" if self.is_alive() else "Parça veya mpv bulunamadı"
+        elif decision == "wait":
+            if self.is_alive():
+                self.stop_with_fade_out()
+            status_txt = f"Odak beklemesi ({int(remaining)}s kaldı)"
+        else:
+            if self.is_alive():
+                self.stop_with_fade_out()
+            status_txt = f"Duraklatıldı ({', '.join(reasons)})" if ext_playing else "Devre dışı"
+
+        self.write_state(status_txt, decision, remaining, reasons, cfg, tracks)
+
+
+def run_daemon(once: bool = False) -> int:
+    eng = LofiEngine()
+
+    def _sig(_signum, _frame) -> None:
+        eng.running = False
+
+    signal.signal(signal.SIGTERM, _sig)
+    signal.signal(signal.SIGINT, _sig)
+
+    try:
+        while eng.running:
+            eng.step()
+            if once:
+                break
+            time.sleep(2.0)
+    finally:
+        eng.stop_with_fade_out()
+    return 0
+
+
+def run_self_check() -> int:
+    # 1. Idle at start with enabled=True -> play immediately
+    dec, rem = evaluate_lofi_decision(True, False, 100.0, None, 60)
+    assert dec == "play" and rem == 0.0
+    # 2. External media starts -> stop
+    dec2, _ = evaluate_lofi_decision(True, True, 110.0, None, 60)
+    assert dec2 == "stop"
+    # 3. External media stopped 20s ago (< 60s) -> wait 40s
+    dec3, rem3 = evaluate_lofi_decision(True, False, 130.0, 110.0, 60)
+    assert dec3 == "wait" and abs(rem3 - 40.0) < 1e-6
+    # 4. External media stopped 65s ago (>= 60s) -> play
+    dec4, rem4 = evaluate_lofi_decision(True, False, 175.0, 110.0, 60)
+    assert dec4 == "play" and rem4 == 0.0
+    # 5. Track discovery test
+    with tempfile.TemporaryDirectory() as td:
+        d = Path(td)
+        (d / "01-test.ogg").write_bytes(b"OggS")
+        tracks = discover_lofi_tracks({"custom_dirs": []}, system_dir=d, user_dir=d / "missing")
+        assert len(tracks) == 1 and tracks[0].name == "01-test.ogg"
+    print("[boru-lofi-daemon] self-check OK")
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(prog="boru-lofi-daemon", description="BörüSounds Otomatik Odaklayıcı Lofi Motoru")
+    p.add_argument("--once", action="store_true", help="Tek kontrol döngüsü çalıştırıp çık")
+    p.add_argument("--status", action="store_true", help="Mevcut lofi durumunu yazdır")
+    p.add_argument("--enable", action="store_true", help="Otomatik lofi motorunu etkinleştir")
+    p.add_argument("--disable", action="store_true", help="Otomatik lofi motorunu devre dışı bırak")
+    p.add_argument("--next", action="store_true", help="Sonraki lofi parçasına geç")
+    p.add_argument("--check", action="store_true", help="Durum makinesi duman testi çalıştır")
+    return p
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv if argv is not None else sys.argv[1:])
+    if args.check:
+        return run_self_check()
+    if args.enable or args.disable:
+        cfg = load_lofi_config()
+        cfg["enabled"] = bool(args.enable)
+        save_lofi_config(cfg)
+        print(json.dumps(cfg, indent=2, ensure_ascii=False))
+        return 0
+    if args.next:
+        eng = LofiEngine()
+        print("Sonraki parça" if eng.next_track() else "Aktif lofi oturumu yok")
+        return 0
+    if args.status:
+        fp = state_file_path()
+        if fp.is_file():
+            print(fp.read_text(encoding="utf-8"))
+        else:
+            print(json.dumps({"enabled": load_lofi_config()["enabled"], "playing": False, "status_text": "Beklemede"}, indent=2, ensure_ascii=False))
+        return 0
+    return run_daemon(once=args.once)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

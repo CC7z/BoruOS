@@ -1,0 +1,146 @@
+"""Boru OS design tokens and live theme path/state helpers."""
+
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+from typing import Any
+
+DEFAULT_TOKENS_PATH = Path("/etc/boru-os/theme/design-tokens.json")
+DEFAULT_THEME_FILE = Path("/etc/boru-os/theme/default-theme")
+
+PALETTES: dict[str, dict[str, str]] = {
+    "light": {
+        "name": "Kum Beji",
+        "color_scheme": "light",
+        "canvas": "#F2E6D8",
+        "surface": "#FAF4EC",
+        "border": "#E5D5C3",
+        "surface_subtle": "#E5D5C3",
+        "surface_hover": "#EFE2D2",
+        "text": "#2B3033",
+        "muted": "#636B70",
+        "accent": "#2B3033",
+        "accent_contrast": "#FAF4EC",
+        "ok": "#2E5E4E",
+        "warn": "#8C5A2B",
+        "danger": "#8F342E",
+        "info": "#35536B",
+        "selection_bg": "#2B3033",
+        "selection_fg": "#FAF4EC",
+    },
+    "dark": {
+        "name": "RAL 7016",
+        "color_scheme": "dark",
+        "canvas": "#2B3033",
+        "surface": "#383E42",
+        "border": "#4A5156",
+        "surface_subtle": "#4A5156",
+        "surface_hover": "#434A4F",
+        "text": "#F2E6D8",
+        "muted": "#BDB3A7",
+        "accent": "#F2E6D8",
+        "accent_contrast": "#2B3033",
+        "ok": "#7FB39E",
+        "warn": "#D9A76A",
+        "danger": "#D97A73",
+        "info": "#88AEC7",
+        "selection_bg": "#F2E6D8",
+        "selection_fg": "#2B3033",
+    },
+}
+
+WINDOW_CONTROLS: dict[str, Any] = {
+    "titlebar_height": 20,
+    "control_size": 14,
+    "control_radius": 9999,
+    "position": "top-right",
+    "minimize": "#5E8B7E",
+    "maximize": "#D49B35",
+    "close": "#C84B31",
+    "glyph": "#FAF4EC",
+}
+
+TYPOGRAPHY: dict[str, str] = {
+    "sans": "IBM Plex Sans",
+    "mono": "JetBrains Mono",
+    "sans_stack": "'IBM Plex Sans', 'Liberation Sans', 'DejaVu Sans', sans-serif",
+    "mono_stack": "'JetBrains Mono', 'IBM Plex Mono', 'DejaVu Sans Mono', monospace",
+}
+
+SPACING: dict[str, int] = {
+    "tight": 4,
+    "related": 10,
+    "group": 20,
+    "section": 36,
+    "viewport": 28,
+}
+
+
+def load_design_tokens(tokens_path: Path | None = None) -> dict[str, Any]:
+    """Load /etc/boru-os/theme/design-tokens.json when available."""
+    path = tokens_path or DEFAULT_TOKENS_PATH
+    if path.is_file():
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                return data
+        except (OSError, json.JSONDecodeError):
+            pass
+    return {}
+
+
+def get_palette(mode: str = "light", tokens_path: Path | None = None) -> dict[str, str]:
+    """Return concrete hex color palette for 'light' (Kum Beji) or 'dark' (RAL 7016)."""
+    clean_mode = "dark" if str(mode).strip().lower() == "dark" else "light"
+    palette = dict(PALETTES[clean_mode])
+    tokens = load_design_tokens(tokens_path)
+    colors = (
+        tokens.get("themes", {})
+        .get(clean_mode, {})
+        .get("colors", {})
+    )
+    if isinstance(colors, dict):
+        mapping = {
+            "canvas": "canvas",
+            "surface": "surface",
+            "border": "border",
+            "surfaceSubtle": "surface_subtle",
+            "textPrimary": "text",
+            "textSecondary": "muted",
+            "accent": "accent",
+            "accentContrast": "accent_contrast",
+            "ok": "ok",
+            "warn": "warn",
+            "danger": "danger",
+            "info": "info",
+        }
+        for token_key, pal_key in mapping.items():
+            entry = colors.get(token_key)
+            if isinstance(entry, dict) and isinstance(entry.get("hex"), str):
+                palette[pal_key] = entry["hex"]
+    return palette
+
+
+def theme_state_dir() -> Path:
+    cfg_home = Path(os.environ.get("XDG_CONFIG_HOME") or (Path.home() / ".config"))
+    return cfg_home / "boru-os"
+
+
+def theme_file_path() -> Path:
+    return theme_state_dir() / "theme"
+
+
+def get_active_theme() -> str:
+    """Read active Boru OS theme ('light' or 'dark') from user/system config."""
+    candidates = [theme_file_path(), DEFAULT_THEME_FILE]
+    for path in candidates:
+        try:
+            if path.is_file():
+                raw = path.read_text(encoding="utf-8").strip().lower()
+                if raw in ("light", "dark"):
+                    return raw
+        except OSError:
+            continue
+    return "light"

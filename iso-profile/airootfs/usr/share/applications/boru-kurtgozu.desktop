@@ -1,0 +1,11 @@
+[Desktop Entry]
+Name=KurtGözü
+Comment=Fotoğraf ve Video Medya Görüntüleyici / Oynatıcı
+Exec=/usr/local/bin/boru-kurtgozu %f
+Icon=image-x-generic
+Terminal=false
+Type=Application
+Categories=Graphics;AudioVideo;Viewer;Player;
+MimeType=image/png;image/jpeg;image/webp;image/svg+xml;image/gif;image/bmp;video/mp4;video/x-matroska;video/webm;video/quicktime;
+StartupWMClass=org.boruos.kurtgozu
+Keywords=foto;resim;video;medya;kurtgozu;

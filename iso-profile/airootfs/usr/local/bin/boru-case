@@ -1,0 +1,427 @@
+#!/usr/bin/env python3
+"""boru-case - BörüCase: Çoklu Hesap Kasaları (boru-vault) & Sanal C:\\ / Windows Prefix Yöneticisi."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import shlex
+import sys
+import tempfile
+from pathlib import Path
+from typing import Any
+
+_LIB_CANDIDATES = [
+    str(Path(__file__).resolve().parent.parent.parent / "lib" / "boru-os"),
+    "/usr/lib/boru-os",
+]
+for _cand in _LIB_CANDIDATES:
+    if Path(_cand).is_dir() and _cand not in sys.path:
+        sys.path.insert(0, _cand)
+
+from boru_ui.helpers import (  # noqa: E402
+    check_gtk4_available,
+    run_json_cmd,
+    spawn_detached,
+)
+
+PLATFORM_PRESETS = {
+    "Genel / Özel": "",
+    "Steam": "steam",
+    "Epic Games (Heroic)": "heroic",
+    "GOG / Oyun": "lutris",
+    "Riot / BörüWin": "boru-win run",
+    "BörüWeb Tarayıcı": "boru-web",
+    "Çalışma Profili": "boru-terminal",
+}
+
+
+def case_profiles_path() -> Path:
+    env = os.environ.get("BORU_CASE_PROFILES", "").strip()
+    if env:
+        return Path(env)
+    return Path(os.environ.get("XDG_CONFIG_HOME") or (Path.home() / ".config")) / "boru-os" / "case-profiles.json"
+
+
+def load_case_profiles(path: Path | None = None) -> dict[str, dict[str, Any]]:
+    fp = path or case_profiles_path()
+    if fp.is_file():
+        try:
+            data = json.loads(fp.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                return data
+        except (OSError, json.JSONDecodeError):
+            pass
+    return {}
+
+
+def save_case_profiles(data: dict[str, dict[str, Any]], path: Path | None = None) -> None:
+    fp = path or case_profiles_path()
+    fp.parent.mkdir(parents=True, exist_ok=True)
+    fp.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+
+
+def list_installed_windows_apps() -> list[dict[str, str]]:
+    """Read BörüWin-installed .desktop entries for quick launch."""
+    apps_dir = Path(os.environ.get("XDG_DATA_HOME") or (Path.home() / ".local/share")) / "applications"
+    out: list[dict[str, str]] = []
+    if not apps_dir.is_dir():
+        return out
+    for df in sorted(apps_dir.glob("*.desktop")):
+        try:
+            txt = df.read_text(encoding="utf-8", errors="replace")
+            if "boru-win" not in txt:
+                continue
+            name = df.stem
+            exec_cmd = ""
+            for line in txt.splitlines():
+                if line.startswith("Name="):
+                    name = line.split("=", 1)[1].strip()
+                elif line.startswith("Exec="):
+                    exec_cmd = line.split("=", 1)[1].strip()
+            out.append({"name": name, "exec": exec_cmd, "desktop": str(df)})
+        except OSError:
+            continue
+    return out
+
+
+def launch_gui() -> int:
+    ok, msg = check_gtk4_available()
+    if not ok:
+        print(f"[boru-case] Hata: {msg}", file=sys.stderr)
+        return 1
+
+    import gi  # type: ignore
+
+    gi.require_version("Gtk", "4.0")
+    from gi.repository import Gtk, Pango  # type: ignore
+    from boru_ui.widgets import (  # noqa: E402
+        clear_container,
+        make_badge,
+        make_button,
+        make_card,
+        make_empty_state,
+        make_heading,
+        make_kv_row,
+        make_section_label,
+    )
+    from boru_ui.window import BoruApplication, BoruWindow  # noqa: E402
+
+    class CaseWindow(BoruWindow):
+        def __init__(self, app: Gtk.Application) -> None:
+            super().__init__(app, title="BörüCase", subtitle="Çoklu Hesap Kasaları & Sanal C:\\", width=1100, height=700)
+            self.case_meta = load_case_profiles()
+            self.selected_prefix: str = "default"
+            self._build_ui()
+            self._refresh_vaults()
+            self._refresh_prefixes()
+
+        def _build_ui(self) -> None:
+            root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+
+            nav = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+            nav.add_css_class("boru-toolbar")
+            self.btn_t_vault = make_button("Hesap Kasaları (boru-vault)", "default", lambda _b: self._switch("vaults"))
+            self.btn_t_vault.add_css_class("boru-tab")
+            self.btn_t_win = make_button("Sanal C:\\ & BörüWin", "default", lambda _b: self._switch("win"))
+            self.btn_t_win.add_css_class("boru-tab")
+            nav.append(self.btn_t_vault)
+            nav.append(self.btn_t_win)
+            sp = Gtk.Box()
+            sp.set_hexpand(True)
+            nav.append(sp)
+            nav.append(make_button("Yenile", "flat", lambda _b: self._refresh_all()))
+            root.append(nav)
+
+            self.stack = Gtk.Stack()
+            self.stack.set_vexpand(True)
+            self.stack.add_named(self._build_vaults_tab(), "vaults")
+            self.stack.add_named(self._build_win_tab(), "win")
+            root.append(self.stack)
+
+            self.set_body(root)
+            self._switch("vaults")
+
+        def _switch(self, name: str) -> None:
+            self.stack.set_visible_child_name(name)
+            if name == "vaults":
+                self.btn_t_vault.add_css_class("boru-tab-active")
+                self.btn_t_win.remove_css_class("boru-tab-active")
+            else:
+                self.btn_t_win.add_css_class("boru-tab-active")
+                self.btn_t_vault.remove_css_class("boru-tab-active")
+
+        def _build_vaults_tab(self) -> Gtk.Widget:
+            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+            box.set_margin_start(14)
+            box.set_margin_end(14)
+            box.set_margin_top(14)
+            box.set_margin_bottom(14)
+
+            ccard, cin = make_card("Yeni İzole Hesap Kasası Oluştur (Steam, Epic, GOG, Riot, Tarayıcı, İş)", tight=True)
+            g = Gtk.Grid()
+            g.set_row_spacing(8)
+            g.set_column_spacing(8)
+
+            self.v_name = Gtk.Entry()
+            self.v_name.set_placeholder_text("Kasa adı (örn: epic-ana, riot-smurf, tarayici-is)")
+            self.v_name.set_hexpand(True)
+
+            self.v_platform = Gtk.DropDown.new_from_strings(list(PLATFORM_PRESETS.keys()))
+            self.v_platform.connect("notify::selected", self._on_preset_changed)
+
+            self.v_cmd = Gtk.Entry()
+            self.v_cmd.set_placeholder_text("Başlatma komutu (örn: steam, boru-web, firefox)")
+            self.v_cmd.set_hexpand(True)
+
+            self.v_share = Gtk.Entry()
+            self.v_share.set_placeholder_text("Paylaşımlı klasör (isteğe bağlı, örn: /srv/boru-shared/SteamLibrary)")
+            self.v_share.set_hexpand(True)
+
+            self.v_nonet = Gtk.CheckButton(label="Ağ Kilidi (--no-net)")
+
+            g.attach(Gtk.Label(label="Ad:"), 0, 0, 1, 1)
+            g.attach(self.v_name, 1, 0, 1, 1)
+            g.attach(Gtk.Label(label="Kategori:"), 2, 0, 1, 1)
+            g.attach(self.v_platform, 3, 0, 1, 1)
+            g.attach(Gtk.Label(label="Komut:"), 0, 1, 1, 1)
+            g.attach(self.v_cmd, 1, 1, 1, 1)
+            g.attach(Gtk.Label(label="Paylaşım:"), 2, 1, 1, 1)
+            g.attach(self.v_share, 3, 1, 1, 1)
+
+            row_b = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+            row_b.append(self.v_nonet)
+            sp = Gtk.Box()
+            sp.set_hexpand(True)
+            row_b.append(sp)
+            row_b.append(make_button("Kasa Oluştur", "primary", lambda _b: self._create_vault()))
+            cin.append(g)
+            cin.append(row_b)
+            box.append(ccard)
+
+            sc = Gtk.ScrolledWindow()
+            sc.set_vexpand(True)
+            self.vault_list = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+            sc.set_child(self.vault_list)
+            box.append(sc)
+            return box
+
+        def _on_preset_changed(self, dd: Gtk.DropDown, _pspec) -> None:
+            keys = list(PLATFORM_PRESETS.keys())
+            idx = dd.get_selected()
+            if 0 <= idx < len(keys):
+                cmd = PLATFORM_PRESETS[keys[idx]]
+                if cmd:
+                    self.v_cmd.set_text(cmd)
+
+        def _create_vault(self) -> None:
+            name = self.v_name.get_text().strip()
+            if not name:
+                self.show_toast("Kasa adı boş olamaz.", "warn")
+                return
+            cmd = ["boru-vault", "create", name, "--json"]
+            if self.v_nonet.get_active():
+                cmd.insert(-1, "--no-net")
+            share = self.v_share.get_text().strip()
+            if share:
+                cmd.extend(["--share-dir", share])
+            res = run_json_cmd(cmd, timeout=8.0)
+            if isinstance(res, dict) and res.get("ok"):
+                keys = list(PLATFORM_PRESETS.keys())
+                cat = keys[self.v_platform.get_selected()] if self.v_platform.get_selected() < len(keys) else "Genel / Özel"
+                self.case_meta[name] = {
+                    "category": cat,
+                    "launch_cmd": self.v_cmd.get_text().strip(),
+                    "no_net": self.v_nonet.get_active(),
+                }
+                save_case_profiles(self.case_meta)
+                self.v_name.set_text("")
+                self.show_toast(f"Kasa oluşturuldu: {name}", "ok")
+                self._refresh_vaults()
+            else:
+                self.show_toast(str((res or {}).get("error") or "Kasa oluşturulamadı"), "danger")
+
+        def _refresh_vaults(self) -> None:
+            clear_container(self.vault_list)
+            data = run_json_cmd(["boru-vault", "list", "--json"], timeout=5.0)
+            vaults = (data or {}).get("vaults") or [] if isinstance(data, dict) else []
+            if not vaults:
+                self.vault_list.append(make_empty_state("Henüz Kasa Yok", "Yukarıdan Steam, Epic, GOG, Riot, tarayıcı veya iş profili kasası oluşturun."))
+                return
+
+            for v in vaults:
+                name = str(v.get("name") or "")
+                meta = self.case_meta.get(name, {})
+                no_net = bool(meta.get("no_net", v.get("no_net", False)))
+                launch_cmd = str(meta.get("launch_cmd") or "")
+
+                card, cin = make_card(None, tight=True)
+                top = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+                top.append(make_heading(name))
+                top.append(make_badge(str(meta.get("category") or "İzole Kasa"), "info"))
+                top.append(make_badge("Ağ Kapalı (--no-net)" if no_net else "Ağ Açık", "warn" if no_net else "ok"))
+                sp = Gtk.Box()
+                sp.set_hexpand(True)
+                top.append(sp)
+                top.append(make_button("Ağ Kilidi Aç/Kapat", "default", lambda _b, vn=name: self._toggle_nonet(vn)))
+                top.append(make_button("Klasörlerde Aç", "default", lambda _b, vp=str(v.get("home") or ""): spawn_detached(["boru-files", vp])))
+                top.append(make_button("Başlat", "primary", lambda _b, vn=name, lc=launch_cmd, nn=no_net: self._launch_vault(vn, lc, nn)))
+                top.append(make_button("Sil", "danger", lambda _b, vn=name: self._delete_vault(vn)))
+                cin.append(top)
+                cin.append(make_kv_row("İzole HOME", str(v.get("home") or "—")))
+                if v.get("share_dir"):
+                    cin.append(make_kv_row("Paylaşımlı Klasör", str(v.get("share_dir"))))
+                if launch_cmd:
+                    cin.append(make_kv_row("Başlatma Komutu", launch_cmd))
+                self.vault_list.append(card)
+
+        def _toggle_nonet(self, name: str) -> None:
+            cur = bool(self.case_meta.get(name, {}).get("no_net", False))
+            self.case_meta.setdefault(name, {})["no_net"] = not cur
+            save_case_profiles(self.case_meta)
+            self._refresh_vaults()
+            self.show_toast(f"{name}: ağ kilidi {'açıldı (--no-net)' if not cur else 'kaldırıldı'}.", "info")
+
+        def _launch_vault(self, name: str, cmd_str: str, no_net: bool) -> None:
+            tokens = shlex.split(cmd_str) if cmd_str.strip() else ["boru-terminal"]
+            argv = ["boru-vault", "run", name]
+            if no_net:
+                argv.append("--no-net")
+            argv.append("--")
+            argv.extend(tokens)
+            ok_sp, msg_sp = spawn_detached(argv)
+            self.show_toast(f"{name} başlatıldı." if ok_sp else msg_sp, "ok" if ok_sp else "danger")
+
+        def _delete_vault(self, name: str) -> None:
+            res = run_json_cmd(["boru-vault", "delete", name, "--json"], timeout=8.0)
+            if isinstance(res, dict) and res.get("ok"):
+                self.case_meta.pop(name, None)
+                save_case_profiles(self.case_meta)
+                self.show_toast(f"Kasa silindi: {name}", "ok")
+                self._refresh_vaults()
+            else:
+                self.show_toast(str((res or {}).get("error") or "Silinemedi"), "danger")
+
+        def _build_win_tab(self) -> Gtk.Widget:
+            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+            box.set_margin_start(14)
+            box.set_margin_end(14)
+            box.set_margin_top(14)
+            box.set_margin_bottom(14)
+
+            act = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+            act.append(make_button(".exe Çalıştır (boru-win)", "primary", lambda _b: self._pick_win_file("run")))
+            act.append(make_button(".msi Kur (boru-win)", "ok", lambda _b: self._pick_win_file("install")))
+            act.append(make_button("Sanal C:\\ Terminal (börü win)", "default", lambda _b: spawn_detached(["boru-terminal", "--win"])))
+            box.append(act)
+
+            sc = Gtk.ScrolledWindow()
+            sc.set_vexpand(True)
+            self.win_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+            sc.set_child(self.win_box)
+            box.append(sc)
+            return box
+
+        def _refresh_prefixes(self) -> None:
+            clear_container(self.win_box)
+            pdata = run_json_cmd(["boru-win", "prefixes", "--json"], timeout=5.0) or {}
+            prefixes = pdata.get("prefixes") or [{"name": "default", "path": "/var/lib/boru-win/prefixes/default", "drive_c_exists": False}]
+            if not prefixes:
+                prefixes = [{"name": "default", "path": "/var/lib/boru-win/prefixes/default", "drive_c_exists": False}]
+
+            for pfx in prefixes:
+                pname = str(pfx.get("name") or "default")
+                card, cin = make_card(f"Sanal C:\\ Prefix: {pname}", tight=True)
+                vmap = run_json_cmd(["boru-win", "paths", "--prefix", pname, "--json"], timeout=5.0) or {}
+                vc = vmap.get("virtual_c") or {}
+                paths = vc.get("paths") or {}
+                exists = vc.get("exists") or {}
+                for k, lbl in (
+                    ("drive_c", "Sanal C:\\"),
+                    ("appdata", "%APPDATA%"),
+                    ("localappdata", "%LOCALAPPDATA%"),
+                    ("program_files", "Program Files"),
+                    ("program_files_x86", "Program Files (x86)"),
+                    ("documents", "Belgeler"),
+                ):
+                    p_str = str(paths.get(k) or "")
+                    if not p_str:
+                        continue
+                    row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+                    row.append(make_badge("HAZIR" if exists.get(k) else "BOŞ", "ok" if exists.get(k) else "neutral"))
+                    kl = Gtk.Label(label=f"{lbl}: {p_str}")
+                    kl.set_xalign(0.0)
+                    kl.set_hexpand(True)
+                    kl.set_ellipsize(Pango.EllipsizeMode.MIDDLE)
+                    kl.add_css_class("boru-mono")
+                    row.append(kl)
+                    row.append(make_button("Klasörler'de Aç", "default", lambda _b, path=p_str: spawn_detached(["boru-files", path])))
+                    cin.append(row)
+                self.win_box.append(card)
+
+            icard, iin = make_card("Kurulu Windows Uygulamaları (.msi / .exe Kısayolları)", tight=True)
+            win_apps = list_installed_windows_apps()
+            if not win_apps:
+                iin.append(make_empty_state("Kurulu .msi Uygulaması Yok", "Yukarıdan bir .msi kurarak otomatik kısayol oluşturabilirsiniz."))
+            else:
+                for wa in win_apps:
+                    row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+                    lbl = Gtk.Label(label=wa["name"])
+                    lbl.set_xalign(0.0)
+                    lbl.set_hexpand(True)
+                    row.append(lbl)
+                    row.append(make_button("Çalıştır", "primary", lambda _b, cmd=wa["exec"]: spawn_detached(["bash", "-c", cmd])))
+                    iin.append(row)
+            self.win_box.append(icard)
+
+        def _pick_win_file(self, action: str) -> None:
+            if hasattr(Gtk, "FileDialog"):
+                dlg = Gtk.FileDialog()
+                dlg.set_title("Windows .exe veya .msi Seçin")
+
+                def _done(d, res) -> None:
+                    try:
+                        f = d.open_finish(res)
+                        if f and f.get_path():
+                            spawn_detached(["boru-win", action, f.get_path()])
+                            self.show_toast(f"boru-win {action} başlatıldı.", "ok")
+                    except Exception:
+                        pass
+
+                dlg.open(self, None, _done)
+
+        def _refresh_all(self) -> None:
+            self._refresh_vaults()
+            self._refresh_prefixes()
+
+    app = BoruApplication("case")
+    app.connect("activate", lambda a: CaseWindow(a).present())
+    return int(app.run([]))
+
+
+def run_self_check() -> int:
+    with tempfile.TemporaryDirectory() as td:
+        fp = Path(td) / "case.json"
+        save_case_profiles({"epic": {"category": "Epic Games", "launch_cmd": "heroic", "no_net": False}}, fp)
+        loaded = load_case_profiles(fp)
+        assert loaded["epic"]["launch_cmd"] == "heroic"
+    print("[boru-case] self-check OK")
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(prog="boru-case", description="BörüCase: Çoklu Hesap Kasaları ve Sanal C:\\ Yöneticisi")
+    p.add_argument("--check", action="store_true", help="GTK4 başlatmadan duman testi çalıştır")
+    return p
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv if argv is not None else sys.argv[1:])
+    if args.check:
+        return run_self_check()
+    return launch_gui()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

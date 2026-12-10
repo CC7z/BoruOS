@@ -1,0 +1,455 @@
+#!/usr/bin/env python3
+"""boru-sounds - BörüSounds: Uygulama Bazlı PipeWire Karıştırıcı, Mikrofon Gürültü Engelleme & Odak Lofi."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import shutil
+import sys
+import tempfile
+from pathlib import Path
+from typing import Any
+
+_LIB_CANDIDATES = [
+    str(Path(__file__).resolve().parent.parent.parent / "lib" / "boru-os"),
+    "/usr/lib/boru-os",
+]
+for _cand in _LIB_CANDIDATES:
+    if Path(_cand).is_dir() and _cand not in sys.path:
+        sys.path.insert(0, _cand)
+
+from boru_ui.helpers import check_gtk4_available, run_cmd, run_json_cmd, spawn_detached  # noqa: E402
+
+LOFI_CONFIG_PATH = Path(os.environ.get("XDG_CONFIG_HOME") or (Path.home() / ".config")) / "boru-os" / "lofi.json"
+SYSTEM_LOFI_DIR = Path("/usr/share/boru-os/sounds/lofi")
+USER_LOFI_DIR = Path(os.environ.get("XDG_DATA_HOME") or (Path.home() / ".local/share")) / "boru-sounds" / "lofi"
+AUDIO_EXTS = {".ogg", ".opus", ".flac", ".mp3", ".wav", ".m4a"}
+
+
+def mic_denoise_conf_path(cfg_home: Path | None = None) -> Path:
+    base = cfg_home or Path(os.environ.get("XDG_CONFIG_HOME") or (Path.home() / ".config"))
+    return base / "pipewire" / "pipewire.conf.d" / "90-boru-mic-denoise.conf"
+
+
+def is_mic_denoise_enabled(cfg_home: Path | None = None) -> bool:
+    return mic_denoise_conf_path(cfg_home).is_file()
+
+
+def set_mic_denoise_enabled(enabled: bool, cfg_home: Path | None = None) -> Path:
+    fp = mic_denoise_conf_path(cfg_home)
+    if enabled:
+        fp.parent.mkdir(parents=True, exist_ok=True)
+        fp.write_text(
+            """# Börü OS Mikrofon Gürültü Engelleme (PipeWire Echo-Cancel / WebRTC)
+context.modules = [
+  {
+    name = libpipewire-module-echo-cancel
+    args = {
+      library.name = aec/libspa-aec-webrtc
+      aec.args = {
+        webrtc.noise_suppression = true
+        webrtc.gain_control = true
+        webrtc.voice_detection = true
+      }
+      source.props = {
+        node.name = "boru_mic_denoised"
+        node.description = "Börü OS Gürültü Engelleme Mikrofonu"
+      }
+    }
+  }
+]
+""",
+            encoding="utf-8",
+        )
+    elif fp.is_file():
+        fp.unlink()
+    return fp
+
+
+def classify_audio_app(app_name: str, binary: str = "") -> str:
+    joined = f"{app_name} {binary}".lower()
+    if any(k in joined for k in ("steam", "wine", "proton", "umu", "lutris", "heroic", "gamescope")):
+        return "Oyun"
+    if any(k in joined for k in ("firefox", "boru-web", "zen", "librewolf")):
+        return "Tarayıcı"
+    if any(k in joined for k in ("discord", "vesktop", "telegram", "teams", "zoom", "mumble")):
+        return "Sohbet"
+    if any(k in joined for k in ("mpv", "vlc", "kurtgozu", "boru-lofi", "spotify")):
+        return "Medya"
+    return "Sistem"
+
+
+def parse_sink_inputs(raw_json: Any) -> list[dict[str, Any]]:
+    if not isinstance(raw_json, list):
+        return []
+    streams: list[dict[str, Any]] = []
+    for item in raw_json:
+        if not isinstance(item, dict):
+            continue
+        props = item.get("properties") or {}
+        app_name = str(props.get("application.name") or props.get("node.name") or "Bilinmeyen Uygulama")
+        media_name = str(props.get("media.name") or "")
+        binary = str(props.get("application.process.binary") or "")
+        vol_pct = 100
+        vol_map = item.get("volume") or {}
+        if isinstance(vol_map, dict) and vol_map:
+            first_ch = next(iter(vol_map.values()))
+            if isinstance(first_ch, dict) and isinstance(first_ch.get("value_percent"), str):
+                try:
+                    vol_pct = int(first_ch["value_percent"].rstrip("%").strip())
+                except ValueError:
+                    pass
+        streams.append(
+            {
+                "index": int(item.get("index", 0)),
+                "app": app_name,
+                "media": media_name,
+                "category": classify_audio_app(app_name, binary),
+                "volume": vol_pct,
+                "muted": bool(item.get("mute", False)),
+            }
+        )
+    return streams
+
+
+def load_lofi_cfg() -> dict[str, Any]:
+    cfg = {"enabled": True, "idle_seconds": 60, "volume": 28, "custom_dirs": []}
+    if LOFI_CONFIG_PATH.is_file():
+        try:
+            data = json.loads(LOFI_CONFIG_PATH.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                cfg.update(data)
+        except (OSError, json.JSONDecodeError):
+            pass
+    return cfg
+
+
+def save_lofi_cfg(cfg: dict[str, Any]) -> None:
+    LOFI_CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
+    LOFI_CONFIG_PATH.write_text(json.dumps(cfg, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+
+
+def launch_gui() -> int:
+    ok, msg = check_gtk4_available()
+    if not ok:
+        print(f"[boru-sounds] Hata: {msg}", file=sys.stderr)
+        return 1
+
+    import gi  # type: ignore
+
+    gi.require_version("Gtk", "4.0")
+    from gi.repository import GLib, Gtk  # type: ignore
+    from boru_ui.widgets import (  # noqa: E402
+        clear_container,
+        make_badge,
+        make_button,
+        make_card,
+        make_empty_state,
+        make_heading,
+        make_kv_row,
+        make_muted_label,
+    )
+    from boru_ui.window import BoruApplication, BoruWindow  # noqa: E402
+
+    class SoundsWindow(BoruWindow):
+        def __init__(self, app: Gtk.Application) -> None:
+            super().__init__(app, title="BörüSounds", subtitle="PipeWire Karıştırıcı & Odaklayıcı Lofi", width=1060, height=690)
+            self.lofi_cfg = load_lofi_cfg()
+            self._build_ui()
+            self._refresh_mixer()
+            self._refresh_lofi()
+            GLib.timeout_add(2500, self._on_tick)
+
+        def _build_ui(self) -> None:
+            root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+
+            nav = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+            nav.add_css_class("boru-toolbar")
+            self.btn_mix = make_button("Uygulama Karıştırıcı", "default", lambda _b: self._switch("mixer"))
+            self.btn_mix.add_css_class("boru-tab")
+            self.btn_lofi = make_button("Otomatik Odaklayıcı Lofi", "default", lambda _b: self._switch("lofi"))
+            self.btn_lofi.add_css_class("boru-tab")
+            nav.append(self.btn_mix)
+            nav.append(self.btn_lofi)
+            sp = Gtk.Box()
+            sp.set_hexpand(True)
+            nav.append(sp)
+            nav.append(make_button("Yenile", "flat", lambda _b: self._on_tick()))
+            root.append(nav)
+
+            self.stack = Gtk.Stack()
+            self.stack.set_vexpand(True)
+            self.stack.add_named(self._build_mixer_tab(), "mixer")
+            self.stack.add_named(self._build_lofi_tab(), "lofi")
+            root.append(self.stack)
+
+            self.set_body(root)
+            self._switch("mixer")
+
+        def _switch(self, name: str) -> None:
+            self.stack.set_visible_child_name(name)
+            if name == "mixer":
+                self.btn_mix.add_css_class("boru-tab-active")
+                self.btn_lofi.remove_css_class("boru-tab-active")
+            else:
+                self.btn_lofi.add_css_class("boru-tab-active")
+                self.btn_mix.remove_css_class("boru-tab-active")
+
+        def _build_mixer_tab(self) -> Gtk.Widget:
+            sc = Gtk.ScrolledWindow()
+            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+            box.set_margin_start(14)
+            box.set_margin_end(14)
+            box.set_margin_top(14)
+            box.set_margin_bottom(14)
+
+            mcard, min_box = make_card("Ana Çıkış & Mikrofon Gürültü Engelleme")
+            mrow = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+            mrow.append(Gtk.Label(label="Ana Ses:"))
+            self.master_scale = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 0, 150, 2)
+            self.master_scale.set_value(80)
+            self.master_scale.set_hexpand(True)
+            self.master_scale.connect("value-changed", self._on_master_changed)
+            mrow.append(self.master_scale)
+            mrow.append(make_button("Sessiz Aç/Kapat", "default", lambda _b: run_cmd(["pactl", "set-sink-mute", "@DEFAULT_SINK@", "toggle"], timeout=3.0)))
+            min_box.append(mrow)
+
+            drow = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+            drow.append(Gtk.Label(label="Mikrofon Gürültü Engelleme (PipeWire WebRTC AEC):"))
+            self.denoise_sw = Gtk.Switch()
+            self.denoise_sw.set_active(is_mic_denoise_enabled())
+            self.denoise_sw.connect("state-set", self._on_denoise_toggle)
+            drow.append(self.denoise_sw)
+            sp = Gtk.Box()
+            sp.set_hexpand(True)
+            drow.append(sp)
+            drow.append(make_button("PipeWire Yeniden Başlat", "default", lambda _b: self._restart_pipewire()))
+            min_box.append(drow)
+            box.append(mcard)
+
+            box.append(make_heading("Uygulama Bazlı Ses Düzeyleri (Oyun • Tarayıcı • Sohbet • Sistem)"))
+            self.streams_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+            box.append(self.streams_box)
+            sc.set_child(box)
+            return sc
+
+        def _build_lofi_tab(self) -> Gtk.Widget:
+            sc = Gtk.ScrolledWindow()
+            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+            box.set_margin_start(14)
+            box.set_margin_end(14)
+            box.set_margin_top(14)
+            box.set_margin_bottom(14)
+
+            lcard, lin = make_card("Otomatik Odaklayıcı Lofi Motoru (boru-lofi-daemon)")
+            trow = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+            trow.append(Gtk.Label(label="Otomatik Odaklayıcı Lofi Aktif:"))
+            self.lofi_sw = Gtk.Switch()
+            self.lofi_sw.set_active(bool(self.lofi_cfg.get("enabled", True)))
+            self.lofi_sw.connect("state-set", self._on_lofi_toggle)
+            trow.append(self.lofi_sw)
+
+            self.lofi_status_badge = make_badge("Hazırlanıyor", "info")
+            trow.append(self.lofi_status_badge)
+            sp = Gtk.Box()
+            sp.set_hexpand(True)
+            trow.append(sp)
+            trow.append(make_button("Motoru Başlat", "ok", lambda _b: self._ensure_daemon()))
+            trow.append(make_button("Sonraki Parça", "default", lambda _b: self._lofi_next()))
+            lin.append(trow)
+
+            srow = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+            srow.append(Gtk.Label(label="Medya Durduktan Sonraki Bekleme (sn):"))
+            self.idle_spin = Gtk.SpinButton.new_with_range(5, 600, 5)
+            self.idle_spin.set_value(int(self.lofi_cfg.get("idle_seconds", 60)))
+            srow.append(self.idle_spin)
+
+            srow.append(Gtk.Label(label="Lofi Ses Düzeyi (%):"))
+            self.lofi_vol_scale = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 0, 100, 2)
+            self.lofi_vol_scale.set_value(int(self.lofi_cfg.get("volume", 28)))
+            self.lofi_vol_scale.set_hexpand(True)
+            srow.append(self.lofi_vol_scale)
+            srow.append(make_button("Ayarları Kaydet", "primary", lambda _b: self._save_lofi()))
+            lin.append(srow)
+            lin.append(make_muted_label("Sistemde hiç medya oynamıyorken veya son medya durduktan 60 sn sonra yumuşak fade-in ile başlar; oyun/video/medya sesi gelince fade-out ile durur."))
+            box.append(lcard)
+
+            fcard, fin = make_card("Parça Klasörleri & Özel Lofi Müzikleri", tight=True)
+            frow = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+            frow.append(make_button("Özel Klasör Ekle...", "primary", lambda _b: self._add_custom_folder()))
+            frow.append(make_button("Kişisel Lofi Klasörünü Aç", "default", lambda _b: self._open_user_lofi_dir()))
+            fin.append(frow)
+            self.tracks_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+            fin.append(self.tracks_box)
+            box.append(fcard)
+
+            sc.set_child(box)
+            return sc
+
+        def _on_master_changed(self, scale: Gtk.Scale) -> None:
+            pct = int(scale.get_value())
+            run_cmd(["pactl", "set-sink-volume", "@DEFAULT_SINK@", f"{pct}%"], timeout=2.0)
+
+        def _on_denoise_toggle(self, _sw, state: bool) -> bool:
+            fp = set_mic_denoise_enabled(state)
+            self.show_toast(
+                f"Mikrofon gürültü engelleme {'etkinleştirildi' if state else 'kapatıldı'} ({fp.name}). PipeWire yeniden başlatılabilir.",
+                "ok",
+            )
+            return False
+
+        def _restart_pipewire(self) -> None:
+            rc, _o, err = run_cmd(["systemctl", "--user", "restart", "pipewire", "pipewire-pulse", "wireplumber"], timeout=8.0)
+            self.show_toast("PipeWire yenilendi." if rc == 0 else (err.strip() or "Yenileme başarısız"), "ok" if rc == 0 else "danger")
+
+        def _refresh_mixer(self) -> None:
+            clear_container(self.streams_box)
+            data = run_json_cmd(["pactl", "-f", "json", "list", "sink-inputs"], timeout=3.0)
+            streams = parse_sink_inputs(data)
+            if not streams:
+                self.streams_box.append(make_empty_state("Aktif Ses Akışı Yok", "Şu anda ses çalan bir uygulama algılanmadı."))
+                return
+            for st in streams:
+                idx = st["index"]
+                card, cin = make_card(None, tight=True)
+                row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+                row.append(make_badge(st["category"], "info"))
+                lbl = Gtk.Label(label=f"{st['app']}" + (f" — {st['media']}" if st["media"] else ""))
+                lbl.set_xalign(0.0)
+                lbl.set_hexpand(True)
+                row.append(lbl)
+
+                sc = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 0, 150, 2)
+                sc.set_value(st["volume"])
+                sc.set_size_request(180, -1)
+                sc.connect("value-changed", lambda s, sid=idx: run_cmd(["pactl", "set-sink-input-volume", str(sid), f"{int(s.get_value())}%"], timeout=2.0))
+                row.append(sc)
+                row.append(make_button("Aç/Sustur", "warn" if st["muted"] else "default", lambda _b, sid=idx: self._toggle_stream_mute(sid)))
+                cin.append(row)
+                self.streams_box.append(card)
+
+        def _toggle_stream_mute(self, sid: int) -> None:
+            run_cmd(["pactl", "set-sink-input-mute", str(sid), "toggle"], timeout=2.0)
+            self._refresh_mixer()
+
+        def _on_lofi_toggle(self, _sw, state: bool) -> bool:
+            self.lofi_cfg["enabled"] = bool(state)
+            save_lofi_cfg(self.lofi_cfg)
+            self.show_toast("Otomatik Lofi açıldı." if state else "Otomatik Lofi kapatıldı.", "info")
+            return False
+
+        def _save_lofi(self) -> None:
+            self.lofi_cfg["enabled"] = self.lofi_sw.get_active()
+            self.lofi_cfg["idle_seconds"] = int(self.idle_spin.get_value())
+            self.lofi_cfg["volume"] = int(self.lofi_vol_scale.get_value())
+            save_lofi_cfg(self.lofi_cfg)
+            self.show_toast("Lofi ayarları kaydedildi.", "ok")
+
+        def _ensure_daemon(self) -> None:
+            spawn_detached(["boru-lofi-daemon"])
+            self.show_toast("boru-lofi-daemon başlatıldı.", "ok")
+
+        def _lofi_next(self) -> None:
+            rc, out, _ = run_cmd(["boru-lofi-daemon", "--next"], timeout=3.0)
+            self.show_toast(out.strip() or ("Sonraki parça" if rc == 0 else "Hata"), "info")
+
+        def _add_custom_folder(self) -> None:
+            if hasattr(Gtk, "FileDialog"):
+                dlg = Gtk.FileDialog()
+                dlg.set_title("Özel Lofi Klasörü Seçin")
+
+                def _done(d, res) -> None:
+                    try:
+                        f = d.select_folder_finish(res)
+                        if f and f.get_path():
+                            dirs = list(self.lofi_cfg.get("custom_dirs") or [])
+                            if f.get_path() not in dirs:
+                                dirs.append(f.get_path())
+                            self.lofi_cfg["custom_dirs"] = dirs
+                            save_lofi_cfg(self.lofi_cfg)
+                            self._refresh_lofi()
+                            self.show_toast(f"Klasör eklendi: {f.get_path()}", "ok")
+                    except Exception:
+                        pass
+
+                dlg.select_folder(self, None, _done)
+
+        def _open_user_lofi_dir(self) -> None:
+            USER_LOFI_DIR.mkdir(parents=True, exist_ok=True)
+            spawn_detached(["boru-files", str(USER_LOFI_DIR)])
+
+        def _refresh_lofi(self) -> None:
+            rt = Path(os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}") / "boru-lofi" / "state.json"
+            if rt.is_file():
+                try:
+                    st = json.loads(rt.read_text(encoding="utf-8"))
+                    self.lofi_status_badge.set_label(str(st.get("status_text") or "Aktif"))
+                except Exception:
+                    pass
+            clear_container(self.tracks_box)
+            dirs = [SYSTEM_LOFI_DIR, USER_LOFI_DIR, *[Path(p) for p in (self.lofi_cfg.get("custom_dirs") or [])]]
+            found = 0
+            for d in dirs:
+                if not d.is_dir():
+                    continue
+                for tr in sorted(d.iterdir()):
+                    if tr.is_file() and tr.suffix.lower() in AUDIO_EXTS:
+                        found += 1
+                        self.tracks_box.append(make_kv_row(tr.name, str(d)))
+            if found == 0:
+                self.tracks_box.append(make_muted_label("Henüz parça bulunamadı; ISO kurulumu veya boru-lofi-gen ile üretilir."))
+
+        def _on_tick(self) -> bool:
+            if self.stack.get_visible_child_name() == "mixer":
+                self._refresh_mixer()
+            else:
+                self._refresh_lofi()
+            return True
+
+    app = BoruApplication("sounds")
+    app.connect("activate", lambda a: SoundsWindow(a).present())
+    return int(app.run([]))
+
+
+def run_self_check() -> int:
+    assert classify_audio_app("Firefox", "firefox") == "Tarayıcı"
+    assert classify_audio_app("proton-game", "wine64") == "Oyun"
+    parsed = parse_sink_inputs(
+        [
+            {
+                "index": 17,
+                "mute": False,
+                "volume": {"front-left": {"value_percent": "74%"}},
+                "properties": {"application.name": "Discord", "media.name": "Voice"},
+            }
+        ]
+    )
+    assert len(parsed) == 1 and parsed[0]["category"] == "Sohbet" and parsed[0]["volume"] == 74
+    with tempfile.TemporaryDirectory() as td:
+        cfg_h = Path(td)
+        assert not is_mic_denoise_enabled(cfg_h)
+        set_mic_denoise_enabled(True, cfg_h)
+        assert is_mic_denoise_enabled(cfg_h)
+        set_mic_denoise_enabled(False, cfg_h)
+        assert not is_mic_denoise_enabled(cfg_h)
+    print("[boru-sounds] self-check OK")
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(prog="boru-sounds", description="BörüSounds: Uygulama Karıştırıcı & Otomatik Odaklayıcı Lofi")
+    p.add_argument("--check", action="store_true", help="GTK4 başlatmadan duman testi çalıştır")
+    return p
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv if argv is not None else sys.argv[1:])
+    if args.check:
+        return run_self_check()
+    return launch_gui()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

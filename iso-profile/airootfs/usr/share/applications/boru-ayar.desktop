@@ -1,0 +1,10 @@
+[Desktop Entry]
+Name=Ayarlar
+Comment=Görünüm, Ekran, Güç, Ağ/Bluetooth, Ses, Klavye, Dual-Boot ve OTA Ayarları
+Exec=/usr/local/bin/boru-ayar
+Icon=preferences-system
+Terminal=false
+Type=Application
+Categories=Settings;System;
+StartupWMClass=org.boruos.ayar
+Keywords=ayarlar;settings;tema;ekran;guc;wifi;bluetooth;ses;dualboot;ota;

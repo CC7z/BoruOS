@@ -1,0 +1,1169 @@
+#!/usr/bin/env python3
+"""boru-files - Klasörler: Sekmeli GTK4 Dosya Yöneticisi, Space Hızlı Önizleme, Sanal C:\\ & BörüDrop."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import shutil
+import stat
+import subprocess
+import sys
+import tarfile
+import tempfile
+import zipfile
+from dataclasses import dataclass
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+
+# Ensure boru_ui is importable both from /usr/lib/boru-os and from repository checkout
+_LIB_CANDIDATES = [
+    str(Path(__file__).resolve().parent.parent.parent / "lib" / "boru-os"),
+    "/usr/lib/boru-os",
+]
+for _cand in _LIB_CANDIDATES:
+    if Path(_cand).is_dir() and _cand not in sys.path:
+        sys.path.insert(0, _cand)
+
+from boru_ui.helpers import (  # noqa: E402
+    check_gtk4_available,
+    copy_to_clipboard,
+    format_bytes,
+    run_cmd,
+    run_json_cmd,
+    send_to_borudrop,
+    spawn_detached,
+)
+
+IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".svg", ".bmp", ".gif", ".ico"}
+VIDEO_EXTS = {".mp4", ".mkv", ".webm", ".mov", ".avi", ".m4v"}
+AUDIO_EXTS = {".ogg", ".mp3", ".flac", ".wav", ".opus", ".m4a"}
+ARCHIVE_EXTS = {".zip", ".7z", ".tar", ".gz", ".tgz", ".bz2", ".xz", ".zst", ".rar"}
+TEXT_EXTS = {
+    ".txt", ".md", ".py", ".sh", ".bash", ".zsh", ".js", ".ts", ".json", ".yaml",
+    ".yml", ".toml", ".ini", ".conf", ".css", ".qml", ".lua", ".c", ".cpp", ".h",
+    ".hpp", ".rs", ".go", ".html", ".xml", ".desktop", ".service", ".log", ".csv",
+}
+
+
+@dataclass
+class FileEntry:
+    name: str
+    path: Path
+    is_dir: bool
+    is_symlink: bool
+    size: int
+    mtime: float
+    mode_str: str
+
+
+def list_directory_entries(directory: Path, show_hidden: bool = False) -> tuple[list[FileEntry], str | None]:
+    """Read directory entries safely, sorted directories-first case-insensitively."""
+    entries: list[FileEntry] = []
+    try:
+        with os.scandir(directory) as it:
+            for de in it:
+                if not show_hidden and de.name.startswith("."):
+                    continue
+                try:
+                    st = de.stat(follow_symlinks=False)
+                    is_sym = de.is_symlink()
+                    is_dir = de.is_dir(follow_symlinks=True)
+                    size = 0 if is_dir else int(st.st_size)
+                    mtime = float(st.st_mtime)
+                    mode_str = stat.filemode(st.st_mode)
+                except OSError:
+                    is_sym = False
+                    is_dir = de.is_dir(follow_symlinks=False)
+                    size = 0
+                    mtime = 0.0
+                    mode_str = "----------"
+                entries.append(
+                    FileEntry(
+                        name=de.name,
+                        path=Path(de.path),
+                        is_dir=is_dir,
+                        is_symlink=is_sym,
+                        size=size,
+                        mtime=mtime,
+                        mode_str=mode_str,
+                    )
+                )
+    except OSError as exc:
+        return [], str(exc)
+
+    entries.sort(key=lambda e: (not e.is_dir, e.name.lower()))
+    return entries, None
+
+
+def detect_preview_kind(path: Path) -> str:
+    """Classify a filesystem path for Space Quick Preview."""
+    if path.is_dir():
+        return "directory"
+    name_low = path.name.lower()
+    if any(name_low.endswith(ext) for ext in (".tar.gz", ".tar.bz2", ".tar.xz", ".tar.zst", ".tgz")):
+        return "archive"
+    ext = path.suffix.lower()
+    if ext in IMAGE_EXTS:
+        return "image"
+    if ext in VIDEO_EXTS:
+        return "video"
+    if ext in AUDIO_EXTS:
+        return "audio"
+    if ext in ARCHIVE_EXTS:
+        return "archive"
+    if ext in TEXT_EXTS:
+        return "text"
+    try:
+        with open(path, "rb") as fh:
+            sample = fh.read(2048)
+        if b"\x00" not in sample:
+            return "text"
+    except OSError:
+        pass
+    return "binary"
+
+
+def read_archive_preview_lines(path: Path, limit: int = 80) -> list[str]:
+    """Return archive member names for quick preview."""
+    name_low = path.name.lower()
+    try:
+        if name_low.endswith(".zip"):
+            with zipfile.ZipFile(path, "r") as zf:
+                return [f"{i.filename} ({format_bytes(i.file_size)})" for i in zf.infolist()[:limit]]
+        if any(name_low.endswith(s) for s in (".tar", ".tar.gz", ".tgz", ".tar.bz2", ".tar.xz")):
+            with tarfile.open(path, "r:*") as tf:
+                return [f"{m.name} ({format_bytes(m.size)})" for m in tf.getmembers()[:limit]]
+    except Exception:
+        pass
+
+    if shutil.which("7z"):
+        rc, out, _ = run_cmd(["7z", "l", "-ba", str(path)], timeout=6.0)
+        if rc == 0 and out.strip():
+            return out.strip().splitlines()[:limit]
+    if shutil.which("tar") and name_low.endswith(".tar.zst"):
+        rc, out, _ = run_cmd(["tar", "--zstd", "-tf", str(path)], timeout=6.0)
+        if rc == 0 and out.strip():
+            return out.strip().splitlines()[:limit]
+    return ["Arsiv icerigi onizlenemedi; Arşiv Yöneticisi ile acabilirsiniz."]
+
+
+def parse_boru_win_paths(payload: dict[str, Any] | None) -> dict[str, Any]:
+    """Normalize boru-win paths --json payload into sidebar items."""
+    result: dict[str, Any] = {"virtual_c": [], "dual_boot": []}
+    if not isinstance(payload, dict):
+        return result
+
+    vc = payload.get("virtual_c") or {}
+    paths = vc.get("paths") or {}
+    exists = vc.get("exists") or {}
+    labels = [
+        ("drive_c", "Sanal C:\\"),
+        ("appdata", "%APPDATA%"),
+        ("localappdata", "%LOCALAPPDATA%"),
+        ("documents", "Windows Belgeler"),
+        ("program_files", "Program Files"),
+        ("program_files_x86", "Program Files (x86)"),
+    ]
+    for key, label in labels:
+        raw_p = paths.get(key)
+        if raw_p:
+            result["virtual_c"].append(
+                {
+                    "key": key,
+                    "label": label,
+                    "path": str(raw_p),
+                    "exists": bool(exists.get(key, False)),
+                }
+            )
+
+    for win in payload.get("dual_boot_windows") or []:
+        if not isinstance(win, dict):
+            continue
+        item = {
+            "device": str(win.get("device") or ""),
+            "label": str(win.get("label") or "Windows NTFS"),
+            "mounted": bool(win.get("mounted", False)),
+            "mountpoint": str(win.get("mountpoint") or ""),
+            "fstype": str(win.get("fstype") or "ntfs"),
+            "users": win.get("users") or [],
+        }
+        result["dual_boot"].append(item)
+    return result
+
+
+def fetch_boru_win_sidebar() -> dict[str, Any]:
+    """Query boru-win paths --json safely."""
+    win_bin = shutil.which("boru-win") or "/usr/local/bin/boru-win"
+    if not Path(win_bin).exists():
+        return {"virtual_c": [], "dual_boot": []}
+    data = run_json_cmd([win_bin, "paths", "--json"], timeout=6.0)
+    return parse_boru_win_paths(data)
+
+
+def move_to_trash_or_delete(paths: list[Path]) -> tuple[bool, str]:
+    """Move selected paths to XDG Trash when possible."""
+    trash_files = Path(os.environ.get("XDG_DATA_HOME") or (Path.home() / ".local/share")) / "Trash/files"
+    trash_info = Path(os.environ.get("XDG_DATA_HOME") or (Path.home() / ".local/share")) / "Trash/info"
+    try:
+        trash_files.mkdir(parents=True, exist_ok=True)
+        trash_info.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        return False, str(exc)
+
+    moved = 0
+    for p in paths:
+        target = trash_files / p.name
+        counter = 1
+        while target.exists():
+            target = trash_files / f"{p.stem}_{counter}{p.suffix}"
+            counter += 1
+        info_file = trash_info / f"{target.name}.trashinfo"
+        try:
+            shutil.move(str(p), str(target))
+            now_str = datetime.now().strftime("%Y-%m-%dT%H:%M:%S")
+            info_file.write_text(
+                f"[Trash Info]\nPath={p}\nDeletionDate={now_str}\n",
+                encoding="utf-8",
+            )
+            moved += 1
+        except OSError as exc:
+            return False, f"{p.name} cop kutusuna tasinamadi: {exc}"
+    return True, f"{moved} oge cop kutusuna tasindi"
+
+
+def open_file_smart(path: Path) -> None:
+    """Open file with the best native Boru OS application."""
+    ext = path.suffix.lower()
+    name_low = path.name.lower()
+    if ext in IMAGE_EXTS or ext in VIDEO_EXTS:
+        spawn_detached(["boru-kurtgozu", str(path)])
+    elif ext in ARCHIVE_EXTS or any(name_low.endswith(s) for s in (".tar.gz", ".tar.bz2", ".tar.xz", ".tar.zst")):
+        spawn_detached(["boru-archive", str(path)])
+    elif ext in TEXT_EXTS:
+        spawn_detached(["boru-pad", str(path)])
+    elif ext == ".exe":
+        spawn_detached(["boru-win", "run", str(path)])
+    elif ext == ".msi":
+        spawn_detached(["boru-win", "install", str(path)])
+    else:
+        spawn_detached(["xdg-open", str(path)])
+
+
+def launch_gui(initial_paths: list[str]) -> int:
+    ok, msg = check_gtk4_available()
+    if not ok:
+        print(f"[boru-files] Hata: {msg}", file=sys.stderr)
+        return 1
+
+    import gi  # type: ignore
+
+    gi.require_version("Gtk", "4.0")
+    from gi.repository import Gdk, Gio, GLib, Gtk, Pango  # type: ignore
+    from boru_ui.widgets import (  # noqa: E402
+        clear_container,
+        make_badge,
+        make_button,
+        make_divider,
+        make_empty_state,
+        make_error_state,
+        make_heading,
+        make_kv_row,
+        make_muted_label,
+        make_section_label,
+    )
+    from boru_ui.window import BoruApplication, BoruWindow  # noqa: E402
+
+    class TabState:
+        def __init__(self, path: Path) -> None:
+            self.current_dir: Path = path.resolve() if path.exists() else Path.home()
+            self.history: list[Path] = [self.current_dir]
+            self.history_idx: int = 0
+            self.entries: list[FileEntry] = []
+            self.filtered: list[FileEntry] = []
+            self.selected_paths: list[Path] = []
+            self.tab_btn: Gtk.Button | None = None
+
+    class FilesWindow(BoruWindow):
+        def __init__(self, app: Gtk.Application, start_dirs: list[Path]) -> None:
+            super().__init__(app, title="Klasörler", subtitle="Börü OS", width=1160, height=740)
+            self.show_hidden = False
+            self.search_query = ""
+            self.tabs: list[TabState] = []
+            self.active_idx: int = 0
+            self.clipboard_paths: list[Path] = []
+            self.clipboard_cut: bool = False
+            self.preview_open: bool = False
+            self._path_edit_mode: bool = False
+
+            self._build_ui()
+            self._bind_shortcuts()
+
+            if not start_dirs:
+                start_dirs = [Path.home()]
+            for d in start_dirs:
+                self.add_tab(d)
+            self.refresh_sidebar_win_entries()
+
+        def _build_ui(self) -> None:
+            root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+
+            # Tab strip
+            tab_bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
+            tab_bar.add_css_class("boru-toolbar")
+            self.tab_strip = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
+            self.tab_strip.set_hexpand(True)
+            tab_scroll = Gtk.ScrolledWindow()
+            tab_scroll.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.NEVER)
+            tab_scroll.set_hexpand(True)
+            tab_scroll.set_child(self.tab_strip)
+            btn_new_tab = make_button("+ Sekme", "flat", lambda _b: self.add_tab(self.current_tab().current_dir), "Yeni Sekme (Ctrl+T)")
+            tab_bar.append(tab_scroll)
+            tab_bar.append(btn_new_tab)
+            root.append(tab_bar)
+
+            # Navigation & action toolbar
+            nav_bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+            nav_bar.add_css_class("boru-toolbar")
+            self.btn_back = make_button("←", "default", lambda _b: self.go_back(), "Geri (Alt+Sol)")
+            self.btn_fwd = make_button("→", "default", lambda _b: self.go_forward(), "İleri (Alt+Sağ)")
+            self.btn_up = make_button("↑", "default", lambda _b: self.go_up(), "Üst Klasör (Alt+Yukarı)")
+            self.btn_refresh = make_button("↻", "default", lambda _b: self.reload_current(), "Yenile (F5)")
+            nav_bar.append(self.btn_back)
+            nav_bar.append(self.btn_fwd)
+            nav_bar.append(self.btn_up)
+            nav_bar.append(self.btn_refresh)
+
+            # Breadcrumb / editable path stack
+            self.path_stack = Gtk.Stack()
+            self.path_stack.set_hexpand(True)
+            self.breadcrumb_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=2)
+            bc_scroll = Gtk.ScrolledWindow()
+            bc_scroll.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.NEVER)
+            bc_scroll.set_hexpand(True)
+            bc_scroll.set_child(self.breadcrumb_box)
+            self.path_stack.add_named(bc_scroll, "crumbs")
+
+            self.path_entry = Gtk.Entry()
+            self.path_entry.set_hexpand(True)
+            self.path_entry.connect("activate", self._on_path_entry_activate)
+            self.path_stack.add_named(self.path_entry, "entry")
+            nav_bar.append(self.path_stack)
+
+            self.btn_edit_path = make_button("Yol", "flat", lambda _b: self.toggle_path_edit(), "Konum Çubuğu (Ctrl+L)")
+            self.search_entry = Gtk.Entry()
+            self.search_entry.set_placeholder_text("Klasörde ara...")
+            self.search_entry.set_width_chars(18)
+            self.search_entry.connect("changed", self._on_search_changed)
+
+            self.btn_hidden = make_button("Gizli", "flat", lambda _b: self.toggle_hidden(), "Gizli Dosyalar (Ctrl+H)")
+            self.btn_preview = make_button("Önizle", "default", lambda _b: self.toggle_quick_preview(), "Hızlı Önizleme (Space)")
+            self.btn_drop = make_button("BörüDrop", "primary", lambda _b: self.send_selection_to_drop(), "Seçimi BörüDrop'a Gönder (Ctrl+D)")
+
+            nav_bar.append(self.btn_edit_path)
+            nav_bar.append(self.search_entry)
+            nav_bar.append(self.btn_hidden)
+            nav_bar.append(self.btn_preview)
+            nav_bar.append(self.btn_drop)
+            root.append(nav_bar)
+
+            # Secondary action bar
+            act_bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+            act_bar.add_css_class("boru-toolbar")
+            act_bar.append(make_button("Yeni Klasör", "default", lambda _b: self.prompt_new_folder()))
+            act_bar.append(make_button("Yeniden Adlandır", "default", lambda _b: self.prompt_rename()))
+            act_bar.append(make_button("Kopyala", "default", lambda _b: self.copy_selection(cut=False)))
+            act_bar.append(make_button("Kes", "default", lambda _b: self.copy_selection(cut=True)))
+            act_bar.append(make_button("Yapıştır", "default", lambda _b: self.paste_clipboard()))
+            act_bar.append(make_button("Çöpe At", "danger", lambda _b: self.delete_selection()))
+            spacer = Gtk.Box()
+            spacer.set_hexpand(True)
+            act_bar.append(spacer)
+            act_bar.append(make_button("Terminal Burada", "default", lambda _b: self.open_in_terminal()))
+            root.append(act_bar)
+
+            # Main split: Sidebar | Content + Quick Preview Overlay
+            paned = Gtk.Paned(orientation=Gtk.Orientation.HORIZONTAL)
+            paned.set_vexpand(True)
+            paned.set_position(250)
+
+            side_scroll = Gtk.ScrolledWindow()
+            side_scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+            side_scroll.add_css_class("boru-sidebar")
+            self.sidebar_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+            side_scroll.set_child(self.sidebar_box)
+            paned.set_start_child(side_scroll)
+
+            # Overlay for main list + Space Quick Preview drawer
+            self.content_paned = Gtk.Paned(orientation=Gtk.Orientation.HORIZONTAL)
+            self.content_paned.set_hexpand(True)
+            self.content_paned.set_vexpand(True)
+
+            list_scroll = Gtk.ScrolledWindow()
+            list_scroll.set_hexpand(True)
+            list_scroll.set_vexpand(True)
+            self.file_listbox = Gtk.ListBox()
+            self.file_listbox.set_selection_mode(Gtk.SelectionMode.MULTIPLE)
+            self.file_listbox.set_margin_start(10)
+            self.file_listbox.set_margin_end(10)
+            self.file_listbox.set_margin_top(10)
+            self.file_listbox.set_margin_bottom(10)
+            self.file_listbox.connect("selected-rows-changed", self._on_selection_changed)
+            self.file_listbox.connect("row-activated", self._on_row_activated)
+            list_scroll.set_child(self.file_listbox)
+            self.content_paned.set_start_child(list_scroll)
+
+            # Quick Preview panel (Space)
+            self.preview_panel = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+            self.preview_panel.add_css_class("boru-card")
+            self.preview_panel.set_margin_start(6)
+            self.preview_panel.set_margin_end(10)
+            self.preview_panel.set_margin_top(10)
+            self.preview_panel.set_margin_bottom(10)
+            self.preview_panel.set_size_request(360, -1)
+            self.preview_panel.set_visible(False)
+            self.content_paned.set_end_child(self.preview_panel)
+
+            paned.set_end_child(self.content_paned)
+            root.append(paned)
+
+            self.set_body(root)
+
+            # Statusbar
+            sb = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+            self.status_lbl = Gtk.Label(label="Hazır")
+            self.status_lbl.set_xalign(0.0)
+            self.status_lbl.set_hexpand(True)
+            self.status_lbl.add_css_class("boru-mono")
+            self.sel_lbl = Gtk.Label(label="")
+            self.sel_lbl.add_css_class("boru-mono")
+            sb.append(self.status_lbl)
+            sb.append(self.sel_lbl)
+            self.set_statusbar(sb)
+
+        def _bind_shortcuts(self) -> None:
+            ctrl = Gtk.EventControllerKey()
+            ctrl.connect("key-pressed", self._on_key_pressed)
+            self.add_controller(ctrl)
+
+        def _on_key_pressed(self, _ctrl, keyval: int, _keycode: int, state: Gdk.ModifierType) -> bool:
+            is_ctrl = bool(state & Gdk.ModifierType.CONTROL_MASK)
+            is_alt = bool(state & Gdk.ModifierType.ALT_MASK)
+            is_shift = bool(state & Gdk.ModifierType.SHIFT_MASK)
+
+            if is_ctrl and is_shift and keyval in (Gdk.KEY_N, Gdk.KEY_n):
+                self.prompt_new_folder()
+                return True
+            if is_ctrl and keyval in (Gdk.KEY_t, Gdk.KEY_T):
+                self.add_tab(self.current_tab().current_dir)
+                return True
+            if is_ctrl and keyval in (Gdk.KEY_w, Gdk.KEY_W):
+                self.close_current_tab()
+                return True
+            if is_ctrl and keyval in (Gdk.KEY_l, Gdk.KEY_L):
+                self.toggle_path_edit(force=True)
+                return True
+            if is_ctrl and keyval in (Gdk.KEY_h, Gdk.KEY_H):
+                self.toggle_hidden()
+                return True
+            if is_ctrl and keyval in (Gdk.KEY_d, Gdk.KEY_D):
+                self.send_selection_to_drop()
+                return True
+            if is_ctrl and keyval in (Gdk.KEY_c, Gdk.KEY_C):
+                self.copy_selection(cut=False)
+                return True
+            if is_ctrl and keyval in (Gdk.KEY_x, Gdk.KEY_X):
+                self.copy_selection(cut=True)
+                return True
+            if is_ctrl and keyval in (Gdk.KEY_v, Gdk.KEY_V):
+                self.paste_clipboard()
+                return True
+            if is_alt and keyval == Gdk.KEY_Left:
+                self.go_back()
+                return True
+            if is_alt and keyval == Gdk.KEY_Right:
+                self.go_forward()
+                return True
+            if is_alt and keyval == Gdk.KEY_Up:
+                self.go_up()
+                return True
+            if keyval == Gdk.KEY_F5:
+                self.reload_current()
+                return True
+            if keyval == Gdk.KEY_F2:
+                self.prompt_rename()
+                return True
+            if keyval == Gdk.KEY_Delete:
+                self.delete_selection()
+                return True
+            if keyval == Gdk.KEY_Escape:
+                if self.preview_open:
+                    self.toggle_quick_preview(force=False)
+                    return True
+                if self._path_edit_mode:
+                    self.toggle_path_edit(force=False)
+                    return True
+            if keyval == Gdk.KEY_space:
+                focus = self.get_focus()
+                if not isinstance(focus, (Gtk.Entry, Gtk.TextView)):
+                    self.toggle_quick_preview()
+                    return True
+            return False
+
+        def current_tab(self) -> TabState:
+            return self.tabs[self.active_idx]
+
+        def add_tab(self, path: Path) -> None:
+            tab = TabState(path)
+            self.tabs.append(tab)
+            self.active_idx = len(self.tabs) - 1
+            self._rebuild_tab_strip()
+            self.load_directory(tab.current_dir, push_history=False)
+
+        def close_current_tab(self) -> None:
+            if len(self.tabs) <= 1:
+                self.close()
+                return
+            self.tabs.pop(self.active_idx)
+            if self.active_idx >= len(self.tabs):
+                self.active_idx = len(self.tabs) - 1
+            self._rebuild_tab_strip()
+            self.load_directory(self.current_tab().current_dir, push_history=False)
+
+        def switch_tab(self, idx: int) -> None:
+            if 0 <= idx < len(self.tabs):
+                self.active_idx = idx
+                self._rebuild_tab_strip()
+                self.load_directory(self.current_tab().current_dir, push_history=False)
+
+        def _rebuild_tab_strip(self) -> None:
+            clear_container(self.tab_strip)
+            for idx, t in enumerate(self.tabs):
+                box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
+                lbl = t.current_dir.name or "/"
+                btn = Gtk.Button(label=lbl)
+                btn.add_css_class("boru-tab")
+                if idx == self.active_idx:
+                    btn.add_css_class("boru-tab-active")
+                btn.connect("clicked", lambda _b, i=idx: self.switch_tab(i))
+                box.append(btn)
+                if len(self.tabs) > 1:
+                    xbtn = Gtk.Button(label="×")
+                    xbtn.add_css_class("boru-btn-flat")
+                    xbtn.connect("clicked", lambda _b, i=idx: self._close_tab_at(i))
+                    box.append(xbtn)
+                self.tab_strip.append(box)
+
+        def _close_tab_at(self, idx: int) -> None:
+            if len(self.tabs) <= 1:
+                return
+            self.tabs.pop(idx)
+            if self.active_idx >= len(self.tabs):
+                self.active_idx = len(self.tabs) - 1
+            self._rebuild_tab_strip()
+            self.load_directory(self.current_tab().current_dir, push_history=False)
+
+        def refresh_sidebar_win_entries(self) -> None:
+            clear_container(self.sidebar_box)
+            self.sidebar_box.append(make_section_label("Konumlar"))
+
+            home = Path.home()
+            places = [
+                ("Başlangıç", home),
+                ("BörüDrop", home / "BoruDrop"),
+                ("Masaüstü", home / "Desktop"),
+                ("Belgeler", home / "Documents"),
+                ("İndirilenler", home / "Downloads"),
+                ("Resimler", home / "Pictures"),
+                ("Videolar", home / "Videos"),
+                ("Sistem Kökü (/)", Path("/")),
+            ]
+            for label, target in places:
+                if target.exists() or label in ("Başlangıç", "BörüDrop", "Sistem Kökü (/)"):
+                    b = make_button(label, "flat", lambda _b, p=target: self.navigate_to(p))
+                    b.set_halign(Gtk.Align.FILL)
+                    child_lbl = b.get_child()
+                    if isinstance(child_lbl, Gtk.Label):
+                        child_lbl.set_xalign(0.0)
+                    b.add_css_class("boru-nav-item")
+                    self.sidebar_box.append(b)
+
+            self.sidebar_box.append(make_divider())
+            win_hdr = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+            win_hdr.append(make_section_label("Sanal C:\\"))
+            sp = Gtk.Box()
+            sp.set_hexpand(True)
+            win_hdr.append(sp)
+            win_hdr.append(make_button("↻", "flat", lambda _b: self.refresh_sidebar_win_entries(), "BörüWin yollarını yenile"))
+            self.sidebar_box.append(win_hdr)
+
+            win_data = fetch_boru_win_sidebar()
+            if not win_data["virtual_c"]:
+                self.sidebar_box.append(make_muted_label("BörüWin yolu algılanmadı."))
+            else:
+                for item in win_data["virtual_c"]:
+                    suffix = "" if item["exists"] else " (boş)"
+                    b = make_button(
+                        f"{item['label']}{suffix}",
+                        "flat",
+                        lambda _b, p=Path(item["path"]), lbl=item["label"]: self._open_virtual_c_path(p, lbl),
+                        item["path"],
+                    )
+                    b.add_css_class("boru-nav-item")
+                    child_lbl = b.get_child()
+                    if isinstance(child_lbl, Gtk.Label):
+                        child_lbl.set_xalign(0.0)
+                    self.sidebar_box.append(b)
+
+            self.sidebar_box.append(make_divider())
+            self.sidebar_box.append(make_section_label("Dual-Boot Windows"))
+            if not win_data["dual_boot"]:
+                self.sidebar_box.append(make_muted_label("Bağlı veya algılanan NTFS bölümü yok."))
+            else:
+                for part in win_data["dual_boot"]:
+                    if part["mounted"] and part["mountpoint"]:
+                        b = make_button(
+                            f"{part['label']} ({Path(part['device']).name})",
+                            "flat",
+                            lambda _b, mp=Path(part["mountpoint"]): self.navigate_to(mp),
+                            part["mountpoint"],
+                        )
+                        b.add_css_class("boru-nav-item")
+                        self.sidebar_box.append(b)
+                        for u in part["users"]:
+                            for uk, ulbl in (("documents", "Belgeler"), ("appdata", "AppData")):
+                                upath = u.get(uk)
+                                if upath:
+                                    ub = make_button(
+                                        f"  ↳ {u.get('name', 'User')}: {ulbl}",
+                                        "flat",
+                                        lambda _b, p=Path(upath): self.navigate_to(p),
+                                        upath,
+                                    )
+                                    ub.add_css_class("boru-nav-item")
+                                    self.sidebar_box.append(ub)
+                    else:
+                        row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
+                        lbl = Gtk.Label(label=f"{part['label']} ({Path(part['device']).name})")
+                        lbl.set_xalign(0.0)
+                        lbl.set_hexpand(True)
+                        lbl.add_css_class("boru-caption")
+                        mnt_btn = make_button(
+                            "Bağla",
+                            "ok",
+                            lambda _b, dev=part["device"]: self._mount_dual_boot(dev),
+                        )
+                        row.append(lbl)
+                        row.append(mnt_btn)
+                        self.sidebar_box.append(row)
+
+        def _open_virtual_c_path(self, path: Path, label: str) -> None:
+            if path.is_dir():
+                self.navigate_to(path)
+                return
+            for parent in path.parents:
+                if parent.is_dir():
+                    self.show_toast(f"{label} henüz oluşturulmadı; üst klasör açıldı.", "warn")
+                    self.navigate_to(parent)
+                    return
+            self.show_toast(f"{label} henüz oluşturulmamış.", "warn")
+
+        def _mount_dual_boot(self, device: str) -> None:
+            data = run_json_cmd(["boru-win", "mount-windows", "--device", device, "--json"], timeout=15.0)
+            if isinstance(data, dict) and data.get("ok"):
+                self.show_toast(f"Windows bölümü bağlandı: {data.get('mountpoint')}", "ok")
+                self.refresh_sidebar_win_entries()
+                mp = data.get("mountpoint")
+                if mp:
+                    self.navigate_to(Path(mp))
+            else:
+                err = (data or {}).get("error") if isinstance(data, dict) else "Bağlama başarısız (yetki gerekebilir)."
+                self.show_toast(str(err), "danger")
+
+        def navigate_to(self, path: Path) -> None:
+            if not path.is_dir():
+                self.show_toast(f"Klasör bulunamadı: {path}", "danger")
+                return
+            self.load_directory(path, push_history=True)
+
+        def load_directory(self, directory: Path, push_history: bool = True) -> None:
+            tab = self.current_tab()
+            resolved = directory.resolve()
+            if push_history and (not tab.history or tab.history[tab.history_idx] != resolved):
+                tab.history = tab.history[: tab.history_idx + 1]
+                tab.history.append(resolved)
+                tab.history_idx = len(tab.history) - 1
+            tab.current_dir = resolved
+            tab.selected_paths = []
+            self._rebuild_tab_strip()
+            self._rebuild_breadcrumbs()
+            self.path_entry.set_text(str(resolved))
+            self.set_header_title("Klasörler", str(resolved))
+
+            entries, err = list_directory_entries(resolved, show_hidden=self.show_hidden)
+            clear_container(self.file_listbox)
+            if err is not None:
+                tab.entries = []
+                tab.filtered = []
+                self.file_listbox.append(make_error_state("Klasör Okunamadı", err))
+                self.status_lbl.set_label(f"Hata: {err}")
+                return
+
+            tab.entries = entries
+            self._apply_filter_and_render()
+
+        def _apply_filter_and_render(self) -> None:
+            tab = self.current_tab()
+            q = self.search_query.strip().lower()
+            tab.filtered = [e for e in tab.entries if not q or q in e.name.lower()]
+
+            clear_container(self.file_listbox)
+            if not tab.filtered:
+                self.file_listbox.append(
+                    make_empty_state(
+                        "Klasör Boş" if not q else "Eşleşme Yok",
+                        "Bu konumda gösterilecek dosya veya klasör bulunamadı.",
+                    )
+                )
+            else:
+                for entry in tab.filtered:
+                    row_widget = self._make_entry_row(entry)
+                    self.file_listbox.append(row_widget)
+
+            dir_cnt = sum(1 for e in tab.filtered if e.is_dir)
+            file_cnt = len(tab.filtered) - dir_cnt
+            total_sz = sum(e.size for e in tab.filtered if not e.is_dir)
+            self.status_lbl.set_label(f"{dir_cnt} klasör, {file_cnt} dosya • {format_bytes(total_sz)}")
+            self.sel_lbl.set_label("")
+            self.btn_back.set_sensitive(tab.history_idx > 0)
+            self.btn_fwd.set_sensitive(tab.history_idx < len(tab.history) - 1)
+
+        def _make_entry_row(self, entry: FileEntry) -> Gtk.ListBoxRow:
+            row = Gtk.ListBoxRow()
+            row._entry = entry  # type: ignore[attr-defined]
+            box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+
+            kind_lbl = Gtk.Label(label="KLASÖR" if entry.is_dir else (entry.path.suffix.lstrip(".").upper()[:6] or "DOSYA"))
+            kind_lbl.add_css_class("boru-badge")
+            if entry.is_dir:
+                kind_lbl.add_css_class("boru-badge-info")
+            kind_lbl.set_size_request(62, -1)
+
+            name_lbl = Gtk.Label(label=entry.name + (" ↗" if entry.is_symlink else ""))
+            name_lbl.set_xalign(0.0)
+            name_lbl.set_hexpand(True)
+            name_lbl.set_ellipsize(Pango.EllipsizeMode.END)
+            if entry.is_dir:
+                name_lbl.add_css_class("boru-heading")
+
+            sz_lbl = Gtk.Label(label="—" if entry.is_dir else format_bytes(entry.size))
+            sz_lbl.add_css_class("boru-mono")
+            sz_lbl.add_css_class("boru-muted")
+            sz_lbl.set_xalign(1.0)
+            sz_lbl.set_size_request(86, -1)
+
+            dt_str = datetime.fromtimestamp(entry.mtime).strftime("%Y-%m-%d %H:%M") if entry.mtime else ""
+            dt_lbl = Gtk.Label(label=dt_str)
+            dt_lbl.add_css_class("boru-mono")
+            dt_lbl.add_css_class("boru-caption")
+            dt_lbl.set_size_request(130, -1)
+
+            box.append(kind_lbl)
+            box.append(name_lbl)
+            box.append(sz_lbl)
+            box.append(dt_lbl)
+            row.set_child(box)
+            return row
+
+        def _rebuild_breadcrumbs(self) -> None:
+            clear_container(self.breadcrumb_box)
+            cur = self.current_tab().current_dir
+            parts = list(cur.parts)
+            accum = Path("/")
+            for idx, part in enumerate(parts):
+                accum = Path("/") if idx == 0 else accum / part
+                target = accum
+                btn = make_button("/" if idx == 0 else part, "flat", lambda _b, p=target: self.navigate_to(p))
+                self.breadcrumb_box.append(btn)
+                if idx < len(parts) - 1:
+                    sep = Gtk.Label(label="›")
+                    sep.add_css_class("boru-muted")
+                    self.breadcrumb_box.append(sep)
+
+        def toggle_path_edit(self, force: bool | None = None) -> None:
+            self._path_edit_mode = (not self._path_edit_mode) if force is None else force
+            if self._path_edit_mode:
+                self.path_entry.set_text(str(self.current_tab().current_dir))
+                self.path_stack.set_visible_child_name("entry")
+                self.path_entry.grab_focus()
+                self.path_entry.select_region(0, -1)
+            else:
+                self.path_stack.set_visible_child_name("crumbs")
+
+        def _on_path_entry_activate(self, entry: Gtk.Entry) -> None:
+            raw = entry.get_text().strip()
+            p = Path(os.path.expanduser(raw))
+            self.toggle_path_edit(force=False)
+            if p.is_dir():
+                self.navigate_to(p)
+            elif p.is_file():
+                self.navigate_to(p.parent)
+                open_file_smart(p)
+            else:
+                self.show_toast(f"Yol bulunamadı: {raw}", "danger")
+
+        def _on_search_changed(self, entry: Gtk.Entry) -> None:
+            self.search_query = entry.get_text()
+            self._apply_filter_and_render()
+
+        def go_back(self) -> None:
+            tab = self.current_tab()
+            if tab.history_idx > 0:
+                tab.history_idx -= 1
+                self.load_directory(tab.history[tab.history_idx], push_history=False)
+
+        def go_forward(self) -> None:
+            tab = self.current_tab()
+            if tab.history_idx < len(tab.history) - 1:
+                tab.history_idx += 1
+                self.load_directory(tab.history[tab.history_idx], push_history=False)
+
+        def go_up(self) -> None:
+            cur = self.current_tab().current_dir
+            if cur.parent != cur:
+                self.navigate_to(cur.parent)
+
+        def reload_current(self) -> None:
+            self.load_directory(self.current_tab().current_dir, push_history=False)
+
+        def toggle_hidden(self) -> None:
+            self.show_hidden = not self.show_hidden
+            self.btn_hidden.set_label("Gizli (Açık)" if self.show_hidden else "Gizli")
+            self.reload_current()
+
+        def _selected_entries(self) -> list[FileEntry]:
+            out: list[FileEntry] = []
+            for row in self.file_listbox.get_selected_rows():
+                entry = getattr(row, "_entry", None)
+                if isinstance(entry, FileEntry):
+                    out.append(entry)
+            return out
+
+        def _on_selection_changed(self, _lb: Gtk.ListBox) -> None:
+            sel = self._selected_entries()
+            self.current_tab().selected_paths = [e.path for e in sel]
+            if sel:
+                sz = sum(e.size for e in sel if not e.is_dir)
+                self.sel_lbl.set_label(f"Seçili: {len(sel)} ({format_bytes(sz)})")
+            else:
+                self.sel_lbl.set_label("")
+            if self.preview_open:
+                self._render_quick_preview()
+
+        def _on_row_activated(self, _lb: Gtk.ListBox, row: Gtk.ListBoxRow) -> None:
+            entry = getattr(row, "_entry", None)
+            if not isinstance(entry, FileEntry):
+                return
+            if entry.is_dir:
+                self.navigate_to(entry.path)
+            else:
+                open_file_smart(entry.path)
+
+        def toggle_quick_preview(self, force: bool | None = None) -> None:
+            self.preview_open = (not self.preview_open) if force is None else force
+            self.preview_panel.set_visible(self.preview_open)
+            if self.preview_open:
+                self._render_quick_preview()
+
+        def _render_quick_preview(self) -> None:
+            clear_container(self.preview_panel)
+            hdr = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+            hdr.append(make_section_label("Space Hızlı Önizleme"))
+            sp = Gtk.Box()
+            sp.set_hexpand(True)
+            hdr.append(sp)
+            hdr.append(make_button("×", "flat", lambda _b: self.toggle_quick_preview(force=False)))
+            self.preview_panel.append(hdr)
+
+            sel = self._selected_entries()
+            if not sel:
+                self.preview_panel.append(make_empty_state("Öğe Seçin", "Önizlemek için listeden bir dosya seçip Space tuşuna basın."))
+                return
+
+            target = sel[0].path
+            self.preview_panel.append(make_heading(target.name))
+            kind = detect_preview_kind(target)
+            self.preview_panel.append(make_badge(kind.upper(), "info"))
+
+            if kind == "image":
+                pic = Gtk.Picture.new_for_filename(str(target))
+                pic.set_can_shrink(True)
+                pic.set_vexpand(True)
+                pic.set_content_fit(Gtk.ContentFit.CONTAIN)
+                self.preview_panel.append(pic)
+                try:
+                    self.preview_panel.append(make_kv_row("Boyut", format_bytes(target.stat().st_size)))
+                except OSError:
+                    pass
+            elif kind == "text":
+                try:
+                    raw = target.read_bytes()[:65536]
+                    txt = raw.decode("utf-8", errors="replace")
+                except OSError as exc:
+                    txt = f"Okunamadı: {exc}"
+                tv = Gtk.TextView()
+                tv.set_editable(False)
+                tv.set_monospace(True)
+                tv.add_css_class("boru-mono")
+                tv.get_buffer().set_text(txt)
+                sc = Gtk.ScrolledWindow()
+                sc.set_vexpand(True)
+                sc.set_child(tv)
+                self.preview_panel.append(sc)
+            elif kind == "archive":
+                lines = read_archive_preview_lines(target)
+                tv = Gtk.TextView()
+                tv.set_editable(False)
+                tv.set_monospace(True)
+                tv.get_buffer().set_text("\n".join(lines))
+                sc = Gtk.ScrolledWindow()
+                sc.set_vexpand(True)
+                sc.set_child(tv)
+                self.preview_panel.append(sc)
+            elif kind in ("video", "audio"):
+                info = run_json_cmd(
+                    ["ffprobe", "-v", "quiet", "-print_format", "json", "-show_format", "-show_streams", str(target)],
+                    timeout=5.0,
+                )
+                if isinstance(info, dict):
+                    fmt = info.get("format") or {}
+                    if fmt.get("duration"):
+                        self.preview_panel.append(make_kv_row("Süre", f"{float(fmt['duration']):.1f} sn"))
+                    if fmt.get("size"):
+                        self.preview_panel.append(make_kv_row("Boyut", format_bytes(int(fmt["size"]))))
+                    for st in info.get("streams") or []:
+                        if st.get("codec_type") == "video":
+                            self.preview_panel.append(make_kv_row("Çözünürlük", f"{st.get('width')}×{st.get('height')}"))
+                            self.preview_panel.append(make_kv_row("Codec", str(st.get("codec_name", ""))))
+                            break
+                self.preview_panel.append(make_button("KurtGözü'nde Aç", "primary", lambda _b, p=target: open_file_smart(p)))
+            elif kind == "directory":
+                sub_entries, err = list_directory_entries(target, show_hidden=self.show_hidden)
+                if err:
+                    self.preview_panel.append(make_error_state("Okunamadı", err))
+                else:
+                    self.preview_panel.append(make_kv_row("Öğe Sayısı", str(len(sub_entries))))
+                    self.preview_panel.append(make_button("Klasöre Gir", "primary", lambda _b, p=target: self.navigate_to(p)))
+            else:
+                try:
+                    st = target.stat()
+                    self.preview_panel.append(make_kv_row("Boyut", format_bytes(st.st_size)))
+                except OSError:
+                    pass
+                self.preview_panel.append(make_muted_label("İkili dosya (doğrudan metin önizlemesi yok)."))
+
+            act = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+            act.append(make_button("Aç", "default", lambda _b, p=target: open_file_smart(p)))
+            act.append(make_button("BörüDrop'a Gönder", "primary", lambda _b, p=target: self._send_paths([p])))
+            self.preview_panel.append(act)
+
+        def _send_paths(self, paths: list[Path]) -> None:
+            ok_send, msg = send_to_borudrop(paths=paths, source="boru-files")
+            self.show_toast(msg, "ok" if ok_send else "danger")
+
+        def send_selection_to_drop(self) -> None:
+            sel = self._selected_entries()
+            if not sel:
+                self.show_toast("BörüDrop'a göndermek için dosya/klasör seçin.", "warn")
+                return
+            self._send_paths([e.path for e in sel])
+
+        def copy_selection(self, cut: bool = False) -> None:
+            sel = self._selected_entries()
+            if not sel:
+                return
+            self.clipboard_paths = [e.path for e in sel]
+            self.clipboard_cut = cut
+            copy_to_clipboard("\n".join(str(p) for p in self.clipboard_paths))
+            verb = "kesildi" if cut else "kopyalandı"
+            self.show_toast(f"{len(self.clipboard_paths)} öğe {verb}.", "info")
+
+        def paste_clipboard(self) -> None:
+            if not self.clipboard_paths:
+                self.show_toast("Yapıştırılacak dosya yok.", "warn")
+                return
+            dest_dir = self.current_tab().current_dir
+            for src in self.clipboard_paths:
+                if not src.exists():
+                    continue
+                target = dest_dir / src.name
+                idx = 1
+                while target.exists():
+                    target = dest_dir / f"{src.stem}_kopya{idx}{src.suffix}"
+                    idx += 1
+                try:
+                    if self.clipboard_cut:
+                        shutil.move(str(src), str(target))
+                    elif src.is_dir():
+                        shutil.copytree(src, target)
+                    else:
+                        shutil.copy2(src, target)
+                except OSError as exc:
+                    self.show_toast(f"İşlem hatası: {exc}", "danger")
+                    return
+            if self.clipboard_cut:
+                self.clipboard_paths = []
+                self.clipboard_cut = False
+            self.reload_current()
+            self.show_toast("Yapıştırma tamamlandı.", "ok")
+
+        def delete_selection(self) -> None:
+            sel = self._selected_entries()
+            if not sel:
+                return
+            ok_del, msg = move_to_trash_or_delete([e.path for e in sel])
+            self.show_toast(msg, "ok" if ok_del else "danger")
+            self.reload_current()
+
+        def open_in_terminal(self) -> None:
+            cur = str(self.current_tab().current_dir)
+            ok_sp, _ = spawn_detached(["boru-terminal", "--cwd", cur], cwd=cur)
+            if not ok_sp:
+                spawn_detached(["foot", "--working-directory", cur], cwd=cur)
+
+        def prompt_new_folder(self) -> None:
+            self._prompt_input("Yeni Klasör", "Klasör adı:", "", self._do_create_folder)
+
+        def _do_create_folder(self, name: str) -> None:
+            clean = name.strip()
+            if not clean or "/" in clean:
+                self.show_toast("Geçersiz klasör adı.", "danger")
+                return
+            target = self.current_tab().current_dir / clean
+            try:
+                target.mkdir(parents=False, exist_ok=False)
+                self.reload_current()
+                self.show_toast(f"Klasör oluşturuldu: {clean}", "ok")
+            except OSError as exc:
+                self.show_toast(f"Oluşturulamadı: {exc}", "danger")
+
+        def prompt_rename(self) -> None:
+            sel = self._selected_entries()
+            if len(sel) != 1:
+                self.show_toast("Yeniden adlandırmak için tek öğe seçin.", "warn")
+                return
+            old_path = sel[0].path
+            self._prompt_input("Yeniden Adlandır", "Yeni ad:", old_path.name, lambda new_n: self._do_rename(old_path, new_n))
+
+        def _do_rename(self, old_path: Path, new_name: str) -> None:
+            clean = new_name.strip()
+            if not clean or "/" in clean:
+                self.show_toast("Geçersiz dosya adı.", "danger")
+                return
+            try:
+                old_path.rename(old_path.with_name(clean))
+                self.reload_current()
+                self.show_toast(f"Ad değiştirildi: {clean}", "ok")
+            except OSError as exc:
+                self.show_toast(f"Ad değiştirilemedi: {exc}", "danger")
+
+        def _prompt_input(self, title: str, label: str, initial: str, on_submit) -> None:
+            dlg = BoruWindow(self.get_application(), title=title, width=420, height=160, resizable=False)
+            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+            box.set_margin_start(14)
+            box.set_margin_end(14)
+            box.set_margin_top(14)
+            box.set_margin_bottom(14)
+            box.append(make_section_label(label))
+            ent = Gtk.Entry()
+            ent.set_text(initial)
+            box.append(ent)
+
+            btns = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+            btns.set_halign(Gtk.Align.END)
+            btns.append(make_button("İptal", "default", lambda _b: dlg.close()))
+
+            def _accept(*_a) -> None:
+                val = ent.get_text()
+                dlg.close()
+                on_submit(val)
+
+            ent.connect("activate", _accept)
+            btns.append(make_button("Tamam", "primary", _accept))
+            box.append(btns)
+            dlg.set_body(box)
+            dlg.present()
+            ent.grab_focus()
+
+    app = BoruApplication("files")
+
+    def _on_activate(_app: Gtk.Application) -> None:
+        dirs: list[Path] = []
+        for raw in initial_paths:
+            p = Path(os.path.expanduser(raw))
+            dirs.append(p if p.is_dir() else p.parent)
+        win = FilesWindow(app, dirs)
+        win.present()
+
+    app.connect("activate", _on_activate)
+    return int(app.run([]))
+
+
+def run_self_check() -> int:
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        (root / "notes.md").write_text("# Baslik\nMerhaba\n", encoding="utf-8")
+        (root / "pic.png").write_bytes(b"\x89PNG\r\n\x1a\n")
+        (root / ".hidden").write_text("x", encoding="utf-8")
+        sub = root / "klasor"
+        sub.mkdir()
+        entries, err = list_directory_entries(root, show_hidden=False)
+        assert err is None and len(entries) == 3
+        assert entries[0].is_dir and entries[0].name == "klasor"
+        assert detect_preview_kind(root / "notes.md") == "text"
+        assert detect_preview_kind(root / "pic.png") == "image"
+        assert detect_preview_kind(sub) == "directory"
+
+        zpath = root / "test.zip"
+        with zipfile.ZipFile(zpath, "w") as zf:
+            zf.writestr("ic/dosya.txt", "selam")
+        assert detect_preview_kind(zpath) == "archive"
+        assert any("ic/dosya.txt" in line for line in read_archive_preview_lines(zpath))
+
+    parsed = parse_boru_win_paths(
+        {
+            "virtual_c": {
+                "paths": {"drive_c": "/var/lib/boru-win/prefixes/default/drive_c", "appdata": "/tmp/appdata"},
+                "exists": {"drive_c": True, "appdata": False},
+            },
+            "dual_boot_windows": [{"device": "/dev/nvme0n1p3", "label": "Windows", "mounted": False}],
+        }
+    )
+    assert len(parsed["virtual_c"]) == 2
+    assert len(parsed["dual_boot"]) == 1
+    print("[boru-files] self-check OK")
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(prog="boru-files", description="Börü OS Klasörler (GTK4 Dosya Yöneticisi)")
+    p.add_argument("paths", nargs="*", help="Başlangıç klasör yolları")
+    p.add_argument("--check", action="store_true", help="GTK4 başlatmadan duman testi çalıştır")
+    p.add_argument("--win-json", action="store_true", help="Sanal C:\\ ve Dual-Boot Windows haritasını JSON yazdır")
+    return p
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv if argv is not None else sys.argv[1:])
+    if args.check:
+        return run_self_check()
+    if args.win_json:
+        print(json.dumps(fetch_boru_win_sidebar(), indent=2, ensure_ascii=False))
+        return 0
+    return launch_gui(args.paths)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

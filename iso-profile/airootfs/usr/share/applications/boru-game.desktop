@@ -1,0 +1,10 @@
+[Desktop Entry]
+Name=BörüGame
+Comment=Minimal FPS/GPU/CPU Köşe HUD, FSR ve Otomatik Turbo Oyun Profilleri
+Exec=/usr/local/bin/boru-game
+Icon=applications-games
+Terminal=false
+Type=Application
+Categories=Game;Utility;
+StartupWMClass=org.boruos.game
+Keywords=game;oyun;fps;mangohud;hud;fsr;turbo;

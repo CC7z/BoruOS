@@ -1,0 +1,445 @@
+#!/usr/bin/env python3
+"""boru-game - BörüGame: Minimal Köşe FPS/GPU/CPU HUD, Oyun Profilleri, FSR ve Otomatik Turbo."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import shlex
+import subprocess
+import sys
+import tempfile
+import uuid
+from pathlib import Path
+from typing import Any
+
+_LIB_CANDIDATES = [
+    str(Path(__file__).resolve().parent.parent.parent / "lib" / "boru-os"),
+    "/usr/lib/boru-os",
+]
+for _cand in _LIB_CANDIDATES:
+    if Path(_cand).is_dir() and _cand not in sys.path:
+        sys.path.insert(0, _cand)
+
+from boru_ui.helpers import check_gtk4_available, copy_to_clipboard, run_cmd, run_json_cmd  # noqa: E402
+
+DEFAULT_SYSTEM_MANGOHUD = Path("/etc/boru-os/mangohud/MangoHud.conf")
+
+
+def user_mangohud_path() -> Path:
+    return Path(os.environ.get("XDG_CONFIG_HOME") or (Path.home() / ".config")) / "MangoHud" / "MangoHud.conf"
+
+
+def game_profiles_path() -> Path:
+    env = os.environ.get("BORU_GAME_PROFILES", "").strip()
+    if env:
+        return Path(env)
+    return Path(os.environ.get("XDG_CONFIG_HOME") or (Path.home() / ".config")) / "boru-os" / "game-profiles.json"
+
+
+def load_hud_settings(conf_path: Path | None = None) -> dict[str, Any]:
+    fp = conf_path or user_mangohud_path()
+    if not fp.is_file():
+        fp = DEFAULT_SYSTEM_MANGOHUD
+    cfg: dict[str, Any] = {
+        "enabled": True,
+        "position": "top-left",
+        "font_size": 16,
+        "opacity": 0.82,
+        "toggle_key": "Shift_R+F12",
+    }
+    if fp.is_file():
+        for line in fp.read_text(encoding="utf-8", errors="replace").splitlines():
+            s = line.strip()
+            if s == "no_display":
+                cfg["enabled"] = False
+            elif s.startswith("position="):
+                cfg["position"] = s.split("=", 1)[1].strip()
+            elif s.startswith("font_size="):
+                try:
+                    cfg["font_size"] = int(s.split("=", 1)[1].strip())
+                except ValueError:
+                    pass
+            elif s.startswith("background_alpha="):
+                try:
+                    cfg["opacity"] = float(s.split("=", 1)[1].strip())
+                except ValueError:
+                    pass
+            elif s.startswith("toggle_hud="):
+                cfg["toggle_key"] = s.split("=", 1)[1].strip()
+    return cfg
+
+
+def render_mangohud_conf(cfg: dict[str, Any], fps_limit: int = 0) -> str:
+    """Render minimal horizontal FPS / GPU:% / CPU:% MangoHud.conf."""
+    pos = str(cfg.get("position") or "top-left")
+    fsz = max(12, min(28, int(cfg.get("font_size") or 16)))
+    alpha = max(0.0, min(1.0, float(cfg.get("opacity", 0.82))))
+    toggle = str(cfg.get("toggle_key") or "Shift_R+F12")
+    lines = [
+        "# BörüGame Minimal Yatay Köşe HUD",
+        "legacy_layout=0",
+        "horizontal",
+        "horizontal_stretch=0",
+        "hud_no_margin",
+        f"position={pos}",
+        "offset_x=10",
+        "offset_y=10",
+        "round_corners=0",
+        f"font_size={fsz}",
+        f"background_alpha={alpha:.2f}",
+        "background_color=2B3033",
+        "text_color=F2E6D8",
+        "fps_color=F2E6D8",
+        "gpu_color=7FB39E",
+        "cpu_color=88AEC7",
+        "frametime=0",
+        "fps",
+        "gpu_stats",
+        "gpu_text=GPU",
+        "cpu_stats",
+        "cpu_text=CPU",
+        "no_small_font",
+        f"toggle_hud={toggle}",
+    ]
+    if not cfg.get("enabled", True):
+        lines.append("no_display")
+    if fps_limit > 0:
+        lines.append(f"fps_limit={int(fps_limit)}")
+    return "\n".join(lines) + "\n"
+
+
+def save_hud_settings(cfg: dict[str, Any], conf_path: Path | None = None) -> Path:
+    fp = conf_path or user_mangohud_path()
+    fp.parent.mkdir(parents=True, exist_ok=True)
+    fp.write_text(render_mangohud_conf(cfg), encoding="utf-8")
+    return fp
+
+
+def load_game_profiles(path: Path | None = None) -> list[dict[str, Any]]:
+    fp = path or game_profiles_path()
+    if fp.is_file():
+        try:
+            data = json.loads(fp.read_text(encoding="utf-8"))
+            if isinstance(data, list):
+                return [x for x in data if isinstance(x, dict)]
+        except (OSError, json.JSONDecodeError):
+            pass
+    return []
+
+
+def save_game_profiles(items: list[dict[str, Any]], path: Path | None = None) -> None:
+    fp = path or game_profiles_path()
+    fp.parent.mkdir(parents=True, exist_ok=True)
+    fp.write_text(json.dumps(items, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+
+
+def build_game_launch_env(profile: dict[str, Any], hud_cfg: dict[str, Any]) -> tuple[dict[str, str], list[str]]:
+    """Build environment variables and MangoHud wrapper for launching a game."""
+    env = dict(os.environ)
+    fps_limit = int(profile.get("fps_limit") or 0)
+    if profile.get("fsr_enabled"):
+        env["WINE_FULLSCREEN_FSR"] = "1"
+        env["WINE_FULLSCREEN_FSR_STRENGTH"] = str(int(profile.get("fsr_strength", 2)))
+    if fps_limit > 0:
+        env["DXVK_FRAME_RATE"] = str(fps_limit)
+    extra_env = str(profile.get("extra_env") or "").strip()
+    if extra_env:
+        for tok in shlex.split(extra_env):
+            if "=" in tok:
+                k, v = tok.split("=", 1)
+                env[k] = v
+
+    wrapper: list[str] = []
+    if profile.get("mangohud", True) and hud_cfg.get("enabled", True):
+        env["MANGOHUD"] = "1"
+        env["MANGOHUD_CONFIG"] = render_mangohud_conf(hud_cfg, fps_limit=fps_limit).replace("\n", ",")
+        wrapper.append("mangohud")
+    return env, wrapper
+
+
+def cmd_launch(profile_key: str, cmd_args: list[str]) -> int:
+    profiles = load_game_profiles()
+    prof = next((p for p in profiles if p.get("id") == profile_key or p.get("name") == profile_key), None)
+    if prof is None:
+        prof = {"name": profile_key, "command": "", "fps_limit": 0, "fsr_enabled": False, "auto_turbo": True, "mangohud": True}
+
+    raw_cmd = list(cmd_args) if cmd_args else shlex.split(str(prof.get("command") or ""))
+    if not raw_cmd:
+        print("[boru-game] Hata: Çalıştırılacak oyun komutu belirtilmedi.", file=sys.stderr)
+        return 2
+
+    prev_profile = None
+    if prof.get("auto_turbo", True):
+        st = run_json_cmd(["boru-power", "status", "--json"], timeout=3.0)
+        if isinstance(st, dict):
+            prev_profile = st.get("profile")
+        run_cmd(["boru-power", "set", "turbo"], timeout=4.0)
+
+    hud_cfg = load_hud_settings()
+    env, wrapper = build_game_launch_env(prof, hud_cfg)
+    final_cmd = [*wrapper, *raw_cmd] if wrapper else raw_cmd
+
+    try:
+        proc = subprocess.run(final_cmd, env=env, check=False)
+        return int(proc.returncode)
+    finally:
+        if prof.get("auto_turbo", True) and prev_profile and prev_profile != "turbo":
+            run_cmd(["boru-power", "set", str(prev_profile)], timeout=4.0)
+
+
+def launch_gui() -> int:
+    ok, msg = check_gtk4_available()
+    if not ok:
+        print(f"[boru-game] Hata: {msg}", file=sys.stderr)
+        return 1
+
+    import gi  # type: ignore
+
+    gi.require_version("Gtk", "4.0")
+    from gi.repository import Gtk  # type: ignore
+    from boru_ui.widgets import (  # noqa: E402
+        clear_container,
+        make_badge,
+        make_button,
+        make_card,
+        make_empty_state,
+        make_heading,
+        make_kv_row,
+    )
+    from boru_ui.window import BoruApplication, BoruWindow  # noqa: E402
+
+    class GameWindow(BoruWindow):
+        def __init__(self, app: Gtk.Application) -> None:
+            super().__init__(app, title="BörüGame", subtitle="Minimal HUD • FSR • Turbo Profiller", width=1060, height=690)
+            self.hud_cfg = load_hud_settings()
+            self.profiles = load_game_profiles()
+            self._build_ui()
+            self._render_profiles()
+
+        def _build_ui(self) -> None:
+            sc = Gtk.ScrolledWindow()
+            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+            box.set_margin_start(14)
+            box.set_margin_end(14)
+            box.set_margin_top(14)
+            box.set_margin_bottom(14)
+
+            # HUD Configuration Card
+            hcard, hin = make_card("Köşe Performans HUD (MangoHud — Göze Batmayan Yatay Şerit)")
+            preview = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=14)
+            preview.add_css_class("boru-terminal-surface")
+            preview.set_margin_bottom(6)
+            for txt, cls in (("FPS  144", "boru-mono"), ("GPU: 58%", "boru-ok-text"), ("CPU: 24%", "boru-info-text")):
+                lbl = Gtk.Label(label=txt)
+                lbl.add_css_class("boru-mono")
+                lbl.add_css_class(cls)
+                lbl.set_margin_start(8)
+                lbl.set_margin_end(8)
+                lbl.set_margin_top(6)
+                lbl.set_margin_bottom(6)
+                preview.append(lbl)
+            hin.append(preview)
+
+            hrow = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+            hrow.append(Gtk.Label(label="HUD Etkin:"))
+            self.hud_sw = Gtk.Switch()
+            self.hud_sw.set_active(bool(self.hud_cfg.get("enabled", True)))
+            hrow.append(self.hud_sw)
+
+            hrow.append(Gtk.Label(label="Köşe:"))
+            positions = ["top-left", "top-right", "bottom-left", "bottom-right"]
+            self.pos_dd = Gtk.DropDown.new_from_strings(positions)
+            if self.hud_cfg.get("position") in positions:
+                self.pos_dd.set_selected(positions.index(self.hud_cfg["position"]))
+            hrow.append(self.pos_dd)
+
+            hrow.append(Gtk.Label(label="Font (px):"))
+            self.fsz_spin = Gtk.SpinButton.new_with_range(12, 28, 1)
+            self.fsz_spin.set_value(int(self.hud_cfg.get("font_size", 16)))
+            hrow.append(self.fsz_spin)
+
+            sp = Gtk.Box()
+            sp.set_hexpand(True)
+            hrow.append(sp)
+            hrow.append(make_button("HUD Ayarını Kaydet", "primary", lambda _b: self._save_hud(positions)))
+            hin.append(hrow)
+            hin.append(make_kv_row("Oyun İçi Canlı Aç/Kapat Kısayolu", str(self.hud_cfg.get("toggle_key", "Shift_R+F12"))))
+            box.append(hcard)
+
+            # New Game Profile Card
+            pcard, pin = make_card("Oyun Bazlı Profil Ekle (FPS Kilidi • FSR • Otomatik Turbo)")
+            g = Gtk.Grid()
+            g.set_row_spacing(8)
+            g.set_column_spacing(8)
+            self.g_name = Gtk.Entry()
+            self.g_name.set_placeholder_text("Oyun Adı (örn: Cyberpunk 2077)")
+            self.g_name.set_hexpand(True)
+            self.g_cmd = Gtk.Entry()
+            self.g_cmd.set_placeholder_text("Komut veya .exe yolu (örn: boru-win run /yol/oyun.exe)")
+            self.g_cmd.set_hexpand(True)
+            self.g_fps = Gtk.SpinButton.new_with_range(0, 360, 5)
+            self.g_fps.set_value(60)
+            self.g_fsr = Gtk.CheckButton(label="FSR / Ölçekleme (WINE_FULLSCREEN_FSR)")
+            self.g_turbo = Gtk.CheckButton(label="Başlarken Otomatik boru-power turbo")
+            self.g_turbo.set_active(True)
+            self.g_env = Gtk.Entry()
+            self.g_env.set_placeholder_text("Özel ortam/parametre (örn: MANGOHUD_DLSYM=1)")
+            self.g_env.set_hexpand(True)
+
+            g.attach(Gtk.Label(label="Oyun:"), 0, 0, 1, 1)
+            g.attach(self.g_name, 1, 0, 1, 1)
+            g.attach(Gtk.Label(label="FPS Sınırı (0=Sınırsız):"), 2, 0, 1, 1)
+            g.attach(self.g_fps, 3, 0, 1, 1)
+            g.attach(Gtk.Label(label="Komut:"), 0, 1, 1, 1)
+            g.attach(self.g_cmd, 1, 1, 1, 1)
+            g.attach(Gtk.Label(label="Ek Env:"), 2, 1, 1, 1)
+            g.attach(self.g_env, 3, 1, 1, 1)
+            pin.append(g)
+
+            prow = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+            prow.append(self.g_fsr)
+            prow.append(self.g_turbo)
+            psp = Gtk.Box()
+            psp.set_hexpand(True)
+            prow.append(psp)
+            prow.append(make_button("Profil Ekle", "primary", lambda _b: self._add_profile()))
+            pin.append(prow)
+            box.append(pcard)
+
+            box.append(make_heading("Kayıtlı Oyun Profilleri"))
+            self.prof_list = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+            box.append(self.prof_list)
+
+            sc.set_child(box)
+            self.set_body(sc)
+
+        def _save_hud(self, positions: list[str]) -> None:
+            idx = self.pos_dd.get_selected()
+            self.hud_cfg["enabled"] = self.hud_sw.get_active()
+            self.hud_cfg["position"] = positions[idx] if idx < len(positions) else "top-left"
+            self.hud_cfg["font_size"] = int(self.fsz_spin.get_value())
+            fp = save_hud_settings(self.hud_cfg)
+            self.show_toast(f"MangoHud kaydedildi: {fp}", "ok")
+
+        def _add_profile(self) -> None:
+            name = self.g_name.get_text().strip()
+            if not name:
+                self.show_toast("Oyun adı girin.", "warn")
+                return
+            prof = {
+                "id": uuid.uuid4().hex[:8],
+                "name": name,
+                "command": self.g_cmd.get_text().strip(),
+                "fps_limit": int(self.g_fps.get_value()),
+                "fsr_enabled": self.g_fsr.get_active(),
+                "fsr_strength": 2,
+                "auto_turbo": self.g_turbo.get_active(),
+                "mangohud": True,
+                "extra_env": self.g_env.get_text().strip(),
+            }
+            self.profiles.append(prof)
+            save_game_profiles(self.profiles)
+            self.g_name.set_text("")
+            self.g_cmd.set_text("")
+            self.g_env.set_text("")
+            self._render_profiles()
+            self.show_toast(f"Oyun profili kaydedildi: {name}", "ok")
+
+        def _render_profiles(self) -> None:
+            clear_container(self.prof_list)
+            if not self.profiles:
+                self.prof_list.append(make_empty_state("Oyun Profili Yok", "Yukarıdan yeni bir oyun profili ekleyin veya Steam başlatma seçeneği üretin."))
+                return
+            for idx, p in enumerate(self.profiles):
+                card, cin = make_card(None, tight=True)
+                top = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+                top.append(make_heading(str(p.get("name", "Oyun"))))
+                fps = int(p.get("fps_limit") or 0)
+                top.append(make_badge(f"{fps} FPS" if fps > 0 else "Limitsiz FPS", "info"))
+                if p.get("fsr_enabled"):
+                    top.append(make_badge("FSR", "ok"))
+                if p.get("auto_turbo"):
+                    top.append(make_badge("OTO TURBO", "warn"))
+                sp = Gtk.Box()
+                sp.set_hexpand(True)
+                top.append(sp)
+                steam_opt = f"boru-game launch {p.get('id')} -- %command%"
+                top.append(make_button("Steam Komutu Kopyala", "default", lambda _b, s=steam_opt: self._copy_steam(s)))
+                top.append(make_button("Başlat", "primary", lambda _b, pid=p.get("id", ""): self._launch_async(pid)))
+                top.append(make_button("Sil", "danger", lambda _b, i=idx: self._del_profile(i)))
+                cin.append(top)
+                if p.get("command"):
+                    cin.append(make_kv_row("Komut", str(p["command"])))
+                self.prof_list.append(card)
+
+        def _copy_steam(self, cmd: str) -> None:
+            copy_to_clipboard(cmd)
+            self.show_toast(f"Kopyalandı: {cmd}", "ok")
+
+        def _launch_async(self, pid: str) -> None:
+            from boru_ui.helpers import spawn_detached
+
+            spawn_detached(["boru-game", "launch", pid])
+            self.show_toast("Oyun profili başlatıldı.", "ok")
+
+        def _del_profile(self, idx: int) -> None:
+            if 0 <= idx < len(self.profiles):
+                self.profiles.pop(idx)
+                save_game_profiles(self.profiles)
+                self._render_profiles()
+
+    app = BoruApplication("game")
+    app.connect("activate", lambda a: GameWindow(a).present())
+    return int(app.run([]))
+
+
+def run_self_check() -> int:
+    conf = render_mangohud_conf({"enabled": True, "position": "top-left", "font_size": 16, "opacity": 0.82}, fps_limit=120)
+    assert "horizontal\n" in conf and "fps\n" in conf and "gpu_stats\n" in conf and "cpu_stats\n" in conf and "fps_limit=120\n" in conf
+    with tempfile.TemporaryDirectory() as td:
+        p = Path(td) / "game-profiles.json"
+        save_game_profiles([{"id": "g1", "name": "Test", "fps_limit": 60, "fsr_enabled": True, "auto_turbo": True}], p)
+        loaded = load_game_profiles(p)
+        env, wrap = build_game_launch_env(loaded[0], {"enabled": True, "position": "top-left"})
+        assert env.get("WINE_FULLSCREEN_FSR") == "1" and wrap == ["mangohud"]
+    print("[boru-game] self-check OK")
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(prog="boru-game", description="BörüGame: Minimal Köşe HUD & Oyun Profil Yöneticisi")
+    p.add_argument("--check", action="store_true", help="GTK4 başlatmadan duman testi çalıştır")
+    sub = p.add_subparsers(dest="command")
+
+    p_hud = sub.add_parser("hud", help="MangoHud durumunu değiştir (on|off|status)")
+    p_hud.add_argument("state", choices=["on", "off", "status"])
+
+    p_ln = sub.add_parser("launch", help="Oyun profili ile başlat")
+    p_ln.add_argument("profile", help="Profil ID veya adı")
+    p_ln.add_argument("cmd", nargs=argparse.REMAINDER, help="Başlatılacak komut")
+    return p
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv if argv is not None else sys.argv[1:])
+    if args.check:
+        return run_self_check()
+    if args.command == "hud":
+        cfg = load_hud_settings()
+        if args.state == "status":
+            print(json.dumps(cfg, indent=2, ensure_ascii=False))
+            return 0
+        cfg["enabled"] = (args.state == "on")
+        fp = save_hud_settings(cfg)
+        print(f"[boru-game] HUD {'acik' if cfg['enabled'] else 'kapali'} -> {fp}")
+        return 0
+    if args.command == "launch":
+        cmd_tail = [c for c in list(args.cmd or []) if c != "--"]
+        return cmd_launch(args.profile, cmd_tail)
+    return launch_gui()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

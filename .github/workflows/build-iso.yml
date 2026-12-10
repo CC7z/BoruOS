@@ -83,12 +83,12 @@ jobs:
             echo "[build-iso] umu-launcher resmi Arch multilib deposunda dogrulandi."
           fi
 
-          for p3_pkg in hyprland xdg-desktop-portal-hyprland firefox greetd seatd; do
+          for p3_pkg in hyprland xdg-desktop-portal-hyprland firefox greetd seatd gtk4 python-cairo mpv 7zip unrar mangohud nftables arp-scan vte4 bluez gst-libav; do
             pacman --config "${PROFILE_DIR}/pacman.conf" --dbpath "${UMU_CHECK_DB}" -Si "${p3_pkg}" >/dev/null 2>&1
           done
 
           if pacman --config "${PROFILE_DIR}/pacman.conf" --dbpath "${UMU_CHECK_DB}" -Si quickshell >/dev/null 2>&1; then
-            echo "[build-iso] Phase 3A resmi [extra] paketleri dogrulandi (hyprland, quickshell, firefox, greetd, seatd)."
+            echo "[build-iso] Phase 3A/3C-1 resmi Arch paketleri dogrulandi."
           else
             echo "[build-iso] quickshell resmi depoda bulunamadi; AUR quickshell-git yerel repoya derleniyor..."
             id -u builder >/dev/null 2>&1 || useradd -m builder
@@ -169,6 +169,9 @@ jobs:
               fi
             done
           fi
+
+          # Run Phase 3C-1 syntax, smoke, .desktop, and anti-pattern checks before mkarchiso
+          python3 "${GITHUB_WORKSPACE}/scripts/verify-phase3c1.py"
 
       - name: Build ISO with mkarchiso
         run: |

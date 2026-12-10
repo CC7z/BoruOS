@@ -1,0 +1,496 @@
+#!/usr/bin/env python3
+"""boru-hesap - Hesap: Standart, Bilimsel ve Programcı (HEX/DEC/OCT/BIN) Hesap Makinesi."""
+
+from __future__ import annotations
+
+import argparse
+import ast
+import json
+import math
+import operator
+import os
+import sys
+import tempfile
+from pathlib import Path
+from typing import Any
+
+_LIB_CANDIDATES = [
+    str(Path(__file__).resolve().parent.parent.parent / "lib" / "boru-os"),
+    "/usr/lib/boru-os",
+]
+for _cand in _LIB_CANDIDATES:
+    if Path(_cand).is_dir() and _cand not in sys.path:
+        sys.path.insert(0, _cand)
+
+from boru_ui.helpers import check_gtk4_available, copy_to_clipboard  # noqa: E402
+
+
+def history_file_path() -> Path:
+    env = os.environ.get("BORU_HESAP_HIST", "").strip()
+    if env:
+        return Path(env)
+    return Path(os.environ.get("XDG_DATA_HOME") or (Path.home() / ".local/share")) / "boru-hesap" / "history.json"
+
+
+def load_history(path: Path | None = None) -> list[dict[str, str]]:
+    fp = path or history_file_path()
+    if fp.is_file():
+        try:
+            data = json.loads(fp.read_text(encoding="utf-8"))
+            if isinstance(data, list):
+                return [x for x in data if isinstance(x, dict)][:100]
+        except (OSError, json.JSONDecodeError):
+            pass
+    return []
+
+
+def save_history(items: list[dict[str, str]], path: Path | None = None) -> None:
+    fp = path or history_file_path()
+    fp.parent.mkdir(parents=True, exist_ok=True)
+    fp.write_text(json.dumps(items[:100], indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+
+
+def _safe_eval_expr(expr: str, degrees: bool = True) -> float | int:
+    """Safely evaluate mathematical and bitwise expressions via Python AST."""
+    clean = (
+        expr.strip()
+        .replace("×", "*")
+        .replace("÷", "/")
+        .replace("−", "-")
+        .replace("π", "pi")
+        .replace("^", "**")
+    )
+    if not clean:
+        raise ValueError("Boş ifade")
+
+    def _trig(fn):
+        return (lambda x: fn(math.radians(x))) if degrees else fn
+
+    def _atrig(fn):
+        return (lambda x: math.degrees(fn(x))) if degrees else fn
+
+    funcs = {
+        "sin": _trig(math.sin),
+        "cos": _trig(math.cos),
+        "tan": _trig(math.tan),
+        "asin": _atrig(math.asin),
+        "acos": _atrig(math.acos),
+        "atan": _atrig(math.atan),
+        "sqrt": math.sqrt,
+        "abs": abs,
+        "ln": math.log,
+        "log": math.log10,
+        "log2": math.log2,
+        "exp": math.exp,
+        "pow": pow,
+        "fact": lambda n: math.factorial(int(n)),
+        "floor": math.floor,
+        "ceil": math.ceil,
+        "round": round,
+    }
+    consts = {"pi": math.pi, "e": math.e, "tau": math.tau}
+    bin_ops = {
+        ast.Add: operator.add,
+        ast.Sub: operator.sub,
+        ast.Mult: operator.mul,
+        ast.Div: operator.truediv,
+        ast.FloorDiv: operator.floordiv,
+        ast.Mod: operator.mod,
+        ast.Pow: operator.pow,
+        ast.LShift: lambda a, b: int(a) << int(b),
+        ast.RShift: lambda a, b: int(a) >> int(b),
+        ast.BitAnd: lambda a, b: int(a) & int(b),
+        ast.BitOr: lambda a, b: int(a) | int(b),
+        ast.BitXor: lambda a, b: int(a) ^ int(b),
+    }
+    un_ops = {
+        ast.UAdd: operator.pos,
+        ast.USub: operator.neg,
+        ast.Invert: lambda a: ~int(a),
+    }
+
+    tree = ast.parse(clean, mode="eval")
+
+    def _visit(node: ast.AST) -> Any:
+        if isinstance(node, ast.Expression):
+            return _visit(node.body)
+        if isinstance(node, ast.Constant) and isinstance(node.value, (int, float)):
+            return node.value
+        if isinstance(node, ast.Name):
+            if node.id in consts:
+                return consts[node.id]
+            raise ValueError(f"Tanımsız sembol: {node.id}")
+        if isinstance(node, ast.UnaryOp) and type(node.op) in un_ops:
+            return un_ops[type(node.op)](_visit(node.operand))
+        if isinstance(node, ast.BinOp) and type(node.op) in bin_ops:
+            return bin_ops[type(node.op)](_visit(node.left), _visit(node.right))
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in funcs:
+            args = [_visit(a) for a in node.args]
+            return funcs[node.func.id](*args)
+        raise ValueError("Desteklenmeyen ifade yapısı")
+
+    res = _visit(tree)
+    if isinstance(res, float) and (math.isnan(res) or math.isinf(res)):
+        raise ValueError("Tanımsız sayısal sonuç")
+    return res
+
+
+def format_result(val: float | int) -> str:
+    if isinstance(val, int):
+        return str(val)
+    if abs(val - round(val)) < 1e-12 and abs(val) < 1e15:
+        return str(int(round(val)))
+    return f"{val:.12g}"
+
+
+def mask_for_bits(value: int, bit_width: int = 64) -> int:
+    mask = (1 << bit_width) - 1
+    return int(value) & mask
+
+
+def format_programmer_bases(value: int, bit_width: int = 64) -> dict[str, str]:
+    masked = mask_for_bits(value, bit_width)
+    bin_raw = format(masked, "b").zfill(min(bit_width, 64))
+    grouped_bin = " ".join(bin_raw[i : i + 4] for i in range(0, len(bin_raw), 4))
+    return {
+        "HEX": format(masked, "X"),
+        "DEC": str(masked if bit_width == 64 and masked < (1 << 63) else masked),
+        "OCT": format(masked, "o"),
+        "BIN": grouped_bin,
+    }
+
+
+def launch_gui() -> int:
+    ok, msg = check_gtk4_available()
+    if not ok:
+        print(f"[boru-hesap] Hata: {msg}", file=sys.stderr)
+        return 1
+
+    import gi  # type: ignore
+
+    gi.require_version("Gtk", "4.0")
+    from gi.repository import Gdk, Gtk  # type: ignore
+    from boru_ui.widgets import clear_container, make_button, make_empty_state, make_section_label  # noqa: E402
+    from boru_ui.window import BoruApplication, BoruWindow  # noqa: E402
+
+    class HesapWindow(BoruWindow):
+        def __init__(self, app: Gtk.Application) -> None:
+            super().__init__(app, title="Hesap", subtitle="Standart • Bilimsel • Programcı", width=860, height=620)
+            self.mode = "standart"
+            self.degrees = True
+            self.bit_width = 64
+            self.prog_value = 0
+            self.history = load_history()
+
+            self._build_ui()
+            self._bind_keys()
+            self._render_keypad()
+            self._render_history()
+            self._update_prog_bases()
+
+        def _build_ui(self) -> None:
+            outer = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=0)
+
+            left = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+            left.set_hexpand(True)
+            left.set_margin_start(12)
+            left.set_margin_end(12)
+            left.set_margin_top(12)
+            left.set_margin_bottom(12)
+
+            mode_bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+            self.mode_btns: dict[str, Gtk.Button] = {}
+            for m_key, m_lbl in (("standart", "Standart"), ("bilimsel", "Bilimsel"), ("programci", "Programcı")):
+                b = make_button(m_lbl, "default", lambda _b, mk=m_key: self.set_mode(mk))
+                b.add_css_class("boru-tab")
+                self.mode_btns[m_key] = b
+                mode_bar.append(b)
+            sp = Gtk.Box()
+            sp.set_hexpand(True)
+            mode_bar.append(sp)
+            self.deg_btn = make_button("DEG", "default", lambda _b: self._toggle_deg())
+            mode_bar.append(self.deg_btn)
+            self.width_btn = make_button("64-bit", "default", lambda _b: self._cycle_bit_width())
+            self.width_btn.set_visible(False)
+            mode_bar.append(self.width_btn)
+            left.append(mode_bar)
+
+            # Display card
+            disp_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+            disp_card.add_css_class("boru-card")
+            self.expr_entry = Gtk.Entry()
+            self.expr_entry.add_css_class("boru-mono")
+            self.expr_entry.set_placeholder_text("0")
+            self.expr_entry.connect("activate", lambda _e: self.evaluate())
+            self.expr_entry.connect("changed", lambda _e: self._on_expr_changed())
+            disp_card.append(self.expr_entry)
+
+            res_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+            self.result_lbl = Gtk.Label(label="0")
+            self.result_lbl.set_xalign(1.0)
+            self.result_lbl.set_hexpand(True)
+            self.result_lbl.set_selectable(True)
+            self.result_lbl.add_css_class("boru-display")
+            self.result_lbl.add_css_class("boru-mono")
+            res_row.append(self.result_lbl)
+            res_row.append(make_button("Kopyala", "flat", lambda _b: self._copy_res()))
+            disp_card.append(res_row)
+
+            # Programmer base readouts
+            self.prog_panel = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+            self.prog_labels: dict[str, Gtk.Label] = {}
+            for base in ("HEX", "DEC", "OCT", "BIN"):
+                row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+                bl = Gtk.Label(label=base)
+                bl.add_css_class("boru-badge")
+                bl.set_size_request(48, -1)
+                vl = Gtk.Label(label="0")
+                vl.set_xalign(0.0)
+                vl.set_hexpand(True)
+                vl.set_selectable(True)
+                vl.set_wrap(True)
+                vl.add_css_class("boru-mono")
+                self.prog_labels[base] = vl
+                row.append(bl)
+                row.append(vl)
+                self.prog_panel.append(row)
+            self.prog_panel.set_visible(False)
+            disp_card.append(self.prog_panel)
+            left.append(disp_card)
+
+            self.keypad_grid = Gtk.Grid()
+            self.keypad_grid.set_row_spacing(6)
+            self.keypad_grid.set_column_spacing(6)
+            self.keypad_grid.set_vexpand(True)
+            self.keypad_grid.set_hexpand(True)
+            left.append(self.keypad_grid)
+
+            # History sidebar
+            right = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+            right.add_css_class("boru-sidebar")
+            right.set_size_request(250, -1)
+            rh = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+            rh.append(make_section_label("Geçmiş"))
+            rsp = Gtk.Box()
+            rsp.set_hexpand(True)
+            rh.append(rsp)
+            rh.append(make_button("Temizle", "flat", lambda _b: self._clear_history()))
+            right.append(rh)
+
+            hsc = Gtk.ScrolledWindow()
+            hsc.set_vexpand(True)
+            self.hist_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+            hsc.set_child(self.hist_box)
+            right.append(hsc)
+
+            outer.append(left)
+            outer.append(right)
+            self.set_body(outer)
+            self.set_mode("standart")
+
+        def _bind_keys(self) -> None:
+            ctrl = Gtk.EventControllerKey()
+            ctrl.connect("key-pressed", self._on_key_pressed)
+            self.add_controller(ctrl)
+
+        def _on_key_pressed(self, _c, keyval: int, _kc: int, _state: Gdk.ModifierType) -> bool:
+            if keyval == Gdk.KEY_Escape:
+                self.clear_all()
+                return True
+            return False
+
+        def set_mode(self, mode: str) -> None:
+            self.mode = mode
+            for k, btn in self.mode_btns.items():
+                if k == mode:
+                    btn.add_css_class("boru-tab-active")
+                else:
+                    btn.remove_css_class("boru-tab-active")
+            self.deg_btn.set_visible(mode == "bilimsel")
+            self.width_btn.set_visible(mode == "programci")
+            self.prog_panel.set_visible(mode == "programci")
+            self._render_keypad()
+
+        def _toggle_deg(self) -> None:
+            self.degrees = not self.degrees
+            self.deg_btn.set_label("DEG" if self.degrees else "RAD")
+
+        def _cycle_bit_width(self) -> None:
+            order = [8, 16, 32, 64]
+            self.bit_width = order[(order.index(self.bit_width) + 1) % len(order)]
+            self.width_btn.set_label(f"{self.bit_width}-bit")
+            self._update_prog_bases()
+
+        def _render_keypad(self) -> None:
+            child = self.keypad_grid.get_first_child()
+            while child is not None:
+                nxt = child.get_next_sibling()
+                self.keypad_grid.remove(child)
+                child = nxt
+
+            if self.mode == "standart":
+                rows = [
+                    ["C", "⌫", "(", ")", "÷"],
+                    ["7", "8", "9", "%", "×"],
+                    ["4", "5", "6", "^", "−"],
+                    ["1", "2", "3", ".", "+"],
+                    ["0", "00", "π", "=", "="],
+                ]
+            elif self.mode == "bilimsel":
+                rows = [
+                    ["sin(", "cos(", "tan(", "ln(", "log("],
+                    ["asin(", "acos(", "atan(", "sqrt(", "fact("],
+                    ["C", "⌫", "(", ")", "÷"],
+                    ["7", "8", "9", "^", "×"],
+                    ["4", "5", "6", "π", "−"],
+                    ["1", "2", "3", "e", "+"],
+                    ["0", ".", "%", "=", "="],
+                ]
+            else:
+                rows = [
+                    ["0x", "0b", "0o", "<<", ">>"],
+                    ["AND", "OR", "XOR", "NOT", "C"],
+                    ["A", "B", "C_HEX", "D", "⌫"],
+                    ["E", "F", "(", ")", "÷"],
+                    ["7", "8", "9", "%", "×"],
+                    ["4", "5", "6", "-", "+"],
+                    ["1", "2", "3", "0", "="],
+                ]
+
+            for r_idx, row in enumerate(rows):
+                c_idx = 0
+                while c_idx < len(row):
+                    tok = row[c_idx]
+                    span = 2 if (tok == "=" and c_idx + 1 < len(row) and row[c_idx + 1] == "=") else 1
+                    lbl = "C" if tok == "C_HEX" else tok
+                    variant = "primary" if tok == "=" else ("danger" if tok == "C" else "default")
+                    btn = make_button(lbl, variant, lambda _b, t=tok: self._press_token(t))
+                    btn.set_hexpand(True)
+                    btn.set_vexpand(True)
+                    self.keypad_grid.attach(btn, c_idx, r_idx, span, 1)
+                    c_idx += span
+
+        def _press_token(self, tok: str) -> None:
+            if tok == "C":
+                self.clear_all()
+                return
+            if tok == "⌫":
+                cur = self.expr_entry.get_text()
+                self.expr_entry.set_text(cur[:-1])
+                return
+            if tok == "=":
+                self.evaluate()
+                return
+            mapping = {"AND": " & ", "OR": " | ", "XOR": " ^ ", "NOT": "~", "C_HEX": "C"}
+            ins = mapping.get(tok, tok)
+            self.expr_entry.set_text(self.expr_entry.get_text() + ins)
+
+        def clear_all(self) -> None:
+            self.expr_entry.set_text("")
+            self.result_lbl.set_label("0")
+            self.prog_value = 0
+            self._update_prog_bases()
+
+        def _on_expr_changed(self) -> None:
+            if self.mode != "programci":
+                return
+            txt = self.expr_entry.get_text().strip()
+            if not txt:
+                self.prog_value = 0
+                self._update_prog_bases()
+                return
+            try:
+                val = int(_safe_eval_expr(txt, degrees=self.degrees))
+                self.prog_value = val
+                self._update_prog_bases()
+            except Exception:
+                pass
+
+        def _update_prog_bases(self) -> None:
+            bases = format_programmer_bases(self.prog_value, self.bit_width)
+            for k, lbl in self.prog_labels.items():
+                lbl.set_label(bases[k])
+
+        def evaluate(self) -> None:
+            expr = self.expr_entry.get_text().strip()
+            if not expr:
+                return
+            try:
+                val = _safe_eval_expr(expr, degrees=self.degrees)
+                formatted = format_result(val)
+                self.result_lbl.set_label(formatted)
+                if self.mode == "programci":
+                    self.prog_value = int(val)
+                    self._update_prog_bases()
+                self.history.insert(0, {"expr": expr, "result": formatted})
+                self.history = self.history[:100]
+                save_history(self.history)
+                self._render_history()
+            except Exception as exc:
+                self.show_toast(f"Hesaplama hatası: {exc}", "danger")
+
+        def _render_history(self) -> None:
+            clear_container(self.hist_box)
+            if not self.history:
+                self.hist_box.append(make_empty_state("Geçmiş Boş", "Hesaplamalar burada görünür."))
+                return
+            for item in self.history[:30]:
+                b = make_button(
+                    f"{item.get('expr', '')} = {item.get('result', '')}",
+                    "flat",
+                    lambda _b, ex=item.get("expr", ""): self.expr_entry.set_text(ex),
+                )
+                b.add_css_class("boru-mono")
+                b.add_css_class("boru-nav-item")
+                self.hist_box.append(b)
+
+        def _clear_history(self) -> None:
+            self.history = []
+            save_history([])
+            self._render_history()
+
+        def _copy_res(self) -> None:
+            txt = self.result_lbl.get_text()
+            if copy_to_clipboard(txt):
+                self.show_toast(f"Panoya kopyalandı: {txt}", "ok")
+            else:
+                self.show_toast("Panoya kopyalanamadı.", "warn")
+
+    app = BoruApplication("hesap")
+    app.connect("activate", lambda a: HesapWindow(a).present())
+    return int(app.run([]))
+
+
+def run_self_check() -> int:
+    assert abs(_safe_eval_expr("2 + 3 * 4") - 14) < 1e-9
+    assert abs(_safe_eval_expr("sin(30)", degrees=True) - 0.5) < 1e-9
+    assert int(_safe_eval_expr("(0xFF << 2) & 0x3FF")) == 1020
+    bases = format_programmer_bases(255, 8)
+    assert bases["HEX"] == "FF" and bases["OCT"] == "377" and bases["DEC"] == "255"
+    with tempfile.TemporaryDirectory() as td:
+        hp = Path(td) / "hist.json"
+        save_history([{"expr": "6*7", "result": "42"}], hp)
+        assert load_history(hp)[0]["result"] == "42"
+    print("[boru-hesap] self-check OK")
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(prog="boru-hesap", description="Börü OS Hesap Makinesi (Standart / Bilimsel / Programcı)")
+    p.add_argument("--eval", dest="expr", default=None, help="Komut satırından ifade hesapla")
+    p.add_argument("--check", action="store_true", help="GTK4 başlatmadan duman testi çalıştır")
+    return p
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv if argv is not None else sys.argv[1:])
+    if args.check:
+        return run_self_check()
+    if args.expr is not None:
+        print(format_result(_safe_eval_expr(args.expr)))
+        return 0
+    return launch_gui()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
