@@ -70,7 +70,7 @@ def make_button(
 
 
 def make_card(title: str | None = None, tight: bool = False) -> tuple[Gtk.Box, Gtk.Box]:
-    """Return (outer_card_box, inner_content_box) with flat 1px border styling."""
+    """Return (outer_card_box, inner_content_box) with borderless matte surface styling."""
     card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
     card.add_css_class("boru-card-tight" if tight else "boru-card")
     if title:

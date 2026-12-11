@@ -14,12 +14,14 @@ Singleton {
     // Surface & Typography Tokens (/etc/boru-os/theme/design-tokens.json)
     readonly property color canvas: isDark ? "#2B3033" : "#F2E6D8"
     readonly property color surface: isDark ? "#383E42" : "#FAF4EC"
-    readonly property color border: isDark ? "#4A5156" : "#E5D5C3"
-    readonly property color surfaceSubtle: isDark ? "#4A5156" : "#E5D5C3"
+    readonly property color inputBg: isDark ? "#31373B" : "#E8DAC9"
+    readonly property color border: isDark ? "#31373B" : "#E8DAC9"
+    readonly property color surfaceSubtle: isDark ? "#31373B" : "#E8DAC9"
     readonly property color textPrimary: isDark ? "#F2E6D8" : "#2B3033"
-    readonly property color textSecondary: isDark ? "#BDB3A7" : "#636B70"
+    readonly property color textSecondary: isDark ? "#BDB3A7" : "#5C6368"
     readonly property color accent: isDark ? "#F2E6D8" : "#2B3033"
     readonly property color accentContrast: isDark ? "#2B3033" : "#FAF4EC"
+    readonly property int cardRadius: 10
 
     // Matte Status Accents
     readonly property color ok: isDark ? "#7FB39E" : "#2E5E4E"

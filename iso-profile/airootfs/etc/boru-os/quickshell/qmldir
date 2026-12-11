@@ -2,3 +2,7 @@ singleton Theme 1.0 Theme.qml
 singleton SystemState 1.0 SystemState.qml
 singleton HyprBridge 1.0 HyprBridge.qml
 singleton ShellControl 1.0 ShellControl.qml
+TopBar 1.0 TopBar.qml
+LeftPanel 1.0 LeftPanel.qml
+FastTerminal 1.0 FastTerminal.qml
+BoruDrop 1.0 BoruDrop.qml

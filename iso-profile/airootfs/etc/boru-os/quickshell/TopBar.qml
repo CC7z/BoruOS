@@ -3,6 +3,7 @@ import QtQuick.Layouts
 import Quickshell
 import Quickshell.Hyprland
 import Quickshell.Wayland
+import "."
 import "components"
 
 PanelWindow {
@@ -82,7 +83,7 @@ PanelWindow {
                 height: 20
                 radius: 3
                 color: appMenu.visible ? Theme.accent : (brandMa.containsMouse ? Theme.surfaceSubtle : Theme.canvas)
-                border.width: 1
+                border.width: 0
                 border.color: appMenu.visible ? Theme.accent : Theme.border
                 scale: brandMa.pressed ? 0.94 : 1.0
 
@@ -147,7 +148,7 @@ PanelWindow {
                 Layout.preferredWidth: fastBtnRow.implicitWidth + 12
                 radius: 3
                 color: ShellControl.fastTerminalOpen ? Theme.accent : (fastBtnMa.containsMouse ? Theme.surfaceSubtle : Theme.canvas)
-                border.width: 1
+                border.width: 0
                 border.color: ShellControl.fastTerminalOpen ? Theme.accent : Theme.border
 
                 Behavior on color {
@@ -199,7 +200,7 @@ PanelWindow {
                 width: wsRow.implicitWidth + 6
                 radius: 3
                 color: Theme.canvas
-                border.width: 1
+                border.width: 0
                 border.color: Theme.border
 
                 Row {
@@ -277,7 +278,7 @@ PanelWindow {
                 width: 34
                 radius: 3
                 color: grpMa.containsMouse ? Theme.surfaceSubtle : Theme.canvas
-                border.width: 1
+                border.width: 0
                 border.color: Theme.border
                 scale: grpMa.pressed ? 0.93 : 1.0
 
@@ -333,7 +334,7 @@ PanelWindow {
                 : (clockText.implicitWidth + 16)
             radius: 3
             color: Theme.canvas
-            border.width: 1
+            border.width: 0
             border.color: Theme.border
 
             // Media Capsule
@@ -460,7 +461,7 @@ PanelWindow {
                 width: powerRow.implicitWidth + 8
                 radius: 3
                 color: Theme.canvas
-                border.width: 1
+                border.width: 0
                 border.color: powerMenu.visible ? Theme.accent : Theme.border
 
                 Row {
@@ -552,7 +553,7 @@ PanelWindow {
                 width: nodeTxt.implicitWidth + 12
                 radius: 3
                 color: nodeMenu.visible ? Theme.accent : (nodeMa.containsMouse ? Theme.surfaceSubtle : Theme.canvas)
-                border.width: 1
+                border.width: 0
                 border.color: nodeMenu.visible ? Theme.accent : Theme.border
                 scale: nodeMa.pressed ? 0.95 : 1.0
 
@@ -593,7 +594,7 @@ PanelWindow {
                 width: netTxt.implicitWidth + 10
                 radius: 3
                 color: Theme.canvas
-                border.width: 1
+                border.width: 0
                 border.color: Theme.border
 
                 Text {
@@ -613,7 +614,7 @@ PanelWindow {
                 width: volTxt.implicitWidth + 10
                 radius: 3
                 color: volMa.containsMouse ? Theme.surfaceSubtle : Theme.canvas
-                border.width: 1
+                border.width: 0
                 border.color: Theme.border
 
                 Text {
@@ -642,7 +643,7 @@ PanelWindow {
                 width: batTxt.implicitWidth + 10
                 radius: 3
                 color: Theme.canvas
-                border.width: 1
+                border.width: 0
                 border.color: Theme.border
 
                 Text {
@@ -676,7 +677,7 @@ PanelWindow {
                 width: themeTxt.implicitWidth + 10
                 radius: 3
                 color: themeMa.containsMouse ? Theme.surfaceSubtle : Theme.canvas
-                border.width: 1
+                border.width: 0
                 border.color: Theme.border
                 scale: themeMa.pressed ? 0.94 : 1.0
 

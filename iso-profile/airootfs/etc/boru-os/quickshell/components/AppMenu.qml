@@ -21,7 +21,7 @@ PopupWindow {
     Rectangle {
         anchors.fill: parent
         color: Theme.canvas
-        border.width: 1
+        border.width: 0
         border.color: Theme.border
         radius: 4
 
@@ -92,7 +92,7 @@ PopupWindow {
                         Layout.preferredHeight: 32
                         radius: 3
                         color: itemMa.containsMouse ? Theme.surfaceSubtle : Theme.surface
-                        border.width: 1
+                        border.width: 0
                         border.color: itemMa.containsMouse ? Theme.textSecondary : Theme.border
                         scale: itemMa.pressed ? 0.985 : 1.0
 

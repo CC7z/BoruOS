@@ -14,9 +14,9 @@ Bu belge Börü OS'un tüm görsel katmanları (sistem kabuğu, paneller, Börü
 | :--- | :--- | :--- | :--- |
 | **Ana Zemin (Canvas)** | `#F2E6D8` (`rgb(242, 230, 216)`) | `#2B3033` (`rgb(43, 48, 51)`) | Deney sahnesi, ızgara arka planı |
 | **Kart & Panel Yüzeyi** | `#FAF4EC` (`rgb(250, 244, 236)`) | `#383E42` (`rgb(56, 62, 66)`) | Üst bar, bilgi kartları, alt çekmeceler |
-| **İkincil Yüzey / İnce Çizgi** | `#E5D5C3` (`rgb(229, 213, 195)`) | `#4A5156` (`rgb(74, 81, 86)`) | Buton çerçeveleri, ayırıcı çizgiler, inputlar |
+| **Giriş Kutusu / Kapsül** | `#E8DAC9` (`rgb(232, 218, 201)`) | `#31373B` (`rgb(49, 55, 59)`) | Giriş kutuları, sekme kapsülleri, ikincil yüzeyler |
 | **Ana Metin & İkonlar** | `#2B3033` (`rgb(43, 48, 51)`) | `#F2E6D8` (`rgb(242, 230, 216)`) | Başlıklar, ölçüm değerleri, ana logo |
-| **İkincil Metin** | `#636B70` (`rgb(99, 107, 112)`) | `#BDB3A7` (`rgb(189, 179, 167)`) | Açıklamalar, pasif sekme yazıları |
+| **İkincil Metin** | `#5C6368` (`rgb(92, 99, 104)`) | `#BDB3A7` (`rgb(189, 179, 167)`) | Açıklamalar, pasif sekme yazıları |
 
 ### Mat Durum Vurguları
 - **Aydınlık:** `ok #2E5E4E`, `warn #8C5A2B`, `danger #8F342E`, `info #35536B`
@@ -29,6 +29,7 @@ Bu belge Börü OS'un tüm görsel katmanları (sistem kabuğu, paneller, Börü
 - **Sans-Serif (Yerel Sistem):** `'IBM Plex Sans', 'Liberation Sans', 'DejaVu Sans', sans-serif` (`ttf-ibm-plex` paketi ile ISO'ya gömülüdür).
 - **Monospace (Ölçüm & Komut):** `'JetBrains Mono', 'IBM Plex Mono', 'DejaVu Sans Mono', monospace` (`ttf-jetbrains-mono` ile gömülüdür, sayısal değerlerde `font-variant-numeric: tabular-nums` zorunludur).
 - **Gestalt Boşluk Ölçeği:** `tight: 4px`, `related: 10px`, `group: 20px`, `section: 36px`, `viewport: 28px`.
+- **Katman Ayrımı & Köşe Yuvarlatma:** Tüm kartlar, paneller, butonlar, sekmeler ve giriş kutuları **`0px` çerçevesiz (`border: none`)** tasarlanır; katman ayrımı yalnızca mat yüzey tonu farkı, **`10px` köşe yuvarlatma** ve iç boşluk (padding) ile kurulur.
 - **Fiziksel Hareket Eğrileri:**
   - `--boru-ease-spring: cubic-bezier(0.22, 1.0, 0.36, 1.0)`
   - `--boru-ease-snap: cubic-bezier(0.34, 1.32, 0.64, 1.0)`
@@ -38,7 +39,7 @@ Bu belge Börü OS'un tüm görsel katmanları (sistem kabuğu, paneller, Börü
 
 ## 3. Kesin Kaçınılacak 12 Anti-Kalıp
 
-1. **Gölge Yok:** `box-shadow` / `drop-shadow` yasaktır; ayrım yüzey rengi farkı ve 1px ince çizgilerle (`#E5D5C3` / `#4A5156`) kurulur.
+1. **Gölge ve Çerçeve Kirliliği Yok:** `box-shadow` / `drop-shadow` ve `1px` çerçeve kenarlıkları yasaktır; katman ayrımı yalnızca mat yüzey tonu farkı (`#F2E6D8`/`#FAF4EC`/`#E8DAC9` ve `#2B3033`/`#383E42`/`#31373B`), `10px` köşe yuvarlatma ve iç boşlukla kurulur.
 2. **Varsayılan Web Fontları Yok:** Inter, Roboto, Open Sans, Plus Jakarta Sans kullanılmaz.
 3. **Gradyan Geçişler Yok:** Arka planlarda ve butonlarda linear/radial gradyan kullanılmaz; tüm yüzeyler düz ve mattır.
 4. **Bağlamsız Glassmorphism Yok:** Gerçek derinlik yoksa `backdrop-blur` ve yarı saydam kenarlık kullanılmaz.
@@ -55,7 +56,7 @@ Bu belge Börü OS'un tüm görsel katmanları (sistem kabuğu, paneller, Börü
 
 ## 4. Faz 3A Pencere Dekorasyon Kilidi (Ultra İnce Başlık Çubuğu & Yuvarlak Tuşlar)
 
-- **Başlık Çubuğu Yüksekliği (`titlebarHeight`):** `20px` (Windows kalınlığının yarısı), tamamen düz, gölgesiz ve katman ayrımı yalnızca yüzey rengi + `1px` alt çizgi (`#E5D5C3` / `#4A5156`) ile sağlanır.
+- **Başlık Çubuğu Yüksekliği (`titlebarHeight`):** `20px` (Windows kalınlığının yarısı), tamamen düz, gölgesiz ve `0px` çerçevesizdir; katman ayrımı yalnızca yüzey rengi farkı (`#FAF4EC` / `#383E42`) ile sağlanır.
 - **Pencere Kontrol Tuşları (`controlPosition: top-right`):** Sağ üst köşede soldan sağa **`14px × 14px` tam yuvarlak daireler** halinde yer alır:
   - **Küçült (`minimize`):** `#5E8B7E`
   - **Büyüt / Tam Ekran (`maximize`):** `#D49B35`

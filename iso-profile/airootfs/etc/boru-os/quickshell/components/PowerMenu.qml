@@ -27,7 +27,7 @@ PopupWindow {
     Rectangle {
         anchors.fill: parent
         color: Theme.canvas
-        border.width: 1
+        border.width: 0
         border.color: Theme.border
         radius: 4
 
@@ -88,7 +88,7 @@ PopupWindow {
                     Layout.fillWidth: true
                     Layout.preferredHeight: 54
                     color: Theme.surface
-                    border.width: 1
+                    border.width: 0
                     border.color: Theme.border
                     radius: 3
 
@@ -152,7 +152,7 @@ PopupWindow {
                     Layout.fillWidth: true
                     Layout.preferredHeight: errTxt.implicitHeight + 12
                     color: Theme.surface
-                    border.width: 1
+                    border.width: 0
                     border.color: Theme.danger
                     radius: 3
 
@@ -197,7 +197,7 @@ PopupWindow {
                             Layout.preferredHeight: 42
                             radius: 3
                             color: isActive ? Theme.accent : (modeMa.containsMouse && !isLocked ? Theme.surfaceSubtle : Theme.surface)
-                            border.width: 1
+                            border.width: 0
                             border.color: isActive ? Theme.accent : Theme.border
                             opacity: isLocked ? 0.55 : 1.0
                             scale: modeMa.pressed && !isLocked ? 0.985 : 1.0
@@ -271,7 +271,7 @@ PopupWindow {
                     Layout.fillWidth: true
                     Layout.preferredHeight: 30
                     color: Theme.surface
-                    border.width: 1
+                    border.width: 0
                     border.color: Theme.border
                     radius: 3
 

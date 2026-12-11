@@ -3,11 +3,18 @@
 
 set -euo pipefail
 
-# 1. Disable conflicting releng network & tty1 autologin services and enable core Boru OS services
+# 1. Disable & mask conflicting releng network & tty1 autologin services, clean /etc/issue, and enable core Boru OS services
 systemctl disable systemd-networkd.service iwd.service 2>/dev/null || true
-rm -rf /etc/systemd/system/getty@tty1.service.d
-rm -f /etc/systemd/system/getty.target.wants/getty@tty1.service
+rm -rf \
+  /etc/systemd/system/getty@tty1.service.d \
+  /etc/systemd/system/getty@tty1.service.d/autologin.conf \
+  /etc/systemd/system/getty.target.wants/getty@tty1.service \
+  /etc/systemd/system/multi-user.target.wants/getty@tty1.service \
+  /etc/systemd/system/autovt@tty1.service
 systemctl disable getty@tty1.service 2>/dev/null || true
+systemctl mask getty@tty1.service
+
+printf 'Börü OS (\\l)\n\n' > /etc/issue
 
 systemctl enable NetworkManager.service
 systemctl enable bluetooth.service 2>/dev/null || true
@@ -383,5 +390,5 @@ if command -v mkinitcpio >/dev/null 2>&1; then
 fi
 
 # 10. Record Boru OS release identifier
-printf 'BoruOS-Phase3C2-%s\n' "$(date +%Y.%m.%d)" > /etc/boru-release
+printf 'BoruOS-Phase3C3-%s\n' "$(date +%Y.%m.%d)" > /etc/boru-release
 

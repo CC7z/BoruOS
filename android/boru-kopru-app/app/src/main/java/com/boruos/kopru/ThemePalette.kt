@@ -4,17 +4,20 @@ import android.content.Context
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.text.TextUtils
 import android.util.TypedValue
 import android.widget.Button
+import android.widget.EditText
 import android.widget.LinearLayout
 
 data class BoruPalette(
     val isDark: Boolean,
     val canvas: Int,
     val surface: Int,
-    val border: Int,
+    val inputBg: Int,
     val text: Int,
     val muted: Int,
+    val hint: Int,
     val accent: Int,
     val accentContrast: Int,
     val ok: Int,
@@ -28,9 +31,10 @@ object ThemePalette {
         isDark = false,
         canvas = Color.parseColor("#F2E6D8"),
         surface = Color.parseColor("#FAF4EC"),
-        border = Color.parseColor("#E5D5C3"),
+        inputBg = Color.parseColor("#E8DAC9"),
         text = Color.parseColor("#2B3033"),
-        muted = Color.parseColor("#636B70"),
+        muted = Color.parseColor("#5C6368"),
+        hint = Color.parseColor("#6E6862"),
         accent = Color.parseColor("#2B3033"),
         accentContrast = Color.parseColor("#FAF4EC"),
         ok = Color.parseColor("#2E5E4E"),
@@ -43,9 +47,10 @@ object ThemePalette {
         isDark = true,
         canvas = Color.parseColor("#2B3033"),
         surface = Color.parseColor("#383E42"),
-        border = Color.parseColor("#4A5156"),
+        inputBg = Color.parseColor("#31373B"),
         text = Color.parseColor("#F2E6D8"),
         muted = Color.parseColor("#BDB3A7"),
+        hint = Color.parseColor("#9E968D"),
         accent = Color.parseColor("#F2E6D8"),
         accentContrast = Color.parseColor("#2B3033"),
         ok = Color.parseColor("#7FB39E"),
@@ -69,14 +74,11 @@ object ThemePalette {
     fun makeFlatBox(
         ctx: Context,
         bgColor: Int,
-        borderColor: Int,
-        radiusDp: Int = 4,
-        strokeDp: Int = 1,
+        radiusDp: Int = 10,
     ): GradientDrawable {
         return GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
             setColor(bgColor)
-            setStroke(dp(ctx, strokeDp), borderColor)
             cornerRadius = dp(ctx, radiusDp).toFloat()
         }
     }
@@ -88,6 +90,19 @@ object ThemePalette {
         }
     }
 
+    fun styleFlatInput(
+        edit: EditText,
+        ctx: Context,
+        pal: BoruPalette,
+    ) {
+        edit.background = makeFlatBox(ctx, pal.inputBg, 10)
+        edit.setTextColor(pal.text)
+        edit.setHintTextColor(pal.hint)
+        edit.textSize = 14f
+        edit.elevation = 0f
+        edit.setPadding(dp(ctx, 12), dp(ctx, 10), dp(ctx, 12), dp(ctx, 10))
+    }
+
     fun styleFlatButton(
         btn: Button,
         ctx: Context,
@@ -96,50 +111,54 @@ object ThemePalette {
     ) {
         val bg: Int
         val fg: Int
-        val brd: Int
         when (variant) {
             "primary" -> {
                 bg = pal.accent
                 fg = pal.accentContrast
-                brd = pal.accent
             }
             "ok" -> {
-                bg = pal.surface
+                bg = pal.inputBg
                 fg = pal.ok
-                brd = pal.ok
             }
             "warn" -> {
-                bg = pal.surface
+                bg = pal.inputBg
                 fg = pal.warn
-                brd = pal.warn
             }
             "danger" -> {
-                bg = pal.surface
+                bg = pal.inputBg
                 fg = pal.danger
-                brd = pal.danger
             }
-            else -> {
+            "surface" -> {
                 bg = pal.surface
                 fg = pal.text
-                brd = pal.border
+            }
+            else -> {
+                bg = pal.inputBg
+                fg = pal.text
             }
         }
-        btn.background = makeFlatBox(ctx, bg, brd, 4, 1)
+        btn.background = makeFlatBox(ctx, bg, 10)
         btn.setTextColor(fg)
         btn.isAllCaps = false
+        btn.maxLines = 1
+        btn.ellipsize = TextUtils.TruncateAt.END
         btn.typeface = Typeface.create("sans-serif", Typeface.BOLD)
-        btn.textSize = 13f
+        btn.textSize = 12f
         btn.elevation = 0f
         btn.stateListAnimator = null
-        btn.setPadding(dp(ctx, 12), dp(ctx, 8), dp(ctx, 12), dp(ctx, 8))
+        btn.minWidth = 0
+        btn.minimumWidth = 0
+        btn.minHeight = dp(ctx, 36)
+        btn.minimumHeight = dp(ctx, 36)
+        btn.setPadding(dp(ctx, 10), dp(ctx, 6), dp(ctx, 10), dp(ctx, 6))
     }
 
     fun makeCard(ctx: Context, pal: BoruPalette): LinearLayout {
         return LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
-            background = makeFlatBox(ctx, pal.surface, pal.border, 4, 1)
+            background = makeFlatBox(ctx, pal.surface, 10)
             elevation = 0f
-            val p = dp(ctx, 12)
+            val p = dp(ctx, 14)
             setPadding(p, p, p, p)
         }
     }

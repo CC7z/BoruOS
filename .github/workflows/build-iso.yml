@@ -134,6 +134,12 @@ jobs:
           # Base releng template
           cp -a /usr/share/archiso/configs/releng/. "${PROFILE_DIR}/"
 
+          # Strip releng archiso tty1 autologin remnants before overlaying Boru OS profile
+          rm -rf \
+            "${PROFILE_DIR}/airootfs/etc/systemd/system/getty@tty1.service.d" \
+            "${PROFILE_DIR}/airootfs/etc/systemd/system/getty.target.wants/getty@tty1.service" \
+            "${PROFILE_DIR}/airootfs/etc/systemd/system/multi-user.target.wants/getty@tty1.service"
+
           # Overlay Boru OS custom profile (includes multilib pacman.conf)
           cp -af "${GITHUB_WORKSPACE}/iso-profile/." "${PROFILE_DIR}/"
 

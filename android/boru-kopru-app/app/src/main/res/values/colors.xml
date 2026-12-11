@@ -2,10 +2,15 @@
 <resources>
     <color name="boru_canvas_light">#F2E6D8</color>
     <color name="boru_surface_light">#FAF4EC</color>
-    <color name="boru_border_light">#E5D5C3</color>
+    <color name="boru_input_light">#E8DAC9</color>
     <color name="boru_text_light">#2B3033</color>
+    <color name="boru_muted_light">#5C6368</color>
+    <color name="boru_hint_light">#6E6862</color>
+
     <color name="boru_canvas_dark">#2B3033</color>
     <color name="boru_surface_dark">#383E42</color>
-    <color name="boru_border_dark">#4A5156</color>
+    <color name="boru_input_dark">#31373B</color>
     <color name="boru_text_dark">#F2E6D8</color>
+    <color name="boru_muted_dark">#BDB3A7</color>
+    <color name="boru_hint_dark">#9E968D</color>
 </resources>

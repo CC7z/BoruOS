@@ -149,13 +149,38 @@ def check_boru_ui_tokens_and_css() -> None:
 
     light_css = boru_ui.build_gtk4_css("light")
     dark_css = boru_ui.build_gtk4_css("dark")
-    for tok in ("#F2E6D8", "#FAF4EC", "#E5D5C3", "#2B3033", "#636B70", "#5E8B7E", "#D49B35", "#C84B31", "IBM Plex Sans", "JetBrains Mono", "min-height: 20px", "min-width: 14px", "min-height: 14px"):
+    for tok in ("#F2E6D8", "#FAF4EC", "#E8DAC9", "#2B3033", "#5C6368", "#5E8B7E", "#D49B35", "#C84B31", "IBM Plex Sans", "JetBrains Mono", "min-height: 20px", "min-width: 14px", "min-height: 14px", "border: none;", "border-radius: 10px;"):
         assert tok in light_css, f"Missing light CSS token {tok}"
-    for tok in ("#2B3033", "#383E42", "#4A5156", "#F2E6D8", "#BDB3A7", "#5E8B7E", "#D49B35", "#C84B31", "IBM Plex Sans", "JetBrains Mono"):
+    for tok in ("#2B3033", "#383E42", "#31373B", "#F2E6D8", "#BDB3A7", "#5E8B7E", "#D49B35", "#C84B31", "IBM Plex Sans", "JetBrains Mono", "border: none;", "border-radius: 10px;"):
         assert tok in dark_css, f"Missing dark CSS token {tok}"
-    for invalid in ("var(--", "display: flex", "box-sizing"):
-        assert invalid not in light_css and invalid not in dark_css, f"Invalid GTK4 CSS construct: {invalid}"
-    print("[verify] boru_ui GTK4 CSS & Kum Beji / RAL 7016 lock OK")
+    for invalid in ("var(--", "display: flex", "box-sizing", "1px solid", "2px solid"):
+        assert invalid not in light_css and invalid not in dark_css, f"Invalid/forbidden GTK4 CSS construct: {invalid}"
+
+    # Verify Hyprland 0.57 compatibility (no misc.vfr) and 0px border_size
+    for hname in ("hyprland.lua", "hyprland.conf"):
+        htxt = (AIROOTFS / "etc" / "boru-os" / "hypr" / hname).read_text(encoding="utf-8")
+        assert re.search(r"^\s*vfr\s*=", htxt, re.MULTILINE) is None, f"Forbidden legacy misc.vfr in {hname}"
+        assert re.search(r"^\s*border_size\s*=\s*0\b", htxt, re.MULTILINE), f"border_size must be 0 in {hname}"
+
+    # Verify Quickshell import "." and 0px borders across all QML files
+    qdir = AIROOTFS / "etc" / "boru-os" / "quickshell"
+    shell_qml = (qdir / "shell.qml").read_text(encoding="utf-8")
+    assert 'import "."' in shell_qml, 'Missing import "." in quickshell/shell.qml'
+    for qml in sorted(qdir.rglob("*.qml")):
+        qtxt = qml.read_text(encoding="utf-8")
+        bad = [m.strip() for m in re.findall(r"border\.width\s*:\s*([^\n]+)", qtxt) if m.strip() != "0"]
+        assert not bad, f"Non-zero border.width in {qml.relative_to(ROOT)}: {bad}"
+
+    # Verify greetd drop-in, tty1 mask, and clean /etc/issue
+    greetd_dropin = (AIROOTFS / "etc" / "systemd" / "system" / "greetd.service.d" / "10-boru-plymouth.conf").read_text(encoding="utf-8")
+    assert "Conflicts=getty@tty1.service" in greetd_dropin, "Missing Conflicts=getty@tty1.service in greetd drop-in"
+    assert "systemd-user-sessions.service" in greetd_dropin and "plymouth-quit-wait.service" in greetd_dropin, "Missing After= ordering in greetd drop-in"
+    issue_txt = (AIROOTFS / "etc" / "issue").read_text(encoding="utf-8")
+    assert "Börü OS" in issue_txt and "Arch Linux" not in issue_txt and "archiso" not in issue_txt.lower(), "Invalid /etc/issue content"
+    cust_txt = (AIROOTFS / "root" / "customize_airootfs.sh").read_text(encoding="utf-8")
+    assert "systemctl mask getty@tty1.service" in cust_txt, "Missing getty@tty1.service mask in customize_airootfs.sh"
+
+    print("[verify] boru_ui 0px GTK4 CSS, Hyprland 0.57, Quickshell & greetd/tty1 lock OK")
 
 
 def check_desktop_entries() -> None:

@@ -37,7 +37,7 @@ Item {
         height: 6
         radius: 2
         color: Theme.canvas
-        border.width: 1
+        border.width: 0
         border.color: ma.containsMouse ? Theme.textSecondary : Theme.border
 
         Behavior on border.color {
@@ -68,7 +68,7 @@ Item {
         anchors.verticalCenter: parent.verticalCenter
         x: Math.max(0, Math.min(root.width - width, Math.round(root.width * root.ratio - width / 2)))
         color: Theme.surface
-        border.width: 1
+        border.width: 0
         border.color: root.enabled ? Theme.textPrimary : Theme.border
         scale: ma.pressed ? 1.18 : (ma.containsMouse ? 1.08 : 1.0)
 

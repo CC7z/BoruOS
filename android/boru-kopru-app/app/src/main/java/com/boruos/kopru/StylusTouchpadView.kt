@@ -5,6 +5,7 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.RectF
 import android.view.MotionEvent
 import android.view.View
 import org.json.JSONObject
@@ -35,7 +36,7 @@ class StylusTouchpadView(
         }
 
     var activeColorHex: String = "#C84B31"
-    var brushWidth: Float = 5f
+    var brushWidth: Float = 6f
     var forceEraser: Boolean = false
 
     private val localStrokes = mutableListOf<Stroke>()
@@ -47,19 +48,32 @@ class StylusTouchpadView(
     private var movedDist = 0f
     private var maxPointers = 1
 
+    private val surfaceRect = RectF()
+    private val surfacePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
+    }
     private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeCap = Paint.Cap.ROUND
         strokeJoin = Paint.Join.ROUND
     }
-    private val borderPaint = Paint().apply {
-        style = Paint.Style.STROKE
-        strokeWidth = 2f
-    }
     private val hoverPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeWidth = 3f
         color = Color.parseColor("#D49B35")
+    }
+    private val hintPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        textAlign = Paint.Align.CENTER
+        textSize = 36f
+        isFakeBoldText = true
+    }
+    private val subHintPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        textAlign = Paint.Align.CENTER
+        textSize = 28f
+    }
+
+    fun sendClick(button: String) {
+        client.sendUdpOrWs(JSONObject().put("type", "touchpad_click").put("click", button))
     }
 
     fun clearAll(broadcast: Boolean = true) {
@@ -229,7 +243,7 @@ class StylusTouchpadView(
             }
             MotionEvent.ACTION_MOVE -> {
                 val st = currentStroke ?: return true
-                // Process 120Hz S Pen batched historical samples for ultra-smooth strokes
+                // Process 120Hz S Pen batched historical samples for smooth strokes
                 for (i in 0 until event.historySize) {
                     val hx = event.getHistoricalX(0, i)
                     val hy = event.getHistoricalY(0, i)
@@ -267,17 +281,18 @@ class StylusTouchpadView(
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
-        canvas.drawColor(palette.surface)
-        borderPaint.color = palette.border
-        canvas.drawRect(1f, 1f, width - 1f, height - 1f, borderPaint)
+        val pad = ThemePalette.dp(context, 10).toFloat()
+        val radius = ThemePalette.dp(context, 10).toFloat()
+        canvas.drawColor(palette.canvas)
+        surfaceRect.set(pad, 0f, width - pad, height - pad)
+        surfacePaint.color = palette.surface
+        canvas.drawRoundRect(surfaceRect, radius, radius, surfacePaint)
 
         if (touchpadMode) {
-            val txtPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = palette.muted
-                textSize = 36f
-                textAlign = Paint.Align.CENTER
-            }
-            canvas.drawText("Touchpad Modu: Sürükle • Dokun (Sol) • 2 Parmak (Sağ/Kaydır)", width / 2f, height / 2f, txtPaint)
+            hintPaint.color = palette.text
+            subHintPaint.color = palette.muted
+            canvas.drawText("Touchpad İmleç Modu", width / 2f, height / 2f - 18f, hintPaint)
+            canvas.drawText("Sürükle: İmleç • Dokun: Sol Tık • 2 Parmak: Sağ Tık / Kaydır", width / 2f, height / 2f + 26f, subHintPaint)
             return
         }
 

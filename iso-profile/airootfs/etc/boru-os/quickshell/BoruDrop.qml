@@ -4,6 +4,7 @@ import Quickshell
 import Quickshell.Hyprland
 import Quickshell.Io
 import Quickshell.Wayland
+import "."
 import "components"
 
 Scope {
@@ -251,7 +252,7 @@ Scope {
             anchors.fill: parent
             radius: 4
             color: Theme.surface
-            border.width: 1
+            border.width: 0
             border.color: Theme.border
             clip: true
             focus: true
@@ -322,7 +323,7 @@ Scope {
                             implicitHeight: 14
                             radius: 2
                             color: Theme.canvas
-                            border.width: 1
+                            border.width: 0
                             border.color: Theme.border
 
                             Text {
@@ -400,7 +401,7 @@ Scope {
                                 implicitHeight: 22
                                 radius: 3
                                 color: isCurrent ? Theme.accent : (fMa.containsMouse ? Theme.surfaceSubtle : Theme.canvas)
-                                border.width: 1
+                                border.width: 0
                                 border.color: isCurrent ? Theme.accent : Theme.border
 
                                 Text {
@@ -430,7 +431,7 @@ Scope {
                             implicitHeight: 22
                             radius: 3
                             color: clrMa.containsMouse ? Theme.danger : Theme.canvas
-                            border.width: 1
+                            border.width: 0
                             border.color: clrMa.containsMouse ? Theme.danger : Theme.border
 
                             Text {
@@ -485,7 +486,7 @@ Scope {
                         anchors.fill: parent
                         radius: 3
                         color: inboundDrop.containsDrag ? Theme.surfaceSubtle : Theme.canvas
-                        border.width: 1
+                        border.width: 0
                         border.color: inboundDrop.containsDrag ? Theme.accent : Theme.border
 
                         Text {
@@ -513,7 +514,7 @@ Scope {
                     Layout.preferredHeight: 26
                     radius: 3
                     color: Theme.surfaceSubtle
-                    border.width: 1
+                    border.width: 0
                     border.color: Theme.danger
 
                     Text {
@@ -550,7 +551,7 @@ Scope {
                             height: cardCol.implicitHeight + 14
                             radius: 4
                             color: cardArea.containsMouse ? Theme.surfaceSubtle : Theme.canvas
-                            border.width: 1
+                            border.width: 0
                             border.color: layerCard.modelData.pinned
                                 ? Theme.accent
                                 : (cardArea.containsMouse ? Theme.textSecondary : Theme.border)
@@ -624,7 +625,7 @@ Scope {
                                             if (k === "files") return Theme.warn;
                                             return Theme.surfaceSubtle;
                                         }
-                                        border.width: 1
+                                        border.width: 0
                                         border.color: Theme.border
 
                                         Text {
@@ -672,7 +673,7 @@ Scope {
                                         implicitHeight: 16
                                         radius: 2
                                         color: layerCard.modelData.pinned ? Theme.accent : (pinMa.containsMouse ? Theme.surfaceSubtle : Theme.surface)
-                                        border.width: 1
+                                        border.width: 0
                                         border.color: layerCard.modelData.pinned ? Theme.accent : Theme.border
 
                                         Text {
@@ -703,7 +704,7 @@ Scope {
                                         implicitHeight: 16
                                         radius: 2
                                         color: delMa.containsMouse ? Theme.danger : Theme.surface
-                                        border.width: 1
+                                        border.width: 0
                                         border.color: delMa.containsMouse ? Theme.danger : Theme.border
 
                                         Text {
@@ -739,7 +740,7 @@ Scope {
                                         height: 30
                                         radius: 3
                                         color: layerCard.modelData.color_hex || Theme.accent
-                                        border.width: 1
+                                        border.width: 0
                                         border.color: Theme.border
                                     }
 
@@ -779,7 +780,7 @@ Scope {
                                         height: 40
                                         radius: 3
                                         color: Theme.surfaceSubtle
-                                        border.width: 1
+                                        border.width: 0
                                         border.color: Theme.border
                                         clip: true
 

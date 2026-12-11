@@ -1,5 +1,5 @@
 /* Boru OS GTK3 / WebKitGTK Container Frame Stylesheet
- * Matte Kum Beji (light) and RAL 7016 (dark), hairline borders, zero elevation effects.
+ * Matte Kum Beji (light) and RAL 7016 (dark), 0px borderless surface separation, zero elevation effects.
  * Phase 3A Window Decoration Lock: 20px flat titlebar + top-right 14px circular buttons.
  */
 
@@ -7,14 +7,14 @@ window.boru-shell-window,
 window.boru-shell-window.background {
   background-color: #2B3033;
   color: #F2E6D8;
-  border: 1px solid #4A5156;
+  border: none;
 }
 
 window.boru-shell-window.boru-light,
 window.boru-shell-window.boru-light.background {
   background-color: #F2E6D8;
   color: #2B3033;
-  border: 1px solid #E5D5C3;
+  border: none;
 }
 
 headerbar,
@@ -25,7 +25,7 @@ headerbar.boru-headerbar {
   background-color: #383E42;
   background-image: none;
   color: #F2E6D8;
-  border-bottom: 1px solid #4A5156;
+  border: none;
 }
 
 window.boru-shell-window.boru-light headerbar,
@@ -34,34 +34,32 @@ window.boru-shell-window.boru-light headerbar.boru-headerbar {
   background-color: #FAF4EC;
   background-image: none;
   color: #2B3033;
-  border-bottom: 1px solid #E5D5C3;
+  border: none;
 }
 
 headerbar.boru-headerbar button {
   min-height: 16px;
   padding: 1px 8px;
-  background-color: #383E42;
+  background-color: #31373B;
   background-image: none;
   color: #F2E6D8;
-  border: 1px solid #4A5156;
-  border-radius: 3px;
+  border: none;
+  border-radius: 8px;
 }
 
 headerbar.boru-headerbar button:hover {
-  background-color: #4A5156;
-  border-color: #F2E6D8;
+  background-color: #434A4F;
 }
 
 window.boru-shell-window.boru-light headerbar.boru-headerbar button {
-  background-color: #FAF4EC;
+  background-color: #E8DAC9;
   background-image: none;
   color: #2B3033;
-  border: 1px solid #E5D5C3;
+  border: none;
 }
 
 window.boru-shell-window.boru-light headerbar.boru-headerbar button:hover {
-  background-color: #E5D5C3;
-  border-color: #2B3033;
+  background-color: #DFCEBA;
 }
 
 /* Phase 3A: 14px circular top-right window control buttons */

@@ -79,6 +79,7 @@ ANDROID_REQUIRED_FILES = [
     "app/src/main/java/com/boruos/kopru/KopruClient.kt",
     "app/src/main/java/com/boruos/kopru/StylusTouchpadView.kt",
     "app/src/main/java/com/boruos/kopru/GamepadGyroView.kt",
+    "app/src/main/java/com/boruos/kopru/PortraitCaptureActivity.kt",
     "app/src/main/java/com/boruos/kopru/MainActivity.kt",
 ]
 
@@ -197,20 +198,31 @@ def check_android_project() -> None:
         ET.parse(str(xml_file))
 
     palette_txt = (ANDROID_DIR / "app/src/main/java/com/boruos/kopru/ThemePalette.kt").read_text(encoding="utf-8")
-    for color_hex in ("#F2E6D8", "#FAF4EC", "#E5D5C3", "#2B3033", "#383E42", "#4A5156", "#5E8B7E", "#D49B35", "#C84B31"):
+    for color_hex in ("#F2E6D8", "#FAF4EC", "#E8DAC9", "#2B3033", "#5C6368", "#6E6862", "#383E42", "#31373B", "#BDB3A7", "#9E968D", "#5E8B7E", "#D49B35", "#C84B31"):
         assert color_hex.lower() in palette_txt.lower(), f"Missing Boru palette color {color_hex} in ThemePalette.kt"
+    assert "maxLines = 1" in palette_txt and "isAllCaps = false" in palette_txt, "ThemePalette.kt must enforce single-line non-all-caps buttons"
+
+    for kt in sorted((ANDROID_DIR / "app/src/main/java").rglob("*.kt")):
+        kt_txt = kt.read_text(encoding="utf-8")
+        assert "setStroke(" not in kt_txt, f"Forbidden border stroke (setStroke) in {kt.relative_to(ROOT)}"
+
+    manifest_txt = (ANDROID_DIR / "app/src/main/AndroidManifest.xml").read_text(encoding="utf-8")
+    assert 'android:screenOrientation="portrait"' in manifest_txt, "MainActivity must lock screenOrientation=portrait"
+    assert ".PortraitCaptureActivity" in manifest_txt, "Missing PortraitCaptureActivity in AndroidManifest.xml"
 
     stylus_txt = (ANDROID_DIR / "app/src/main/java/com/boruos/kopru/StylusTouchpadView.kt").read_text(encoding="utf-8")
     assert "TOOL_TYPE_STYLUS" in stylus_txt, "StylusTouchpadView.kt must handle Samsung S Pen TOOL_TYPE_STYLUS"
 
     main_txt = (ANDROID_DIR / "app/src/main/java/com/boruos/kopru/MainActivity.kt").read_text(encoding="utf-8")
+    assert "setOrientationLocked(true)" in main_txt and "PortraitCaptureActivity::class.java" in main_txt, "MainActivity must launch portrait-locked QR scanner"
+
     gyro_txt = (ANDROID_DIR / "app/src/main/java/com/boruos/kopru/GamepadGyroView.kt").read_text(encoding="utf-8")
-    assert "TYPE_ROTATION_VECTOR" in main_txt or "TYPE_ROTATION_VECTOR" in gyro_txt, "Missing gyro rotation sensor integration"
+    assert "TYPE_ROTATION_VECTOR" in gyro_txt and "onTabActivated" in gyro_txt and "calibrateCenter" in gyro_txt, "Missing gyro rotation sensor & auto-center calibration"
 
     strings_txt = (ANDROID_DIR / "app/src/main/res/values/strings.xml").read_text(encoding="utf-8")
     assert "BörüKöprü" in strings_txt, "strings.xml missing BörüKöprü app name"
 
-    print(f"[verify-3c2] Android project structure, XML syntax, S Pen, Gyro & palette OK ({len(ANDROID_REQUIRED_FILES)} files)")
+    print(f"[verify-3c2] Android 0px borderless UI, portrait lock, S Pen, Gyro 0.00 calibration & palette OK ({len(ANDROID_REQUIRED_FILES)} files)")
 
 
 def check_anti_patterns() -> None:

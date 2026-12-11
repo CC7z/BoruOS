@@ -1,7 +1,7 @@
 """Valid GTK4 CSS stylesheet generator for Boru OS applications.
 
-Strictly flat matte surfaces, 1px hairline separation, zero elevation effects,
-local IBM Plex Sans and JetBrains Mono typography, and 20px titlebar lock.
+Strictly flat matte surfaces, 0px borderless tonal separation, 10px rounded cards,
+zero elevation effects, local IBM Plex Sans and JetBrains Mono typography, and 20px titlebar lock.
 """
 
 from __future__ import annotations
@@ -18,7 +18,7 @@ def build_gtk4_css(mode: str = "light") -> str:
     tb_h = wc["titlebar_height"]
     ctrl_sz = wc["control_size"]
 
-    return f"""/* Boru OS GTK4 Stylesheet ({p['name']}) */
+    return f"""/* Boru OS GTK4 Stylesheet ({p['name']}) - 0px Borderless Matte Surfaces */
 
 window.boru-window,
 window.boru-window.background {{
@@ -27,7 +27,7 @@ window.boru-window.background {{
   color: {p['text']};
   font-family: "{font_sans}", "Liberation Sans", "DejaVu Sans", sans-serif;
   font-size: 13px;
-  border: 1px solid {p['border']};
+  border: none;
 }}
 
 .boru-canvas {{
@@ -41,8 +41,8 @@ window.boru-window.background {{
   background-color: {p['surface']};
   background-image: none;
   color: {p['text']};
-  border-bottom: 1px solid {p['border']};
-  padding: 0 6px;
+  border: none;
+  padding: 0 8px;
 }}
 
 .boru-titlebar-title {{
@@ -95,14 +95,14 @@ button.boru-win-ctrl-close {{
 .boru-toolbar {{
   background-color: {p['surface']};
   background-image: none;
-  border-bottom: 1px solid {p['border']};
+  border: none;
   padding: 6px 10px;
 }}
 
 .boru-statusbar {{
   background-color: {p['surface']};
   background-image: none;
-  border-top: 1px solid {p['border']};
+  border: none;
   padding: 4px 10px;
   color: {p['muted']};
   font-size: 11px;
@@ -111,45 +111,44 @@ button.boru-win-ctrl-close {{
 .boru-sidebar {{
   background-color: {p['surface']};
   background-image: none;
-  border-right: 1px solid {p['border']};
-  padding: 8px;
+  border: none;
+  padding: 10px;
 }}
 
 .boru-card {{
   background-color: {p['surface']};
   background-image: none;
-  border: 1px solid {p['border']};
-  border-radius: 4px;
-  padding: 12px;
+  border: none;
+  border-radius: 10px;
+  padding: 14px;
 }}
 
 .boru-card-tight {{
   background-color: {p['surface']};
   background-image: none;
-  border: 1px solid {p['border']};
-  border-radius: 4px;
-  padding: 8px 10px;
+  border: none;
+  border-radius: 10px;
+  padding: 10px 12px;
 }}
 
 .boru-row {{
   background-color: {p['surface']};
   background-image: none;
-  border: 1px solid {p['border']};
-  border-radius: 4px;
-  padding: 8px 10px;
-  transition: border-color 90ms cubic-bezier(0.16, 1.0, 0.3, 1.0),
-              background-color 90ms cubic-bezier(0.16, 1.0, 0.3, 1.0);
+  border: none;
+  border-radius: 10px;
+  padding: 8px 12px;
+  transition: background-color 90ms cubic-bezier(0.16, 1.0, 0.3, 1.0);
 }}
 
 .boru-row:hover {{
-  border-color: {p['muted']};
   background-color: {p['surface_hover']};
 }}
 
 .boru-divider {{
-  background-color: {p['border']};
-  min-height: 1px;
-  min-width: 1px;
+  background-color: transparent;
+  border: none;
+  min-height: 8px;
+  min-width: 8px;
 }}
 
 .boru-display {{
@@ -215,24 +214,22 @@ button.boru-win-ctrl-close {{
 
 button.boru-btn,
 button {{
-  min-height: 28px;
-  padding: 4px 10px;
-  background-color: {p['surface']};
+  min-height: 30px;
+  padding: 5px 12px;
+  background-color: {p['input']};
   background-image: none;
   color: {p['text']};
-  border: 1px solid {p['border']};
-  border-radius: 4px;
+  border: none;
+  border-radius: 10px;
   font-family: "{font_sans}", sans-serif;
   font-size: 12px;
   font-weight: 600;
-  transition: border-color 120ms cubic-bezier(0.22, 1.0, 0.36, 1.0),
-              background-color 120ms cubic-bezier(0.16, 1.0, 0.3, 1.0);
+  transition: background-color 120ms cubic-bezier(0.16, 1.0, 0.3, 1.0);
 }}
 
 button.boru-btn:hover,
 button:hover {{
-  background-color: {p['surface_subtle']};
-  border-color: {p['text']};
+  background-color: {p['surface_hover']};
 }}
 
 button.boru-btn:disabled,
@@ -244,64 +241,62 @@ button.boru-btn-primary {{
   background-color: {p['accent']};
   background-image: none;
   color: {p['accent_contrast']};
-  border: 1px solid {p['accent']};
+  border: none;
 }}
 
 button.boru-btn-primary:hover {{
   background-color: {p['accent']};
   color: {p['accent_contrast']};
-  border-color: {p['muted']};
+  opacity: 0.92;
 }}
 
 button.boru-btn-ok {{
-  background-color: {p['surface']};
+  background-color: {p['input']};
   color: {p['ok']};
-  border: 1px solid {p['ok']};
+  border: none;
 }}
 
 button.boru-btn-warn {{
-  background-color: {p['surface']};
+  background-color: {p['input']};
   color: {p['warn']};
-  border: 1px solid {p['warn']};
+  border: none;
 }}
 
 button.boru-btn-danger {{
-  background-color: {p['surface']};
+  background-color: {p['input']};
   color: {p['danger']};
-  border: 1px solid {p['danger']};
+  border: none;
 }}
 
 button.boru-btn-danger:hover {{
   background-color: {p['danger']};
   color: {p['accent_contrast']};
-  border-color: {p['danger']};
 }}
 
 button.boru-btn-flat {{
   background-color: transparent;
   background-image: none;
-  border: 1px solid transparent;
+  border: none;
 }}
 
 button.boru-btn-flat:hover {{
-  background-color: {p['surface_subtle']};
-  border-color: {p['border']};
+  background-color: {p['input']};
 }}
 
 button.boru-tab {{
-  min-height: 26px;
-  padding: 3px 10px;
+  min-height: 28px;
+  padding: 4px 12px;
   background-color: transparent;
   background-image: none;
   color: {p['muted']};
-  border: 1px solid transparent;
-  border-radius: 3px;
+  border: none;
+  border-radius: 10px;
   font-size: 12px;
   font-weight: 600;
 }}
 
 button.boru-tab:hover {{
-  background-color: {p['surface_subtle']};
+  background-color: {p['input']};
   color: {p['text']};
 }}
 
@@ -309,59 +304,62 @@ button.boru-tab-active {{
   background-color: {p['surface']};
   background-image: none;
   color: {p['text']};
-  border: 1px solid {p['border']};
+  border: none;
 }}
 
 button.boru-nav-item {{
-  min-height: 30px;
-  padding: 5px 10px;
+  min-height: 32px;
+  padding: 6px 12px;
   background-color: transparent;
   background-image: none;
   color: {p['text']};
-  border: 1px solid transparent;
-  border-radius: 4px;
+  border: none;
+  border-radius: 10px;
   font-size: 12px;
   font-weight: 500;
 }}
 
 button.boru-nav-item:hover {{
-  background-color: {p['surface_subtle']};
+  background-color: {p['input']};
 }}
 
 button.boru-nav-item-active {{
   background-color: {p['accent']};
   color: {p['accent_contrast']};
-  border-color: {p['accent']};
+  border: none;
   font-weight: 700;
 }}
 
 entry,
 spinbutton,
 .boru-entry {{
-  min-height: 30px;
-  padding: 4px 8px;
-  background-color: {p['surface']};
+  min-height: 32px;
+  padding: 5px 10px;
+  background-color: {p['input']};
   background-image: none;
   color: {p['text']};
-  border: 1px solid {p['border']};
-  border-radius: 4px;
+  border: none;
+  border-radius: 10px;
   font-size: 12px;
 }}
 
 entry:focus,
 spinbutton:focus-within,
 .boru-entry:focus {{
-  border-color: {p['text']};
+  background-color: {p['surface_hover']};
+  border: none;
 }}
 
 textview,
 textview text {{
-  background-color: {p['surface']};
+  background-color: {p['input']};
   color: {p['text']};
+  border: none;
 }}
 
 scrolledwindow {{
   background-color: transparent;
+  border: none;
 }}
 
 listbox {{
@@ -372,21 +370,21 @@ listbox {{
 listbox row {{
   background-color: {p['surface']};
   color: {p['text']};
-  border: 1px solid {p['border']};
-  border-radius: 4px;
-  margin-bottom: 4px;
-  padding: 4px 8px;
+  border: none;
+  border-radius: 10px;
+  margin-bottom: 6px;
+  padding: 6px 10px;
 }}
 
 listbox row:selected {{
   background-color: {p['accent']};
   color: {p['accent_contrast']};
-  border-color: {p['accent']};
+  border: none;
 }}
 
 switch {{
-  background-color: {p['surface_subtle']};
-  border: 1px solid {p['border']};
+  background-color: {p['input']};
+  border: none;
   border-radius: 9999px;
   min-width: 38px;
   min-height: 20px;
@@ -394,63 +392,63 @@ switch {{
 
 switch:checked {{
   background-color: {p['ok']};
-  border-color: {p['ok']};
+  border: none;
 }}
 
 switch slider {{
   background-color: {p['surface']};
-  border: 1px solid {p['border']};
+  border: none;
   border-radius: 9999px;
   min-width: 16px;
   min-height: 16px;
 }}
 
 scale trough {{
-  background-color: {p['surface_subtle']};
-  border: 1px solid {p['border']};
-  border-radius: 3px;
+  background-color: {p['input']};
+  border: none;
+  border-radius: 6px;
   min-height: 6px;
 }}
 
 scale highlight {{
   background-color: {p['accent']};
-  border-radius: 3px;
+  border-radius: 6px;
 }}
 
 scale slider {{
-  background-color: {p['surface']};
-  border: 2px solid {p['accent']};
+  background-color: {p['accent']};
+  border: none;
   border-radius: 9999px;
   min-width: 14px;
   min-height: 14px;
 }}
 
 progressbar trough {{
-  background-color: {p['surface_subtle']};
-  border: 1px solid {p['border']};
-  border-radius: 3px;
+  background-color: {p['input']};
+  border: none;
+  border-radius: 6px;
   min-height: 8px;
 }}
 
 progressbar progress {{
   background-color: {p['accent']};
-  border-radius: 2px;
+  border-radius: 6px;
 }}
 
 popover > contents {{
   background-color: {p['surface']};
   background-image: none;
   color: {p['text']};
-  border: 1px solid {p['border']};
-  border-radius: 4px;
-  padding: 6px;
+  border: none;
+  border-radius: 10px;
+  padding: 8px;
 }}
 
 .boru-badge {{
-  padding: 2px 7px;
-  border: 1px solid {p['border']};
-  border-radius: 2px;
-  background-color: {p['canvas']};
+  padding: 3px 9px;
+  border: none;
+  border-radius: 8px;
+  background-color: {p['input']};
   color: {p['muted']};
   font-family: "{font_mono}", monospace;
   font-size: 11px;
@@ -458,22 +456,22 @@ popover > contents {{
 }}
 
 .boru-badge-ok {{
-  border-color: {p['ok']};
+  background-color: {p['input']};
   color: {p['ok']};
 }}
 
 .boru-badge-warn {{
-  border-color: {p['warn']};
+  background-color: {p['input']};
   color: {p['warn']};
 }}
 
 .boru-badge-danger {{
-  border-color: {p['danger']};
+  background-color: {p['input']};
   color: {p['danger']};
 }}
 
 .boru-badge-info {{
-  border-color: {p['info']};
+  background-color: {p['input']};
   color: {p['info']};
 }}
 
@@ -481,41 +479,39 @@ popover > contents {{
 .boru-error-state {{
   padding: 20px;
   background-color: {p['surface']};
-  border: 1px solid {p['border']};
-  border-radius: 4px;
+  border: none;
+  border-radius: 10px;
 }}
 
 .boru-error-state {{
-  border-color: {p['danger']};
+  background-color: {p['input']};
 }}
 
 .boru-toast {{
   background-color: {p['surface']};
-  border: 1px solid {p['border']};
-  border-radius: 4px;
-  padding: 6px 12px;
+  border: none;
+  border-radius: 10px;
+  padding: 8px 14px;
   font-size: 12px;
   font-weight: 600;
 }}
 
 .boru-toast-ok {{
-  border-color: {p['ok']};
   color: {p['ok']};
 }}
 
 .boru-toast-warn {{
-  border-color: {p['warn']};
   color: {p['warn']};
 }}
 
 .boru-toast-danger {{
-  border-color: {p['danger']};
   color: {p['danger']};
 }}
 
 .boru-terminal-surface {{
   background-color: #2B3033;
   color: #F2E6D8;
-  border: 1px solid #4A5156;
+  border: none;
+  border-radius: 10px;
 }}
 """

@@ -35,8 +35,9 @@ write_gecko_palette() {
   color-scheme: dark;
   --boru-canvas: #2B3033;
   --boru-surface: #383E42;
-  --boru-border: #4A5156;
-  --boru-surface-subtle: #4A5156;
+  --boru-input: #31373B;
+  --boru-border: #31373B;
+  --boru-surface-subtle: #31373B;
   --boru-text: #F2E6D8;
   --boru-text-muted: #BDB3A7;
   --boru-ctrl-min: #5E8B7E;
@@ -50,10 +51,11 @@ EOF
   color-scheme: light;
   --boru-canvas: #F2E6D8;
   --boru-surface: #FAF4EC;
-  --boru-border: #E5D5C3;
-  --boru-surface-subtle: #E5D5C3;
+  --boru-input: #E8DAC9;
+  --boru-border: #E8DAC9;
+  --boru-surface-subtle: #E8DAC9;
   --boru-text: #2B3033;
-  --boru-text-muted: #636B70;
+  --boru-text-muted: #5C6368;
   --boru-ctrl-min: #5E8B7E;
   --boru-ctrl-max: #D49B35;
   --boru-ctrl-close: #C84B31;

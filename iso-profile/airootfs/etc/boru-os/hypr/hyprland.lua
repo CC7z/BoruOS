@@ -1,6 +1,6 @@
 -- Börü OS - Native Hyprland 0.57+ Lua Shell Configuration
 -- Strict adherence to /etc/boru-os/theme/CONSTITUTION.md (Kum Beji / RAL 7016)
--- Zero shadows, zero blur, zero color ramps, 1px hairline borders, 20px flat groupbar.
+-- Zero shadows, zero blur, zero color ramps, 0px borderless surface separation, 20px flat groupbar.
 
 local function read_theme_mode()
     local cfg_home = os.getenv("XDG_CONFIG_HOME")
@@ -31,8 +31,8 @@ local palette = is_dark and {
     canvas = "0xFF2B3033",
     surface = "rgb(383E42)",
     surface_alt = "rgb(2B3033)",
-    border = "rgb(4A5156)",
-    active_border = "rgb(BDB3A7)",
+    border = "rgb(31373B)",
+    active_border = "rgb(383E42)",
     locked_border = "rgb(D9A76A)",
     text_primary = "rgb(F2E6D8)",
     text_secondary = "rgb(BDB3A7)",
@@ -40,11 +40,11 @@ local palette = is_dark and {
     canvas = "0xFFF2E6D8",
     surface = "rgb(FAF4EC)",
     surface_alt = "rgb(F2E6D8)",
-    border = "rgb(E5D5C3)",
-    active_border = "rgb(636B70)",
+    border = "rgb(E8DAC9)",
+    active_border = "rgb(FAF4EC)",
     locked_border = "rgb(8C5A2B)",
     text_primary = "rgb(2B3033)",
-    text_secondary = "rgb(636B70)",
+    text_secondary = "rgb(5C6368)",
 }
 
 hl.monitor({
@@ -56,7 +56,7 @@ hl.monitor({
 
 hl.config({
     general = {
-        border_size = 1,
+        border_size = 0,
         gaps_in = 4,
         gaps_out = 10,
         layout = "dwindle",
@@ -146,7 +146,6 @@ hl.config({
         force_default_wallpaper = 0,
         font_family = "IBM Plex Sans",
         background_color = palette.canvas,
-        vfr = true,
     },
     ecosystem = {
         no_update_news = true,

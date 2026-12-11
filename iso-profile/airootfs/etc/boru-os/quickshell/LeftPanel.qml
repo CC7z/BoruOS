@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Layouts
 import Quickshell
 import Quickshell.Wayland
+import "."
 import "components"
 
 PanelWindow {
@@ -111,7 +112,7 @@ PanelWindow {
                 Layout.preferredHeight: 32
                 radius: 3
                 color: expandMa.containsMouse ? Theme.accent : Theme.canvas
-                border.width: 1
+                border.width: 0
                 border.color: expandMa.containsMouse ? Theme.accent : Theme.border
                 scale: expandMa.pressed ? 0.92 : 1.0
 
@@ -155,7 +156,7 @@ PanelWindow {
                     Layout.preferredHeight: 26
                     radius: 3
                     color: isCurrent ? Theme.accent : (rWsMa.containsMouse ? Theme.surfaceSubtle : Theme.canvas)
-                    border.width: 1
+                    border.width: 0
                     border.color: isCurrent ? Theme.accent : Theme.border
 
                     Text {
@@ -185,7 +186,7 @@ PanelWindow {
                 Layout.preferredHeight: 30
                 radius: 3
                 color: rBriMa.containsMouse ? Theme.surfaceSubtle : Theme.canvas
-                border.width: 1
+                border.width: 0
                 border.color: Theme.border
 
                 Text {
@@ -210,7 +211,7 @@ PanelWindow {
                 Layout.preferredHeight: 30
                 radius: 3
                 color: rVolMa.containsMouse ? Theme.surfaceSubtle : Theme.canvas
-                border.width: 1
+                border.width: 0
                 border.color: Theme.border
 
                 Text {
@@ -238,7 +239,7 @@ PanelWindow {
                 Layout.preferredHeight: 30
                 radius: 3
                 color: rThmMa.containsMouse ? Theme.surfaceSubtle : Theme.canvas
-                border.width: 1
+                border.width: 0
                 border.color: Theme.border
 
                 Rectangle {
@@ -247,7 +248,7 @@ PanelWindow {
                     radius: 6
                     anchors.centerIn: parent
                     color: Theme.isDark ? "#2B3033" : "#F2E6D8"
-                    border.width: 1
+                    border.width: 0
                     border.color: Theme.textPrimary
                 }
 
@@ -266,7 +267,7 @@ PanelWindow {
                 Layout.preferredHeight: 30
                 radius: 3
                 color: rShotMa.containsMouse ? Theme.surfaceSubtle : Theme.canvas
-                border.width: 1
+                border.width: 0
                 border.color: Theme.border
 
                 Text {
@@ -294,7 +295,7 @@ PanelWindow {
                 Layout.preferredHeight: 30
                 radius: 3
                 color: ShellControl.boruDropOpen ? Theme.accent : (rShelfMa.containsMouse ? Theme.surfaceSubtle : Theme.canvas)
-                border.width: 1
+                border.width: 0
                 border.color: ShellControl.boruDropOpen ? Theme.accent : Theme.border
 
                 Text {
@@ -319,7 +320,7 @@ PanelWindow {
                 Layout.preferredHeight: 30
                 radius: 3
                 color: notesSheet.visible ? Theme.accent : (rDropMa.containsMouse ? Theme.surfaceSubtle : Theme.canvas)
-                border.width: 1
+                border.width: 0
                 border.color: notesSheet.visible ? Theme.accent : Theme.border
 
                 Text {
@@ -436,7 +437,7 @@ PanelWindow {
                                     height: 30
                                     radius: 3
                                     color: isCurrent ? Theme.accent : (zWsMa.containsMouse ? Theme.surfaceSubtle : Theme.canvas)
-                                    border.width: 1
+                                    border.width: 0
                                     border.color: isCurrent ? Theme.accent : Theme.border
 
                                     Text {
@@ -465,7 +466,7 @@ PanelWindow {
                         Layout.fillWidth: true
                         Layout.preferredHeight: briCol.implicitHeight + 16
                         color: Theme.canvas
-                        border.width: 1
+                        border.width: 0
                         border.color: Theme.border
                         radius: 3
 
@@ -513,7 +514,7 @@ PanelWindow {
                         Layout.fillWidth: true
                         Layout.preferredHeight: volCol.implicitHeight + 16
                         color: Theme.canvas
-                        border.width: 1
+                        border.width: 0
                         border.color: Theme.border
                         radius: 3
 
@@ -540,7 +541,7 @@ PanelWindow {
                                     height: 18
                                     radius: 2
                                     color: SystemState.volumeMuted ? Theme.warn : Theme.surface
-                                    border.width: 1
+                                    border.width: 0
                                     border.color: SystemState.volumeMuted ? Theme.warn : Theme.border
 
                                     Text {
@@ -595,7 +596,7 @@ PanelWindow {
                                 Layout.preferredHeight: 32
                                 radius: 3
                                 color: !Theme.isDark ? Theme.accent : (lightMa.containsMouse ? Theme.surfaceSubtle : Theme.canvas)
-                                border.width: 1
+                                border.width: 0
                                 border.color: !Theme.isDark ? Theme.accent : Theme.border
 
                                 Text {
@@ -621,7 +622,7 @@ PanelWindow {
                                 Layout.preferredHeight: 32
                                 radius: 3
                                 color: Theme.isDark ? Theme.accent : (darkMa.containsMouse ? Theme.surfaceSubtle : Theme.canvas)
-                                border.width: 1
+                                border.width: 0
                                 border.color: Theme.isDark ? Theme.accent : Theme.border
 
                                 Text {
@@ -666,7 +667,7 @@ PanelWindow {
                                 Layout.preferredHeight: 32
                                 radius: 3
                                 color: areaShotMa.containsMouse ? Theme.surfaceSubtle : Theme.canvas
-                                border.width: 1
+                                border.width: 0
                                 border.color: Theme.border
 
                                 Text {
@@ -695,7 +696,7 @@ PanelWindow {
                                 Layout.preferredHeight: 32
                                 radius: 3
                                 color: fullShotMa.containsMouse ? Theme.surfaceSubtle : Theme.canvas
-                                border.width: 1
+                                border.width: 0
                                 border.color: Theme.border
 
                                 Text {
@@ -739,7 +740,7 @@ PanelWindow {
                             Layout.preferredHeight: 34
                             radius: 3
                             color: ShellControl.boruDropOpen ? Theme.accent : (dropDrawerMa.containsMouse ? Theme.surfaceSubtle : Theme.canvas)
-                            border.width: 1
+                            border.width: 0
                             border.color: ShellControl.boruDropOpen ? Theme.accent : Theme.border
 
                             Text {
@@ -765,7 +766,7 @@ PanelWindow {
                             Layout.preferredHeight: 34
                             radius: 3
                             color: notesSheet.visible ? Theme.accent : (qNoteMa.containsMouse ? Theme.surfaceSubtle : Theme.canvas)
-                            border.width: 1
+                            border.width: 0
                             border.color: notesSheet.visible ? Theme.accent : Theme.border
 
                             Text {
@@ -791,7 +792,7 @@ PanelWindow {
                             Layout.preferredHeight: 32
                             radius: 3
                             color: dropDirMa.containsMouse ? Theme.surfaceSubtle : Theme.canvas
-                            border.width: 1
+                            border.width: 0
                             border.color: Theme.border
 
                             Text {

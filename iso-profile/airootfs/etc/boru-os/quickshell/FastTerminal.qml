@@ -4,6 +4,7 @@ import Quickshell
 import Quickshell.Hyprland
 import Quickshell.Io
 import Quickshell.Wayland
+import "."
 import "components"
 
 PanelWindow {
@@ -421,7 +422,7 @@ PanelWindow {
 
         radius: 4
         color: Theme.surface
-        border.width: 1
+        border.width: 0
         border.color: Theme.border
         clip: true
 
@@ -512,7 +513,7 @@ PanelWindow {
                         implicitHeight: 14
                         radius: 2
                         color: root.pinnedDir ? Theme.accent : Theme.canvas
-                        border.width: 1
+                        border.width: 0
                         border.color: root.pinnedDir ? Theme.accent : Theme.border
 
                         Text {
@@ -569,7 +570,7 @@ PanelWindow {
                     anchors.margins: 8
                     radius: 3
                     color: Theme.canvas
-                    border.width: 1
+                    border.width: 0
                     border.color: searchInput.activeFocus ? Theme.accent : Theme.border
 
                     RowLayout {
@@ -595,7 +596,7 @@ PanelWindow {
                             implicitHeight: 24
                             radius: 3
                             color: Theme.accent
-                            border.width: 1
+                            border.width: 0
                             border.color: Theme.accent
 
                             RowLayout {
@@ -764,7 +765,7 @@ PanelWindow {
                                 implicitHeight: 22
                                 radius: 3
                                 color: chipMa.containsMouse ? Theme.accent : Theme.canvas
-                                border.width: 1
+                                border.width: 0
                                 border.color: chipMa.containsMouse ? Theme.accent : Theme.border
 
                                 Text {
@@ -797,7 +798,7 @@ PanelWindow {
                             implicitHeight: 22
                             radius: 3
                             color: footMa.containsMouse ? Theme.accent : Theme.canvas
-                            border.width: 1
+                            border.width: 0
                             border.color: footMa.containsMouse ? Theme.accent : Theme.border
 
                             Text {
@@ -838,7 +839,7 @@ PanelWindow {
                     Layout.preferredHeight: 26
                     radius: 3
                     color: Theme.canvas
-                    border.width: 1
+                    border.width: 0
                     border.color: Theme.border
 
                     RowLayout {
@@ -907,7 +908,7 @@ PanelWindow {
                     Layout.bottomMargin: 10
                     radius: 3
                     color: Theme.canvas
-                    border.width: 1
+                    border.width: 0
                     border.color: Theme.border
                     clip: true
 
@@ -968,7 +969,7 @@ PanelWindow {
                         height: 46
                         radius: 3
                         color: isSelected ? Theme.surfaceSubtle : (rowMa.containsMouse ? Theme.surfaceSubtle : Theme.canvas)
-                        border.width: 1
+                        border.width: 0
                         border.color: isSelected ? Theme.accent : Theme.border
 
                         Behavior on color {
@@ -1005,7 +1006,7 @@ PanelWindow {
                                     if (rowItem.modelData.kind === "command") return Theme.accent;
                                     return rowItem.isSelected ? Theme.accent : Theme.surfaceSubtle;
                                 }
-                                border.width: 1
+                                border.width: 0
                                 border.color: Theme.border
 
                                 Text {
@@ -1058,7 +1059,7 @@ PanelWindow {
                                 color: (rowItem.modelData.kind === "directory" && tabChipMa.containsMouse)
                                     ? Theme.accent
                                     : Theme.surface
-                                border.width: 1
+                                border.width: 0
                                 border.color: rowItem.isSelected ? Theme.accent : Theme.border
 
                                 Text {

@@ -3,8 +3,11 @@ package com.boruos.kopru
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.graphics.Color
+import android.graphics.Typeface
 import android.net.Uri
 import android.os.Bundle
+import android.text.InputType
 import android.view.Gravity
 import android.view.View
 import android.widget.Button
@@ -24,10 +27,13 @@ class MainActivity : AppCompatActivity(), KopruClient.Listener {
 
     private lateinit var client: KopruClient
     private var palette: BoruPalette = ThemePalette.Light
+    private var isConnected: Boolean = false
 
     private lateinit var rootLayout: LinearLayout
     private lateinit var statusBar: LinearLayout
+    private lateinit var titleTv: TextView
     private lateinit var statusLabel: TextView
+    private lateinit var themeBtn: Button
     private lateinit var tabBar: LinearLayout
     private lateinit var contentFrame: FrameLayout
 
@@ -37,12 +43,45 @@ class MainActivity : AppCompatActivity(), KopruClient.Listener {
     private lateinit var clipInput: EditText
     private lateinit var archiveContainer: LinearLayout
 
+    private lateinit var pairCard: LinearLayout
+    private lateinit var clipCard: LinearLayout
+    private lateinit var stylusToolCard: LinearLayout
+    private lateinit var gamepadBarCard: LinearLayout
+    private lateinit var drawToolsRow: LinearLayout
+    private lateinit var touchpadToolsRow: LinearLayout
+
+    private lateinit var btnQr: Button
+    private lateinit var btnMdns: Button
+    private lateinit var btnConn: Button
+    private lateinit var btnSendClip: Button
+    private lateinit var btnPullClip: Button
+    private lateinit var btnSendFiles: Button
+    private lateinit var btnStylusMode: Button
+    private lateinit var btnTouchpadMode: Button
+    private lateinit var btnBrushSize: Button
+    private lateinit var btnErase: Button
+    private lateinit var btnUndo: Button
+    private lateinit var btnClr: Button
+    private lateinit var btnLeftClick: Button
+    private lateinit var btnRightClick: Button
+    private lateinit var btnGamepadMode: Button
+    private lateinit var btnCalibrate: Button
+
+    private val themedCards = mutableListOf<LinearLayout>()
+    private val themedHeaders = mutableListOf<TextView>()
+    private val themedHints = mutableListOf<TextView>()
+    private val themedInputs = mutableListOf<EditText>()
+    private val colorDotViews = mutableListOf<Pair<View, String>>()
+
     private lateinit var stylusView: StylusTouchpadView
     private lateinit var gamepadView: GamepadGyroView
 
     private val tabButtons = mutableListOf<Button>()
     private val tabContainers = mutableListOf<View>()
     private var activeTab = 0
+    private val brushSizes = listOf(3f, 6f, 11f)
+    private var brushSizeIdx = 1
+    private var lastArchiveItems: List<ArchiveItem> = emptyList()
 
     private val qrLauncher = registerForActivityResult(ScanContract()) { result ->
         val raw = result.contents ?: return@registerForActivityResult
@@ -51,7 +90,7 @@ class MainActivity : AppCompatActivity(), KopruClient.Listener {
 
     private val filePickerLauncher = registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         for (uri in uris) {
-            client.uploadUri(contentResolver, uri) { ok, msg ->
+            client.uploadUri(contentResolver, uri) { _, msg ->
                 runOnUiThread {
                     Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
                 }
@@ -69,6 +108,9 @@ class MainActivity : AppCompatActivity(), KopruClient.Listener {
     override fun onResume() {
         super.onResume()
         gamepadView.startSensors()
+        if (activeTab == 3) {
+            gamepadView.onTabActivated()
+        }
     }
 
     override fun onPause() {
@@ -84,24 +126,41 @@ class MainActivity : AppCompatActivity(), KopruClient.Listener {
 
     private fun dp(v: Int): Int = ThemePalette.dp(this, v)
 
+    private fun makeSectionHeader(text: String): TextView {
+        return TextView(this).apply {
+            this.text = text
+            textSize = 12f
+            typeface = Typeface.create("sans-serif", Typeface.BOLD)
+            setTextColor(palette.muted)
+            setPadding(0, 0, 0, dp(8))
+            themedHeaders.add(this)
+        }
+    }
+
     private fun buildUi() {
+        themedCards.clear()
+        themedHeaders.clear()
+        themedHints.clear()
+        themedInputs.clear()
+        colorDotViews.clear()
+
         rootLayout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(palette.canvas)
         }
 
-        // Boru OS 20dp-inspired flat header strip + circular control dots
+        // Boru OS flat borderless header strip + top-right circular control dots
         statusBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(12), dp(8), dp(12), dp(8))
-            background = ThemePalette.makeFlatBox(this@MainActivity, palette.surface, palette.border, 0, 1)
+            setBackgroundColor(palette.surface)
         }
-        val titleTv = TextView(this).apply {
+        titleTv = TextView(this).apply {
             text = "BörüKöprü"
             textSize = 15f
             setTextColor(palette.text)
-            setTypeface(null, android.graphics.Typeface.BOLD)
+            setTypeface(null, Typeface.BOLD)
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
         statusLabel = TextView(this).apply {
@@ -110,7 +169,7 @@ class MainActivity : AppCompatActivity(), KopruClient.Listener {
             setTextColor(palette.muted)
             setPadding(0, 0, dp(10), 0)
         }
-        val themeBtn = Button(this).apply {
+        themeBtn = Button(this).apply {
             text = "Tema"
             setOnClickListener {
                 palette = if (palette.isDark) ThemePalette.Light else ThemePalette.Dark
@@ -139,20 +198,20 @@ class MainActivity : AppCompatActivity(), KopruClient.Listener {
         statusBar.addView(dots)
         rootLayout.addView(statusBar)
 
-        // 4 Module Navigation Tabs
+        // 4 Module Navigation Tabs (0px borderless tonal pills)
         tabBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            setPadding(dp(8), dp(6), dp(8), dp(6))
-            setBackgroundColor(palette.surface)
+            setPadding(dp(10), dp(8), dp(10), dp(8))
+            setBackgroundColor(palette.canvas)
         }
         tabButtons.clear()
-        val titles = listOf("Eşleştir", "Pano/Arşiv", "S Pen/Çizim", "Direksiyon")
+        val titles = listOf("Eşleştir", "Pano", "Çizim", "Direksiyon")
         for ((idx, t) in titles.withIndex()) {
             val b = Button(this).apply {
                 text = t
                 layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                    marginStart = dp(2)
-                    marginEnd = dp(2)
+                    marginStart = dp(3)
+                    marginEnd = dp(3)
                 }
                 setOnClickListener { selectTab(idx) }
             }
@@ -181,58 +240,88 @@ class MainActivity : AppCompatActivity(), KopruClient.Listener {
         val sc = ScrollView(this)
         val col = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            val p = dp(14)
-            setPadding(p, p, p, p)
+            val p = dp(12)
+            setPadding(p, dp(4), p, p)
         }
-        val card = ThemePalette.makeCard(this, palette)
-        hostInput = EditText(this).apply { hint = "PC IP Adresi (örn: 192.168.1.25)" }
+        pairCard = ThemePalette.makeCard(this, palette).also { themedCards.add(it) }
+        pairCard.addView(makeSectionHeader("PC BAĞLANTI BİLGİLERİ"))
+
+        hostInput = EditText(this).apply {
+            hint = "PC IP Adresi (örn: 192.168.1.25)"
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
+            isSingleLine = true
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(8) }
+        }.also { themedInputs.add(it) }
+
         portInput = EditText(this).apply {
             hint = "Port (8765)"
             setText("8765")
-        }
-        pinInput = EditText(this).apply { hint = "6 Haneli PIN" }
+            inputType = InputType.TYPE_CLASS_NUMBER
+            isSingleLine = true
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(8) }
+        }.also { themedInputs.add(it) }
+
+        pinInput = EditText(this).apply {
+            hint = "6 Haneli Eşleştirme PIN"
+            inputType = InputType.TYPE_CLASS_NUMBER
+            isSingleLine = true
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(12) }
+        }.also { themedInputs.add(it) }
 
         val btnRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            setPadding(0, dp(10), 0, 0)
         }
-        val btnQr = Button(this).apply {
+        btnQr = Button(this).apply {
             text = "QR Tara"
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginEnd = dp(6)
+            }
             setOnClickListener {
                 val opts = ScanOptions().apply {
+                    setCaptureActivity(PortraitCaptureActivity::class.java)
                     setPrompt("PC'deki BörüKöprü QR Kodunu Tarayın")
                     setBeepEnabled(false)
-                    setOrientationLocked(false)
+                    setOrientationLocked(true)
                 }
                 qrLauncher.launch(opts)
             }
         }
-        val btnMdns = Button(this).apply {
-            text = "Wi-Fi'da Ara (mDNS)"
+        btnMdns = Button(this).apply {
+            text = "Wi-Fi Ara"
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginEnd = dp(6)
+            }
             setOnClickListener {
                 client.startMdnsDiscovery()
                 Toast.makeText(this@MainActivity, "BörüKöprü mDNS aranıyor...", Toast.LENGTH_SHORT).show()
             }
         }
-        val btnConn = Button(this).apply {
+        btnConn = Button(this).apply {
             text = "Bağlan"
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
             setOnClickListener {
                 val p = portInput.text.toString().toIntOrNull() ?: 8765
                 client.connect(hostInput.text.toString(), p, 8766, pinInput.text.toString())
             }
         }
-        ThemePalette.styleFlatButton(btnQr, this, palette, "default")
-        ThemePalette.styleFlatButton(btnMdns, this, palette, "ok")
-        ThemePalette.styleFlatButton(btnConn, this, palette, "primary")
         btnRow.addView(btnQr)
         btnRow.addView(btnMdns)
         btnRow.addView(btnConn)
 
-        card.addView(hostInput)
-        card.addView(portInput)
-        card.addView(pinInput)
-        card.addView(btnRow)
-        col.addView(card)
+        pairCard.addView(hostInput)
+        pairCard.addView(portInput)
+        pairCard.addView(pinInput)
+        pairCard.addView(btnRow)
+        col.addView(pairCard)
         sc.addView(col)
         return sc
     }
@@ -241,33 +330,48 @@ class MainActivity : AppCompatActivity(), KopruClient.Listener {
         val sc = ScrollView(this)
         val col = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            val p = dp(14)
-            setPadding(p, p, p, p)
+            val p = dp(12)
+            setPadding(p, dp(4), p, p)
         }
-        val clipCard = ThemePalette.makeCard(this, palette)
-        clipInput = EditText(this).apply { hint = "PC panosuna gönderilecek metin..." }
+        clipCard = ThemePalette.makeCard(this, palette).also { themedCards.add(it) }
+        clipCard.addView(makeSectionHeader("ORTAK PANO & HIZLI AKTARIM"))
+
+        clipInput = EditText(this).apply {
+            hint = "PC panosuna gönderilecek metin..."
+            minLines = 3
+            gravity = Gravity.TOP or Gravity.START
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(10) }
+        }.also { themedInputs.add(it) }
+
         val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        val bSendClip = Button(this).apply {
-            text = "Panoya Gönder"
+        btnSendClip = Button(this).apply {
+            text = "Gönder"
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginEnd = dp(6)
+            }
             setOnClickListener {
                 val t = clipInput.text.toString()
                 if (t.isNotEmpty()) client.sendClipboard(t)
             }
         }
-        val bPullClip = Button(this).apply {
-            text = "PC Panosunu Al"
+        btnPullClip = Button(this).apply {
+            text = "Pano Al"
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginEnd = dp(6)
+            }
             setOnClickListener { client.requestClipboard() }
         }
-        val bSendFiles = Button(this).apply {
-            text = "Foto/Dosya Gönder"
+        btnSendFiles = Button(this).apply {
+            text = "Dosya Seç"
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
             setOnClickListener { filePickerLauncher.launch(arrayOf("*/*")) }
         }
-        ThemePalette.styleFlatButton(bSendClip, this, palette, "primary")
-        ThemePalette.styleFlatButton(bPullClip, this, palette, "default")
-        ThemePalette.styleFlatButton(bSendFiles, this, palette, "ok")
-        row.addView(bSendClip)
-        row.addView(bPullClip)
-        row.addView(bSendFiles)
+        row.addView(btnSendClip)
+        row.addView(btnPullClip)
+        row.addView(btnSendFiles)
         clipCard.addView(clipInput)
         clipCard.addView(row)
         col.addView(clipCard)
@@ -283,73 +387,210 @@ class MainActivity : AppCompatActivity(), KopruClient.Listener {
 
     private fun buildStylusTab(): View {
         val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        val bar = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            setPadding(dp(8), dp(6), dp(8), dp(6))
+
+        val topWrap = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(10), dp(4), dp(10), dp(8))
         }
-        val bMode = Button(this).apply {
-            text = "Mod: S Pen Çizim"
+        stylusToolCard = ThemePalette.makeCard(this, palette).also { themedCards.add(it) }
+
+        // Mode toggle row: S Pen Live Draw <-> Touchpad Cursor
+        val modeRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(8) }
+        }
+        btnStylusMode = Button(this).apply {
+            text = "S Pen Canlı Çizim"
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginEnd = dp(6)
+            }
+            setOnClickListener { setStylusMode(false) }
+        }
+        btnTouchpadMode = Button(this).apply {
+            text = "Touchpad İmleç"
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            setOnClickListener { setStylusMode(true) }
+        }
+        modeRow.addView(btnStylusMode)
+        modeRow.addView(btnTouchpadMode)
+        stylusToolCard.addView(modeRow)
+
+        // Drawing tools: color dots + brush size + Silgi + Geri Al + Temizle
+        drawToolsRow = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        val colorAndSizeRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(8) }
+        }
+        val swatchHexes = listOf("#C84B31", "#D49B35", "#5E8B7E", "INK")
+        for (hex in swatchHexes) {
+            val dot = View(this).apply {
+                layoutParams = LinearLayout.LayoutParams(dp(26), dp(26)).apply {
+                    marginEnd = dp(8)
+                }
+                setOnClickListener {
+                    stylusView.forceEraser = false
+                    stylusView.activeColorHex = resolveSwatchHex(hex)
+                    btnErase.text = "Silgi"
+                    updateSwatchIndicators()
+                    rebuildButtonStyles()
+                }
+            }
+            colorDotViews.add(Pair(dot, hex))
+            colorAndSizeRow.addView(dot)
+        }
+        val spacer = View(this).apply {
+            layoutParams = LinearLayout.LayoutParams(0, 1, 1f)
+        }
+        colorAndSizeRow.addView(spacer)
+
+        btnBrushSize = Button(this).apply {
+            text = "Kalınlık: 6px"
             setOnClickListener {
-                stylusView.touchpadMode = !stylusView.touchpadMode
-                text = if (stylusView.touchpadMode) "Mod: Touchpad" else "Mod: S Pen Çizim"
+                brushSizeIdx = (brushSizeIdx + 1) % brushSizes.size
+                val sz = brushSizes[brushSizeIdx]
+                stylusView.brushWidth = sz
+                text = "Kalınlık: ${sz.toInt()}px"
             }
         }
-        val bErase = Button(this).apply {
+        colorAndSizeRow.addView(btnBrushSize)
+
+        val actionRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+        }
+        btnErase = Button(this).apply {
             text = "Silgi"
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginEnd = dp(6)
+            }
             setOnClickListener {
                 stylusView.forceEraser = !stylusView.forceEraser
-                text = if (stylusView.forceEraser) "Silgi (Açık)" else "Silgi"
+                text = if (stylusView.forceEraser) "Silgi Açık" else "Silgi"
+                rebuildButtonStyles()
             }
         }
-        val bUndo = Button(this).apply {
+        btnUndo = Button(this).apply {
             text = "Geri Al"
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginEnd = dp(6)
+            }
             setOnClickListener { stylusView.undo(true) }
         }
-        val bClr = Button(this).apply {
+        btnClr = Button(this).apply {
             text = "Temizle"
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
             setOnClickListener { stylusView.clearAll(true) }
         }
-        for (b in listOf(bMode, bErase, bUndo, bClr)) {
-            ThemePalette.styleFlatButton(b, this, palette, if (b == bMode) "primary" else "default")
-            bar.addView(b)
+        actionRow.addView(btnErase)
+        actionRow.addView(btnUndo)
+        actionRow.addView(btnClr)
+
+        drawToolsRow.addView(colorAndSizeRow)
+        drawToolsRow.addView(actionRow)
+        stylusToolCard.addView(drawToolsRow)
+
+        // Touchpad quick actions row
+        touchpadToolsRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            visibility = View.GONE
         }
+        btnLeftClick = Button(this).apply {
+            text = "Sol Tık"
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginEnd = dp(6)
+            }
+            setOnClickListener { stylusView.sendClick("left") }
+        }
+        btnRightClick = Button(this).apply {
+            text = "Sağ Tık"
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            setOnClickListener { stylusView.sendClick("right") }
+        }
+        touchpadToolsRow.addView(btnLeftClick)
+        touchpadToolsRow.addView(btnRightClick)
+        stylusToolCard.addView(touchpadToolsRow)
+
+        topWrap.addView(stylusToolCard)
         stylusView = StylusTouchpadView(this, client).apply {
             layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f)
         }
-        col.addView(bar)
+        col.addView(topWrap)
         col.addView(stylusView)
         return col
     }
 
+    private fun resolveSwatchHex(key: String): String {
+        return if (key == "INK") {
+            if (palette.isDark) "#F2E6D8" else "#2B3033"
+        } else {
+            key
+        }
+    }
+
+    private fun updateSwatchIndicators() {
+        for ((dot, key) in colorDotViews) {
+            val hex = resolveSwatchHex(key)
+            dot.background = ThemePalette.makeCircle(Color.parseColor(hex))
+            val selected = !stylusView.forceEraser && stylusView.activeColorHex.equals(hex, ignoreCase = true)
+            dot.scaleX = if (selected) 1.22f else 0.92f
+            dot.scaleY = if (selected) 1.22f else 0.92f
+            dot.alpha = if (selected) 1.0f else 0.72f
+        }
+    }
+
+    private fun setStylusMode(touchpad: Boolean) {
+        stylusView.touchpadMode = touchpad
+        drawToolsRow.visibility = if (touchpad) View.GONE else View.VISIBLE
+        touchpadToolsRow.visibility = if (touchpad) View.VISIBLE else View.GONE
+        rebuildButtonStyles()
+    }
+
     private fun buildGamepadTab(): View {
         val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        val bar = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            setPadding(dp(8), dp(6), dp(8), dp(6))
+        val topWrap = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(10), dp(4), dp(10), dp(8))
         }
-        val bMode = Button(this).apply {
-            text = "Mod: Yarış Direksiyonu"
+        gamepadBarCard = ThemePalette.makeCard(this, palette).also { themedCards.add(it) }
+        val bar = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        btnGamepadMode = Button(this).apply {
+            text = "Yarış Direksiyonu"
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginEnd = dp(6)
+            }
             setOnClickListener {
                 gamepadView.racingWheelMode = !gamepadView.racingWheelMode
-                text = if (gamepadView.racingWheelMode) "Mod: Yarış Direksiyonu" else "Mod: Gamepad"
+                text = if (gamepadView.racingWheelMode) "Yarış Direksiyonu" else "Gamepad Modu"
+                if (gamepadView.racingWheelMode) {
+                    gamepadView.onTabActivated()
+                }
             }
         }
-        val bCal = Button(this).apply {
+        btnCalibrate = Button(this).apply {
             text = "Merkezi Sıfırla"
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
             setOnClickListener {
                 gamepadView.calibrateCenter()
-                Toast.makeText(this@MainActivity, "Direksiyon merkezi sıfırlandı", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this@MainActivity, "Direksiyon merkezi 0.00 olarak ayarlandı", Toast.LENGTH_SHORT).show()
             }
         }
-        ThemePalette.styleFlatButton(bMode, this, palette, "primary")
-        ThemePalette.styleFlatButton(bCal, this, palette, "ok")
-        bar.addView(bMode)
-        bar.addView(bCal)
+        bar.addView(btnGamepadMode)
+        bar.addView(btnCalibrate)
+        gamepadBarCard.addView(bar)
+        topWrap.addView(gamepadBarCard)
 
         gamepadView = GamepadGyroView(this, client).apply {
             layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f)
         }
-        col.addView(bar)
+        col.addView(topWrap)
         col.addView(gamepadView)
         return col
     }
@@ -360,17 +601,81 @@ class MainActivity : AppCompatActivity(), KopruClient.Listener {
             v.visibility = if (i == idx) View.VISIBLE else View.GONE
         }
         for ((i, b) in tabButtons.withIndex()) {
-            ThemePalette.styleFlatButton(b, this, palette, if (i == idx) "primary" else "default")
+            ThemePalette.styleFlatButton(b, this, palette, if (i == idx) "primary" else "surface")
         }
+        if (idx == 3) {
+            gamepadView.onTabActivated()
+        }
+    }
+
+    private fun rebuildButtonStyles() {
+        ThemePalette.styleFlatButton(themeBtn, this, palette, "default")
+        ThemePalette.styleFlatButton(btnQr, this, palette, "default")
+        ThemePalette.styleFlatButton(btnMdns, this, palette, "ok")
+        ThemePalette.styleFlatButton(btnConn, this, palette, "primary")
+
+        ThemePalette.styleFlatButton(btnSendClip, this, palette, "primary")
+        ThemePalette.styleFlatButton(btnPullClip, this, palette, "default")
+        ThemePalette.styleFlatButton(btnSendFiles, this, palette, "ok")
+
+        ThemePalette.styleFlatButton(btnStylusMode, this, palette, if (!stylusView.touchpadMode) "primary" else "default")
+        ThemePalette.styleFlatButton(btnTouchpadMode, this, palette, if (stylusView.touchpadMode) "primary" else "default")
+        ThemePalette.styleFlatButton(btnBrushSize, this, palette, "default")
+        ThemePalette.styleFlatButton(btnErase, this, palette, if (stylusView.forceEraser) "warn" else "default")
+        ThemePalette.styleFlatButton(btnUndo, this, palette, "default")
+        ThemePalette.styleFlatButton(btnClr, this, palette, "danger")
+        ThemePalette.styleFlatButton(btnLeftClick, this, palette, "primary")
+        ThemePalette.styleFlatButton(btnRightClick, this, palette, "default")
+
+        ThemePalette.styleFlatButton(btnGamepadMode, this, palette, "primary")
+        ThemePalette.styleFlatButton(btnCalibrate, this, palette, "ok")
     }
 
     private fun rebuildColors() {
         rootLayout.setBackgroundColor(palette.canvas)
-        statusBar.background = ThemePalette.makeFlatBox(this, palette.surface, palette.border, 0, 1)
-        tabBar.setBackgroundColor(palette.surface)
+        statusBar.setBackgroundColor(palette.surface)
+        titleTv.setTextColor(palette.text)
+        statusLabel.setTextColor(if (isConnected) palette.ok else palette.muted)
+        tabBar.setBackgroundColor(palette.canvas)
+
+        for (c in themedCards) {
+            c.background = ThemePalette.makeFlatBox(this, palette.surface, 10)
+        }
+        for (h in themedHeaders) {
+            h.setTextColor(palette.muted)
+        }
+        for (hint in themedHints) {
+            hint.setTextColor(palette.muted)
+        }
+        for (inp in themedInputs) {
+            ThemePalette.styleFlatInput(inp, this, palette)
+        }
+
         stylusView.palette = palette
         gamepadView.palette = palette
+        updateSwatchIndicators()
+        rebuildButtonStyles()
         selectTab(activeTab)
+        renderArchiveItems()
+    }
+
+    private fun renderArchiveItems() {
+        archiveContainer.removeAllViews()
+        for (it in lastArchiveItems.take(25)) {
+            val row = ThemePalette.makeCard(this, palette).apply {
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = dp(8) }
+            }
+            val tv = TextView(this).apply {
+                text = "[${it.direction}] ${it.name} (${it.sizeHuman})"
+                setTextColor(palette.text)
+                textSize = 13f
+            }
+            row.addView(tv)
+            archiveContainer.addView(row)
+        }
     }
 
     private fun applyPairingUri(raw: String) {
@@ -391,6 +696,7 @@ class MainActivity : AppCompatActivity(), KopruClient.Listener {
     }
 
     override fun onConnectionChanged(connected: Boolean, statusMessage: String) {
+        isConnected = connected
         runOnUiThread {
             statusLabel.text = statusMessage
             statusLabel.setTextColor(if (connected) palette.ok else palette.muted)
@@ -407,23 +713,9 @@ class MainActivity : AppCompatActivity(), KopruClient.Listener {
     }
 
     override fun onArchiveUpdated(items: List<ArchiveItem>) {
+        lastArchiveItems = items
         runOnUiThread {
-            archiveContainer.removeAllViews()
-            for (it in items.take(25)) {
-                val row = ThemePalette.makeCard(this, palette).apply {
-                    layoutParams = LinearLayout.LayoutParams(
-                        LinearLayout.LayoutParams.MATCH_PARENT,
-                        LinearLayout.LayoutParams.WRAP_CONTENT
-                    ).apply { bottomMargin = dp(6) }
-                }
-                val tv = TextView(this).apply {
-                    text = "[${it.direction}] ${it.name} (${it.sizeHuman})"
-                    setTextColor(palette.text)
-                    textSize = 13f
-                }
-                row.addView(tv)
-                archiveContainer.addView(row)
-            }
+            renderArchiveItems()
         }
     }
 

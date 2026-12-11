@@ -39,7 +39,7 @@ PopupWindow {
     Rectangle {
         anchors.fill: parent
         color: Theme.canvas
-        border.width: 1
+        border.width: 0
         border.color: Theme.border
         radius: 4
 
@@ -99,7 +99,7 @@ PopupWindow {
                     Layout.fillWidth: true
                     Layout.preferredHeight: 36
                     color: Theme.surface
-                    border.width: 1
+                    border.width: 0
                     border.color: Theme.border
                     radius: 3
 
@@ -132,7 +132,7 @@ PopupWindow {
                             height: 22
                             radius: 2
                             color: refreshMa.containsMouse ? Theme.surfaceSubtle : Theme.canvas
-                            border.width: 1
+                            border.width: 0
                             border.color: Theme.border
 
                             Text {
@@ -161,7 +161,7 @@ PopupWindow {
                     Layout.fillWidth: true
                     Layout.preferredHeight: nErrTxt.implicitHeight + 12
                     color: Theme.surface
-                    border.width: 1
+                    border.width: 0
                     border.color: Theme.danger
                     radius: 3
 
@@ -183,7 +183,7 @@ PopupWindow {
                     Layout.fillWidth: true
                     Layout.preferredHeight: 92
                     color: Theme.surface
-                    border.width: 1
+                    border.width: 0
                     border.color: Theme.border
                     radius: 3
 
@@ -213,7 +213,7 @@ PopupWindow {
                             Layout.preferredWidth: 116
                             Layout.preferredHeight: 24
                             color: termMa.containsMouse ? Theme.surfaceSubtle : Theme.canvas
-                            border.width: 1
+                            border.width: 0
                             border.color: Theme.border
                             radius: 2
 
@@ -266,7 +266,7 @@ PopupWindow {
                                 Layout.fillWidth: true
                                 Layout.preferredHeight: 46
                                 color: Theme.surface
-                                border.width: 1
+                                border.width: 0
                                 border.color: isRunning ? Theme.ok : Theme.border
                                 radius: 3
 
@@ -314,7 +314,7 @@ PopupWindow {
                                         color: actionMa.containsMouse
                                             ? (isRunning ? Theme.danger : Theme.ok)
                                             : Theme.canvas
-                                        border.width: 1
+                                        border.width: 0
                                         border.color: isRunning ? Theme.danger : Theme.ok
                                         scale: actionMa.pressed ? 0.94 : 1.0
 

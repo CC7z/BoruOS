@@ -29,7 +29,7 @@ PopupWindow {
     Rectangle {
         anchors.fill: parent
         color: Theme.canvas
-        border.width: 1
+        border.width: 0
         border.color: Theme.border
         radius: 4
 
@@ -108,7 +108,7 @@ PopupWindow {
                         height: 22
                         radius: 2
                         color: saveMa.containsMouse ? Theme.accent : Theme.surface
-                        border.width: 1
+                        border.width: 0
                         border.color: Theme.accent
 
                         Text {
@@ -134,7 +134,7 @@ PopupWindow {
                         height: 22
                         radius: 2
                         color: copyMa.containsMouse ? Theme.surfaceSubtle : Theme.surface
-                        border.width: 1
+                        border.width: 0
                         border.color: Theme.border
 
                         Text {
@@ -161,7 +161,7 @@ PopupWindow {
                     Layout.fillWidth: true
                     Layout.preferredHeight: 132
                     color: Theme.surface
-                    border.width: 1
+                    border.width: 0
                     border.color: notesEdit.activeFocus ? Theme.textPrimary : Theme.border
                     radius: 3
 
@@ -216,7 +216,7 @@ PopupWindow {
                         height: 22
                         radius: 2
                         color: dropMa.containsMouse ? Theme.surfaceSubtle : Theme.surface
-                        border.width: 1
+                        border.width: 0
                         border.color: Theme.border
 
                         Text {
@@ -246,7 +246,7 @@ PopupWindow {
                     Layout.fillWidth: true
                     Layout.fillHeight: true
                     color: Theme.surface
-                    border.width: 1
+                    border.width: 0
                     border.color: Theme.border
                     radius: 3
 
@@ -281,7 +281,7 @@ PopupWindow {
                                 Layout.fillWidth: true
                                 Layout.preferredHeight: 28
                                 color: cMa.containsMouse ? Theme.surfaceSubtle : Theme.surface
-                                border.width: 1
+                                border.width: 0
                                 border.color: Theme.border
                                 radius: 2
 

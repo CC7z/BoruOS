@@ -1,6 +1,6 @@
 /* Boru OS Design System - Core CSS Variables & Primitives
  * Light Theme: Kum Beji | Dark Theme: RAL 7016
- * Strict flat surface discipline: 1px hairline separation, zero shadows, zero color ramps.
+ * Strict flat surface discipline: 0px borderless tonal separation, 10px radius, zero shadows.
  */
 
 :root,
@@ -9,10 +9,11 @@
 
   --boru-canvas: #F2E6D8;
   --boru-surface: #FAF4EC;
-  --boru-border: #E5D5C3;
-  --boru-surface-subtle: #E5D5C3;
+  --boru-input: #E8DAC9;
+  --boru-border: #E8DAC9;
+  --boru-surface-subtle: #E8DAC9;
   --boru-text: #2B3033;
-  --boru-text-muted: #636B70;
+  --boru-text-muted: #5C6368;
   --boru-accent: #2B3033;
   --boru-accent-contrast: #FAF4EC;
   --boru-ok: #2E5E4E;
@@ -30,9 +31,9 @@
   --boru-space-viewport: 28px;
 
   --boru-radius-none: 0px;
-  --boru-radius-xs: 2px;
-  --boru-radius-sm: 4px;
-  --boru-radius-md: 6px;
+  --boru-radius-xs: 6px;
+  --boru-radius-sm: 8px;
+  --boru-radius-md: 10px;
 
   --boru-ease-spring: cubic-bezier(0.22, 1.0, 0.36, 1.0);
   --boru-ease-snap: cubic-bezier(0.34, 1.32, 0.64, 1.0);
@@ -47,8 +48,9 @@
 
   --boru-canvas: #2B3033;
   --boru-surface: #383E42;
-  --boru-border: #4A5156;
-  --boru-surface-subtle: #4A5156;
+  --boru-input: #31373B;
+  --boru-border: #31373B;
+  --boru-surface-subtle: #31373B;
   --boru-text: #F2E6D8;
   --boru-text-muted: #BDB3A7;
   --boru-accent: #F2E6D8;
@@ -65,8 +67,9 @@
 
     --boru-canvas: #2B3033;
     --boru-surface: #383E42;
-    --boru-border: #4A5156;
-    --boru-surface-subtle: #4A5156;
+    --boru-input: #31373B;
+    --boru-border: #31373B;
+    --boru-surface-subtle: #31373B;
     --boru-text: #F2E6D8;
     --boru-text-muted: #BDB3A7;
     --boru-accent: #F2E6D8;
@@ -99,13 +102,12 @@ body {
 
 .boru-surface {
   background-color: var(--boru-surface);
-  border: 1px solid var(--boru-border);
-  border-radius: var(--boru-radius-sm);
+  border: none;
+  border-radius: var(--boru-radius-md);
 }
 
 .boru-divider {
-  border: 0;
-  border-top: 1px solid var(--boru-border);
+  border: none;
   margin: var(--boru-space-group) 0;
 }
 
@@ -203,10 +205,10 @@ body {
   gap: var(--boru-space-tight);
   min-height: 34px;
   padding: 7px 14px;
-  background-color: var(--boru-surface);
+  background-color: var(--boru-input);
   color: var(--boru-text);
-  border: 1px solid var(--boru-border);
-  border-radius: var(--boru-radius-sm);
+  border: none;
+  border-radius: var(--boru-radius-md);
   font-family: var(--boru-font-sans);
   font-size: 13px;
   font-weight: 600;
@@ -216,13 +218,11 @@ body {
   transform: translate3d(0, 0, 0) scale(1);
   transition:
     transform var(--boru-dur-normal) var(--boru-ease-spring),
-    border-color var(--boru-dur-fast) var(--boru-ease-settle),
     background-color var(--boru-dur-fast) var(--boru-ease-settle),
     color var(--boru-dur-fast) var(--boru-ease-settle);
 }
 
 .boru-btn:hover:not(:disabled) {
-  border-color: var(--boru-text);
   background-color: var(--boru-surface-subtle);
   transform: translate3d(0, -1px, 0) scale(1);
 }
@@ -246,13 +246,13 @@ body {
 .boru-btn-primary {
   background-color: var(--boru-accent);
   color: var(--boru-accent-contrast);
-  border-color: var(--boru-accent);
+  border: none;
 }
 
 .boru-btn-primary:hover:not(:disabled) {
   background-color: var(--boru-accent);
   color: var(--boru-accent-contrast);
-  border-color: var(--boru-text);
+  opacity: 0.92;
 }
 
 .boru-tab {
@@ -261,8 +261,8 @@ body {
   padding: 6px 12px;
   background-color: transparent;
   color: var(--boru-text-muted);
-  border: 1px solid transparent;
-  border-radius: var(--boru-radius-xs);
+  border: none;
+  border-radius: var(--boru-radius-md);
   font-family: var(--boru-font-sans);
   font-size: 13px;
   font-weight: 600;
@@ -271,7 +271,6 @@ body {
   transition:
     transform var(--boru-dur-normal) var(--boru-ease-spring),
     background-color var(--boru-dur-fast) var(--boru-ease-settle),
-    border-color var(--boru-dur-fast) var(--boru-ease-settle),
     color var(--boru-dur-fast) var(--boru-ease-settle);
 }
 
@@ -285,21 +284,21 @@ body {
 .boru-tab.is-active {
   color: var(--boru-text);
   background-color: var(--boru-surface);
-  border-color: var(--boru-border);
+  border: none;
 }
 
 .boru-row {
   background-color: var(--boru-surface);
-  border: 1px solid var(--boru-border);
-  border-radius: var(--boru-radius-sm);
+  border: none;
+  border-radius: var(--boru-radius-md);
   transform: translate3d(0, 0, 0);
   transition:
     transform var(--boru-dur-normal) var(--boru-ease-spring),
-    border-color var(--boru-dur-fast) var(--boru-ease-settle);
+    background-color var(--boru-dur-fast) var(--boru-ease-settle);
 }
 
 .boru-row:hover {
-  border-color: var(--boru-text-muted);
+  background-color: var(--boru-input);
   transform: translate3d(0, -1px, 0);
 }
 
@@ -307,13 +306,13 @@ body {
   width: 100%;
   min-height: 36px;
   padding: 7px 12px;
-  background-color: var(--boru-surface);
+  background-color: var(--boru-input);
   color: var(--boru-text);
-  border: 1px solid var(--boru-border);
-  border-radius: var(--boru-radius-sm);
+  border: none;
+  border-radius: var(--boru-radius-md);
   font-family: var(--boru-font-sans);
   font-size: 13px;
-  transition: border-color var(--boru-dur-fast) var(--boru-ease-settle);
+  transition: background-color var(--boru-dur-fast) var(--boru-ease-settle);
 }
 
 .boru-input::placeholder {
@@ -322,28 +321,28 @@ body {
 
 .boru-input:focus {
   outline: none;
-  border-color: var(--boru-text);
+  background-color: var(--boru-surface);
 }
 
 .boru-empty-state,
 .boru-error-state {
   padding: var(--boru-space-group);
   background-color: var(--boru-surface);
-  border: 1px solid var(--boru-border);
-  border-radius: var(--boru-radius-sm);
+  border: none;
+  border-radius: var(--boru-radius-md);
 }
 
 .boru-error-state {
-  border-color: var(--boru-danger);
+  background-color: var(--boru-input);
 }
 
 .boru-badge {
   display: inline-flex;
   align-items: center;
   padding: 2px 8px;
-  border: 1px solid var(--boru-border);
-  border-radius: var(--boru-radius-xs);
-  background-color: var(--boru-canvas);
+  border: none;
+  border-radius: var(--boru-radius-sm);
+  background-color: var(--boru-input);
   color: var(--boru-text-muted);
   font-family: var(--boru-font-mono);
   font-size: 11px;
@@ -352,17 +351,14 @@ body {
 }
 
 .boru-badge-ok {
-  border-color: var(--boru-ok);
   color: var(--boru-ok);
 }
 
 .boru-badge-warn {
-  border-color: var(--boru-warn);
   color: var(--boru-warn);
 }
 
 .boru-badge-danger {
-  border-color: var(--boru-danger);
   color: var(--boru-danger);
 }
 

@@ -15,21 +15,25 @@
           "hex": "#FAF4EC",
           "rgb": "rgb(250, 244, 236)"
         },
+        "input": {
+          "hex": "#E8DAC9",
+          "rgb": "rgb(232, 218, 201)"
+        },
         "border": {
-          "hex": "#E5D5C3",
-          "rgb": "rgb(229, 213, 195)"
+          "hex": "#E8DAC9",
+          "rgb": "rgb(232, 218, 201)"
         },
         "surfaceSubtle": {
-          "hex": "#E5D5C3",
-          "rgb": "rgb(229, 213, 195)"
+          "hex": "#E8DAC9",
+          "rgb": "rgb(232, 218, 201)"
         },
         "textPrimary": {
           "hex": "#2B3033",
           "rgb": "rgb(43, 48, 51)"
         },
         "textSecondary": {
-          "hex": "#636B70",
-          "rgb": "rgb(99, 107, 112)"
+          "hex": "#5C6368",
+          "rgb": "rgb(92, 99, 104)"
         },
         "accent": {
           "hex": "#2B3033",
@@ -69,13 +73,17 @@
           "hex": "#383E42",
           "rgb": "rgb(56, 62, 66)"
         },
+        "input": {
+          "hex": "#31373B",
+          "rgb": "rgb(49, 55, 59)"
+        },
         "border": {
-          "hex": "#4A5156",
-          "rgb": "rgb(74, 81, 86)"
+          "hex": "#31373B",
+          "rgb": "rgb(49, 55, 59)"
         },
         "surfaceSubtle": {
-          "hex": "#4A5156",
-          "rgb": "rgb(74, 81, 86)"
+          "hex": "#31373B",
+          "rgb": "rgb(49, 55, 59)"
         },
         "textPrimary": {
           "hex": "#F2E6D8",
@@ -168,13 +176,15 @@
     "viewport": "28px"
   },
   "borders": {
-    "hairline": "1px",
+    "width": "0px",
+    "hairline": "0px",
     "shadow": "none",
     "radius": {
       "none": "0px",
-      "xs": "2px",
-      "sm": "4px",
-      "md": "6px"
+      "xs": "6px",
+      "sm": "8px",
+      "md": "10px",
+      "card": "10px"
     }
   },
   "motion": {
@@ -203,9 +213,9 @@
   "antiPatterns": [
     {
       "id": 1,
-      "code": "NO_SHADOWS",
-      "title": "Gölge Yok",
-      "rule": "Buton, kart ve pencere altlarında box-shadow veya drop-shadow kullanma; katman ayrımını yalnızca yüzey rengi farkı ve 1px ince çizgilerle (#E5D5C3 / #4A5156) kur."
+      "code": "NO_SHADOWS_OR_BORDERS",
+      "title": "Gölge ve Çerçeve Kirliliği Yok",
+      "rule": "Buton, kart ve pencere altlarında box-shadow, drop-shadow veya 1px çerçeve kenarlığı kullanma; katman ayrımını yalnızca mat yüzey tonu farkı (#F2E6D8/#FAF4EC/#E8DAC9 ve #2B3033/#383E42/#31373B), 10px köşe yuvarlatma ve iç boşlukla kur."
     },
     {
       "id": 2,

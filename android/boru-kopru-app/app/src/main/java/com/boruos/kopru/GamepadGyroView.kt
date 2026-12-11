@@ -11,8 +11,13 @@ import android.hardware.SensorManager
 import android.view.MotionEvent
 import android.view.View
 import org.json.JSONObject
+import java.util.Locale
+import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.atan2
+import kotlin.math.cos
+import kotlin.math.hypot
+import kotlin.math.sin
 
 class GamepadGyroView(
     context: Context,
@@ -34,6 +39,8 @@ class GamepadGyroView(
     var sensitivity: Float = 1.6f
     private var centerAngleRad: Float = 0f
     private var rawAngleRad: Float = 0f
+    private var hasSensorSample: Boolean = false
+    private var needsAutoCenter: Boolean = true
     private var steerNorm: Float = 0f
     private var throttleVal: Float = 0f
     private var brakeVal: Float = 0f
@@ -45,10 +52,13 @@ class GamepadGyroView(
     private val sensorMgr = context.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
     private var lastEmitMs = 0L
 
-    private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
+    }
+    private val pointerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
-        strokeWidth = 6f
+        strokeCap = Paint.Cap.ROUND
+        strokeWidth = 10f
     }
     private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         textAlign = Paint.Align.CENTER
@@ -76,27 +86,70 @@ class GamepadGyroView(
         sensorMgr?.unregisterListener(this)
     }
 
-    fun calibrateCenter() {
-        centerAngleRad = rawAngleRad
+    fun onTabActivated() {
+        if (hasSensorSample) {
+            centerAngleRad = rawAngleRad
+            needsAutoCenter = false
+        } else {
+            needsAutoCenter = true
+        }
         steerNorm = 0f
         emitPacket(force = true)
         invalidate()
+    }
+
+    fun calibrateCenter() {
+        if (hasSensorSample) {
+            centerAngleRad = rawAngleRad
+            needsAutoCenter = false
+        } else {
+            needsAutoCenter = true
+        }
+        steerNorm = 0f
+        emitPacket(force = true)
+        invalidate()
+    }
+
+    private fun normalizeAngle(rad: Float): Float {
+        var d = rad
+        while (d > PI.toFloat()) d -= (2.0 * PI).toFloat()
+        while (d < -PI.toFloat()) d += (2.0 * PI).toFloat()
+        return d
     }
 
     override fun onSensorChanged(event: SensorEvent) {
         if (!racingWheelMode) return
         if (event.sensor.type == Sensor.TYPE_ROTATION_VECTOR) {
             val mat = FloatArray(9)
-            val ori = FloatArray(3)
             SensorManager.getRotationMatrixFromVector(mat, event.values)
-            SensorManager.getOrientation(mat, ori)
-            rawAngleRad = ori[1] // Pitch in landscape/portrait tilt
+            // World-up unit vector in device coordinates is row 2: (mat[6], mat[7], mat[8]).
+            // Gimbal-lock-free lateral steering angle regardless of portrait upright, angled, or flat grip.
+            rawAngleRad = atan2(
+                -mat[6].toDouble(),
+                hypot(mat[7].toDouble(), mat[8].toDouble())
+            ).toFloat()
         } else if (event.sensor.type == Sensor.TYPE_ACCELEROMETER) {
-            rawAngleRad = atan2(event.values[1].toDouble(), event.values[0].toDouble()).toFloat()
+            rawAngleRad = atan2(
+                -event.values[0].toDouble(),
+                hypot(event.values[1].toDouble(), event.values[2].toDouble())
+            ).toFloat()
+        } else {
+            return
         }
-        val delta = rawAngleRad - centerAngleRad
+
+        hasSensorSample = true
+        if (needsAutoCenter) {
+            centerAngleRad = rawAngleRad
+            needsAutoCenter = false
+            steerNorm = 0f
+            emitPacket(force = true)
+            invalidate()
+            return
+        }
+
+        val delta = normalizeAngle(rawAngleRad - centerAngleRad)
         val scaled = (delta * sensitivity).coerceIn(-1f, 1f)
-        steerNorm = if (abs(scaled) < 0.025f) 0f else scaled
+        steerNorm = if (abs(scaled) < 0.03f) 0f else scaled
         emitPacket(force = false)
         invalidate()
     }
@@ -152,41 +205,69 @@ class GamepadGyroView(
         super.onDraw(canvas)
         val w = width.toFloat()
         val h = height.toFloat()
+        val corner = ThemePalette.dp(context, 10).toFloat()
         canvas.drawColor(palette.canvas)
 
         val topZoneH = h * 0.42f
         val cx = w / 2f
-        val cy = topZoneH * 0.52f
-        val radius = minOf(w, topZoneH) * 0.36f
+        val cy = topZoneH * 0.48f
+        val radius = minOf(w, topZoneH) * 0.35f
 
         if (racingWheelMode) {
-            strokePaint.color = palette.border
-            canvas.drawCircle(cx, cy, radius, strokePaint)
-            strokePaint.color = palette.accent
+            bgPaint.color = palette.surface
+            canvas.drawCircle(cx, cy, radius, bgPaint)
+            bgPaint.color = palette.inputBg
+            canvas.drawCircle(cx, cy, radius * 0.72f, bgPaint)
+
+            pointerPaint.color = palette.accent
             val angDeg = -90f + steerNorm * 90f
             val rad = Math.toRadians(angDeg.toDouble())
-            val mx = (cx + radius * kotlin.math.cos(rad)).toFloat()
-            val my = (cy + radius * kotlin.math.sin(rad)).toFloat()
-            canvas.drawLine(cx, cy, mx, my, strokePaint)
-            textPaint.color = palette.text
-            canvas.drawText(String.format("Direksiyon: %+.2f", steerNorm), cx, cy + radius + 42f, textPaint)
+            val mx = (cx + radius * 0.88f * cos(rad)).toFloat()
+            val my = (cy + radius * 0.88f * sin(rad)).toFloat()
+            canvas.drawLine(cx, cy, mx, my, pointerPaint)
 
-            val pad = 20f
-            val pedTop = topZoneH + 10f
+            bgPaint.color = palette.accent
+            canvas.drawCircle(cx, cy, 10f, bgPaint)
+
+            val shown = if (abs(steerNorm) < 0.005f) 0f else steerNorm
+            val label = if (shown == 0f) {
+                "Direksiyon: 0.00"
+            } else {
+                String.format(Locale.US, "Direksiyon: %+.2f", shown)
+            }
+            textPaint.color = palette.text
+            canvas.drawText(label, cx, cy + radius + 44f, textPaint)
+
+            val pad = 24f
+            val pedTop = topZoneH + 14f
             val pedBottom = h * 0.72f
             pedalZones[0].rect.set(pad, pedTop, w * 0.48f, pedBottom)
             pedalZones[1].rect.set(w * 0.52f, pedTop, w - pad, pedBottom)
 
-            drawBox(canvas, pedalZones[0].rect, if (brakeVal > 0f) palette.danger else palette.surface, palette.danger, "FREN")
-            drawBox(canvas, pedalZones[1].rect, if (throttleVal > 0f) palette.ok else palette.surface, palette.ok, "GAZ")
+            drawBox(
+                canvas,
+                pedalZones[0].rect,
+                corner,
+                if (brakeVal > 0f) palette.danger else palette.surface,
+                "FREN",
+                if (brakeVal > 0f) palette.accentContrast else palette.danger
+            )
+            drawBox(
+                canvas,
+                pedalZones[1].rect,
+                corner,
+                if (throttleVal > 0f) palette.ok else palette.surface,
+                "GAZ",
+                if (throttleVal > 0f) palette.accentContrast else palette.ok
+            )
         }
 
-        // Bottom gamepad row buttons
-        val btnTop = if (racingWheelMode) h * 0.75f else h * 0.25f
+        // Bottom gamepad row buttons (0px borderless tonal cards)
+        val btnTop = if (racingWheelMode) h * 0.75f else h * 0.22f
         val cols = 4
         val rows = 2
         val cellW = (w - 40f) / cols
-        val cellH = ((h - btnTop - 20f) / rows).coerceAtLeast(64f)
+        val cellH = ((h - btnTop - 24f) / rows).coerceAtLeast(68f)
         for (i in btnZones.indices) {
             val r = i / cols
             val c = i % cols
@@ -197,8 +278,8 @@ class GamepadGyroView(
             drawBox(
                 canvas,
                 btnZones[i].rect,
+                corner,
                 if (pressed) palette.accent else palette.surface,
-                palette.border,
                 btnZones[i].label,
                 if (pressed) palette.accentContrast else palette.text
             )
@@ -208,18 +289,13 @@ class GamepadGyroView(
     private fun drawBox(
         canvas: Canvas,
         rect: RectF,
+        cornerRadius: Float,
         fill: Int,
-        border: Int,
         label: String,
         labelColor: Int = palette.text,
     ) {
-        bgPaint.style = Paint.Style.FILL
         bgPaint.color = fill
-        canvas.drawRoundRect(rect, 10f, 10f, bgPaint)
-        bgPaint.style = Paint.Style.STROKE
-        bgPaint.strokeWidth = 3f
-        bgPaint.color = border
-        canvas.drawRoundRect(rect, 10f, 10f, bgPaint)
+        canvas.drawRoundRect(rect, cornerRadius, cornerRadius, bgPaint)
         textPaint.color = labelColor
         canvas.drawText(label, rect.centerX(), rect.centerY() + 12f, textPaint)
     }
