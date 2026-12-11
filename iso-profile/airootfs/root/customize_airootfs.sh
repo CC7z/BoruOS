@@ -63,6 +63,8 @@ mkdir -p \
   /home/boru/.local/share/boru-sounds/lofi \
   /home/boru/.local/share/boru-kopru \
   /home/boru/.local/share/boru-kisa \
+  /home/boru/.local/share/Steam/compatibilitytools.d \
+  /home/boru/.cache/boru-store \
   /home/boru/BoruDrop \
   /home/boru/BoruDrop/BoruKopru \
   /home/boru/Videos/BoruGolge \
@@ -336,6 +338,24 @@ python3 -m py_compile \
   /usr/local/bin/boru-koprud \
   /usr/local/bin/boru-kopru-overlay
 
+echo "[customize_airootfs] Verifying Phase 3D BörüStore & BörüApps:"
+pacman -Q python-requests
+
+for req_3d in \
+  /usr/local/bin/boru-store \
+  /usr/local/bin/boru-apps \
+  /usr/share/applications/boru-store.desktop \
+  /usr/share/applications/boru-apps.desktop; do
+  if [[ ! -f "${req_3d}" ]]; then
+    echo "[customize_airootfs] ERROR: Missing Phase 3D file: ${req_3d}" >&2
+    exit 1
+  fi
+done
+
+python3 -m py_compile \
+  /usr/local/bin/boru-store \
+  /usr/local/bin/boru-apps
+
 echo "[customize_airootfs] Enabled system services:"
 systemctl is-enabled greetd.service seatd.service NetworkManager.service avahi-daemon.service boru-powerd.service boru-battery-limit.service || true
 
@@ -390,5 +410,5 @@ if command -v mkinitcpio >/dev/null 2>&1; then
 fi
 
 # 10. Record Boru OS release identifier
-printf 'BoruOS-Phase3C3-%s\n' "$(date +%Y.%m.%d)" > /etc/boru-release
+printf 'BoruOS-Phase3D-%s\n' "$(date +%Y.%m.%d)" > /etc/boru-release
 

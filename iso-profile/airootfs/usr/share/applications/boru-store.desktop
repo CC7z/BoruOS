@@ -1,0 +1,10 @@
+[Desktop Entry]
+Name=BörüStore
+Comment=Tek Kartta En Düşük TL Oyun Fiyat Karşılaştırıcı, Uygulama Merkezi ve Proton-GE Yöneticisi
+Exec=/usr/local/bin/boru-store
+Icon=system-software-install
+Terminal=false
+Type=Application
+Categories=System;Utility;Game;
+StartupWMClass=org.boruos.store
+Keywords=store;magaza;oyun;fiyat;tl;indirim;steam;epic;proton;umu;flatpak;pacman;waydroid;

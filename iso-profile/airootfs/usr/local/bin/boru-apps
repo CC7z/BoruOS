@@ -1,0 +1,1582 @@
+#!/usr/bin/env python3
+"""boru-apps - BörüApps: Çoklu Hesap Şifresiz Birleşik Oyun & Uygulama Kütüphanesi."""
+
+from __future__ import annotations
+
+import argparse
+import configparser
+import json
+import os
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import uuid
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+_LIB_CANDIDATES = [
+    str(Path(__file__).resolve().parent.parent.parent / "lib" / "boru-os"),
+    "/usr/lib/boru-os",
+]
+for _cand in _LIB_CANDIDATES:
+    if Path(_cand).is_dir() and _cand not in sys.path:
+        sys.path.insert(0, _cand)
+
+from boru_ui.helpers import (  # noqa: E402
+    check_gtk4_available,
+    run_cmd,
+    run_json_cmd,
+    spawn_detached,
+)
+
+FIELD_CODE_RE = re.compile(r"\s+%[fFuUdDnNickvm]")
+DEFAULT_MANGOHUD_CONF = Path("/etc/boru-os/mangohud/MangoHud.conf")
+
+
+def now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def config_dir() -> Path:
+    return Path(os.environ.get("XDG_CONFIG_HOME") or (Path.home() / ".config")) / "boru-os"
+
+
+def data_dir() -> Path:
+    return Path(os.environ.get("XDG_DATA_HOME") or (Path.home() / ".local" / "share"))
+
+
+def custom_library_path() -> Path:
+    env = os.environ.get("BORU_APPS_LIBRARY", "").strip()
+    if env:
+        return Path(env)
+    return config_dir() / "apps-library.json"
+
+
+def usage_path() -> Path:
+    env = os.environ.get("BORU_APPS_USAGE", "").strip()
+    if env:
+        return Path(env)
+    return config_dir() / "apps-usage.json"
+
+
+def vaults_root() -> Path:
+    return Path(os.environ.get("BORU_VAULTS_DIR", "/var/lib/boru-vaults"))
+
+
+def boruwin_root() -> Path:
+    return Path(os.environ.get("BORU_WIN_ROOT", "/var/lib/boru-win"))
+
+
+def case_profiles_path() -> Path:
+    env = os.environ.get("BORU_CASE_PROFILES", "").strip()
+    if env:
+        return Path(env)
+    return config_dir() / "case-profiles.json"
+
+
+def proton_tools_dir() -> Path:
+    env = os.environ.get("BORU_PROTON_TOOLS_DIR", "").strip()
+    if env:
+        return Path(env).expanduser()
+    return Path.home() / ".local" / "share" / "Steam" / "compatibilitytools.d"
+
+
+def proton_default_config_path() -> Path:
+    env = os.environ.get("BORU_PROTON_CONFIG", "").strip()
+    if env:
+        return Path(env).expanduser()
+    return config_dir() / "proton-default.json"
+
+
+def load_json_safe(path: Path, default: Any) -> Any:
+    if path.is_file():
+        try:
+            return json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            pass
+    return default
+
+
+def save_json_safe(path: Path, data: Any) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+
+
+def load_custom_library(path: Path | None = None) -> list[dict[str, Any]]:
+    data = load_json_safe(path or custom_library_path(), [])
+    return [x for x in data if isinstance(x, dict)] if isinstance(data, list) else []
+
+
+def save_custom_library(items: list[dict[str, Any]], path: Path | None = None) -> None:
+    save_json_safe(path or custom_library_path(), items)
+
+
+def load_usage(path: Path | None = None) -> dict[str, dict[str, Any]]:
+    data = load_json_safe(path or usage_path(), {})
+    return data if isinstance(data, dict) else {}
+
+
+def record_usage(entry_id: str, path: Path | None = None) -> dict[str, dict[str, Any]]:
+    fp = path or usage_path()
+    usage = load_usage(fp)
+    prev = usage.get(entry_id) or {}
+    count = int(prev.get("launch_count") or 0) + 1
+    usage[entry_id] = {
+        "last_played_at": now_iso(),
+        "launch_count": count,
+    }
+    save_json_safe(fp, usage)
+    return usage
+
+
+def format_last_played(iso_str: str | None, launch_count: int = 0) -> str:
+    if not iso_str:
+        return "Henüz oynanmadı"
+    try:
+        dt = datetime.fromisoformat(str(iso_str).replace("Z", "+00:00")).astimezone()
+        stamp = dt.strftime("%d.%m.%Y %H:%M")
+        if launch_count > 0:
+            return f"Son: {stamp} • {launch_count} kez"
+        return f"Son: {stamp}"
+    except ValueError:
+        return f"Son: {iso_str}"
+
+
+def list_available_protons(
+    tools_dir: Path | None = None,
+    config_path: Path | None = None,
+) -> tuple[str | None, list[dict[str, str]]]:
+    cfg = load_json_safe(config_path or proton_default_config_path(), {})
+    default_path = str(cfg.get("proton_path") or "").strip() or None
+    tdir = tools_dir or proton_tools_dir()
+    items: list[dict[str, str]] = []
+    if tdir.is_dir():
+        for entry in sorted(tdir.iterdir(), key=lambda p: p.name, reverse=True):
+            if entry.is_dir() and ((entry / "proton").exists() or "proton" in entry.name.lower()):
+                items.append({"name": entry.name, "path": str(entry)})
+    if default_path and not Path(default_path).is_dir():
+        default_path = None
+    if not default_path and items:
+        default_path = items[0]["path"]
+    return default_path, items
+
+
+def list_vaults(vroot: Path | None = None) -> list[dict[str, Any]]:
+    root = vroot or vaults_root()
+    if vroot is None and shutil.which("boru-vault"):
+        res = run_json_cmd(["boru-vault", "list", "--json"], timeout=4.0)
+        if isinstance(res, dict) and isinstance(res.get("vaults"), list):
+            return [v for v in res["vaults"] if isinstance(v, dict)]
+    out: list[dict[str, Any]] = []
+    if root.is_dir():
+        for entry in sorted(root.iterdir()):
+            mp = entry / "vault.json"
+            if mp.is_file():
+                v = load_json_safe(mp, None)
+                if isinstance(v, dict):
+                    out.append(v)
+    return out
+
+
+def list_prefixes(wroot: Path | None = None) -> list[str]:
+    root = (wroot or boruwin_root()) / "prefixes"
+    names = ["default"]
+    if wroot is None and shutil.which("boru-win"):
+        res = run_json_cmd(["boru-win", "prefixes", "--json"], timeout=4.0)
+        if isinstance(res, dict) and isinstance(res.get("prefixes"), list):
+            for p in res["prefixes"]:
+                n = str(p.get("name") or "")
+                if n and n not in names:
+                    names.append(n)
+            return names
+    if root.is_dir():
+        for entry in sorted(root.iterdir()):
+            if entry.is_dir() and entry.name not in names:
+                names.append(entry.name)
+    return names
+
+
+def parse_steam_acf(acf_path: Path) -> dict[str, Any] | None:
+    """Extract appid, name, LastPlayed from Steam appmanifest_*.acf without external dependencies."""
+    try:
+        text = acf_path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    kv: dict[str, str] = {}
+    for m in re.finditer(r'"([^"]+)"\s+"([^"]*)"', text):
+        kv[m.group(1).lower()] = m.group(2)
+    appid = kv.get("appid", "").strip()
+    name = kv.get("name", "").strip()
+    if not appid or not name:
+        return None
+    last_played_iso = None
+    lp_raw = kv.get("lastplayed", "").strip()
+    if lp_raw.isdigit() and int(lp_raw) > 0:
+        last_played_iso = datetime.fromtimestamp(int(lp_raw), tz=timezone.utc).isoformat()
+    return {
+        "appid": appid,
+        "name": name,
+        "last_played_at": last_played_iso,
+        "size_on_disk": kv.get("sizeondisk") or "",
+    }
+
+
+def _infer_vault_platform(name: str, case_meta: dict[str, Any], v_home: Path) -> tuple[str, list[str]]:
+    cat = str(case_meta.get("category") or "").lower()
+    lcmd = str(case_meta.get("launch_cmd") or "").strip()
+    low_name = name.lower()
+
+    if "steam" in cat or "steam" in lcmd.lower() or "steam" in low_name or (v_home / ".local/share/Steam").is_dir():
+        return "Steam", shlex.split(lcmd) if lcmd else ["steam"]
+    if "epic" in cat or "heroic" in lcmd.lower() or "epic" in low_name or (v_home / ".config/heroic").is_dir():
+        return "Epic", shlex.split(lcmd) if lcmd else ["heroic"]
+    if "gog" in cat or "lutris" in lcmd.lower() or "gog" in low_name:
+        return "GOG", shlex.split(lcmd) if lcmd else ["lutris"]
+    if "riot" in cat or "riot" in low_name:
+        return "Riot", shlex.split(lcmd) if lcmd else ["boru-win", "run"]
+    if "tarayıcı" in cat or "web" in low_name or "boru-web" in lcmd:
+        return "BörüWeb", shlex.split(lcmd) if lcmd else ["boru-web"]
+    return "Kasa", shlex.split(lcmd) if lcmd else ["boru-terminal"]
+
+
+def _scan_steamapps_dir(steamapps: Path) -> list[dict[str, Any]]:
+    games: list[dict[str, Any]] = []
+    if not steamapps.is_dir():
+        return games
+    for acf in sorted(steamapps.glob("appmanifest_*.acf")):
+        parsed = parse_steam_acf(acf)
+        if parsed and "proton" not in parsed["name"].lower() and "steam linux runtime" not in parsed["name"].lower():
+            games.append(parsed)
+    return games
+
+
+def _scan_heroic_dir(v_home: Path) -> list[tuple[str, str, str]]:
+    """Return list of (platform, app_name, title) inside a vault's Heroic config."""
+    found: list[tuple[str, str, str]] = []
+    leg_path = v_home / ".config" / "heroic" / "legendaryConfig" / "legendary" / "installed.json"
+    leg = load_json_safe(leg_path, {})
+    if isinstance(leg, dict):
+        for app_id, info in leg.items():
+            if isinstance(info, dict):
+                found.append(("Epic", str(app_id), str(info.get("title") or app_id)))
+
+    gog_path = v_home / ".config" / "heroic" / "gog_store" / "installed.json"
+    gog = load_json_safe(gog_path, {})
+    if isinstance(gog, dict):
+        for item in gog.get("installed") or []:
+            if isinstance(item, dict) and item.get("appName"):
+                found.append(("GOG", str(item["appName"]), str(item.get("title") or item["appName"])))
+    return found
+
+
+def scan_vault_entries(
+    vroot: Path | None = None,
+    cprof_path: Path | None = None,
+    home_dir: Path | None = None,
+) -> list[dict[str, Any]]:
+    entries: list[dict[str, Any]] = []
+    case_profiles = load_json_safe(cprof_path or case_profiles_path(), {})
+    if not isinstance(case_profiles, dict):
+        case_profiles = {}
+
+    vaults = list_vaults(vroot)
+    seen_ids: set[str] = set()
+
+    for v in vaults:
+        vname = str(v.get("name") or "").strip()
+        if not vname:
+            continue
+        cmeta = case_profiles.get(vname) or {}
+        no_net = bool(cmeta.get("no_net", v.get("no_net", False)))
+        v_home = Path(str(v.get("home_dir") or v.get("home") or ((vroot or vaults_root()) / vname / "home")))
+        share_dir = Path(str(v.get("share_dir") or "/srv/boru-shared/SteamLibrary"))
+
+        platform, base_cmd = _infer_vault_platform(vname, cmeta, v_home)
+
+        # 1. Discover Steam games associated with this vault
+        steam_dirs = [
+            v_home / ".local" / "share" / "Steam" / "steamapps",
+            v_home / ".steam" / "steam" / "steamapps",
+        ]
+        if platform == "Steam":
+            steam_dirs.append(share_dir / "steamapps")
+
+        steam_games_seen: set[str] = set()
+        for sdir in steam_dirs:
+            for g in _scan_steamapps_dir(sdir):
+                appid = g["appid"]
+                if appid in steam_games_seen:
+                    continue
+                steam_games_seen.add(appid)
+                eid = f"vault:{vname}:steam:{appid}"
+                if eid in seen_ids:
+                    continue
+                seen_ids.add(eid)
+                entries.append(
+                    {
+                        "id": eid,
+                        "name": g["name"],
+                        "source": "vault",
+                        "kind": "game",
+                        "badge": f"Steam • {vname}",
+                        "account_label": vname,
+                        "vault_name": vname,
+                        "no_net": no_net,
+                        "engine": "native",
+                        "command": ["steam", "-applaunch", appid],
+                        "last_played_at": g.get("last_played_at"),
+                        "description": f"İzole Steam kasası '{vname}' üzerinden şifresiz başlatılır (#{appid}).",
+                    }
+                )
+
+        # 2. Discover Heroic / Epic / GOG games inside this vault
+        for hplat, happ_id, htitle in _scan_heroic_dir(v_home):
+            eid = f"vault:{vname}:{hplat.lower()}:{happ_id}"
+            if eid in seen_ids:
+                continue
+            seen_ids.add(eid)
+            entries.append(
+                {
+                    "id": eid,
+                    "name": htitle,
+                    "source": "vault",
+                    "kind": "game",
+                    "badge": f"{hplat} • {vname}",
+                    "account_label": vname,
+                    "vault_name": vname,
+                    "no_net": no_net,
+                    "engine": "native",
+                    "command": ["heroic", "--no-gui", f"heroic://launch/{happ_id}"],
+                    "last_played_at": None,
+                    "description": f"İzole {hplat} kasası '{vname}' üzerinden başlatılır.",
+                }
+            )
+
+        # 3. Always add the vault launcher card itself so empty/ready account vaults are 1-click accessible
+        veid = f"vault:{vname}:profile"
+        if veid not in seen_ids:
+            seen_ids.add(veid)
+            entries.append(
+                {
+                    "id": veid,
+                    "name": f"{vname} ({platform} Kasası)",
+                    "source": "vault",
+                    "kind": "game" if platform in ("Steam", "Epic", "GOG", "Riot") else "app",
+                    "badge": f"{platform} • {vname}",
+                    "account_label": vname,
+                    "vault_name": vname,
+                    "no_net": no_net,
+                    "engine": "native",
+                    "command": base_cmd,
+                    "last_played_at": None,
+                    "description": f"İzole BörüVault hesabı: {' '.join(base_cmd)}",
+                }
+            )
+
+    # Also check host user's default Steam library (outside vaults)
+    user_home = home_dir or Path.home()
+    for sdir in (
+        user_home / ".local" / "share" / "Steam" / "steamapps",
+        user_home / ".steam" / "steam" / "steamapps",
+    ):
+        for g in _scan_steamapps_dir(sdir):
+            eid = f"steam-main:{g['appid']}"
+            if eid in seen_ids:
+                continue
+            seen_ids.add(eid)
+            entries.append(
+                {
+                    "id": eid,
+                    "name": g["name"],
+                    "source": "vault",
+                    "kind": "game",
+                    "badge": "Steam • Ana",
+                    "account_label": "Ana Hesap",
+                    "vault_name": None,
+                    "no_net": False,
+                    "engine": "native",
+                    "command": ["steam", "-applaunch", g["appid"]],
+                    "last_played_at": g.get("last_played_at"),
+                    "description": f"Yerel Steam kütüphanesi (#{g['appid']}).",
+                }
+            )
+
+    return entries
+
+
+def _clean_desktop_exec(raw_exec: str) -> list[str]:
+    cleaned = FIELD_CODE_RE.sub("", raw_exec).strip()
+    try:
+        return shlex.split(cleaned)
+    except ValueError:
+        return cleaned.split()
+
+
+def scan_boruwin_entries(
+    wroot: Path | None = None,
+    user_data: Path | None = None,
+) -> list[dict[str, Any]]:
+    entries: list[dict[str, Any]] = []
+    seen_keys: set[str] = set()
+
+    wr = wroot or boruwin_root()
+    ud = user_data or data_dir()
+    for idx_path in (wr / "installed.json", ud / "boru-win" / "installed.json"):
+        data = load_json_safe(idx_path, [])
+        if not isinstance(data, list):
+            continue
+        for rec in data:
+            if not isinstance(rec, dict):
+                continue
+            exe = str(rec.get("primary_executable") or "").strip()
+            pname = str(rec.get("product_name") or "").strip()
+            if not exe or not pname:
+                continue
+            prefix = str(rec.get("prefix") or "default")
+            key = f"{prefix}:{exe}".lower()
+            if key in seen_keys:
+                continue
+            seen_keys.add(key)
+            pfx_short = Path(prefix).name if "/" in prefix else prefix
+            entries.append(
+                {
+                    "id": f"boruwin:{rec.get('slug') or Path(exe).stem}",
+                    "name": pname,
+                    "source": "boruwin",
+                    "kind": "app",
+                    "badge": f"BörüWin • {pfx_short}",
+                    "account_label": f"Sanal C:\\ ({pfx_short})",
+                    "prefix": prefix,
+                    "exe_path": exe,
+                    "engine": "umu",
+                    "last_played_at": rec.get("installed_at"),
+                    "description": f"Sanal C:\\ uygulaması ({exe})",
+                }
+            )
+
+    for apps_dir in (ud / "applications", Path("/usr/share/applications")):
+        if not apps_dir.is_dir():
+            continue
+        for df in sorted(apps_dir.glob("boru-win-*.desktop")):
+            if df.name in ("boru-win-exec.desktop", "boru-win-msi.desktop"):
+                continue
+            cp = configparser.ConfigParser(interpolation=None)
+            try:
+                cp.read(df, encoding="utf-8")
+                if not cp.has_section("Desktop Entry"):
+                    continue
+                name = cp.get("Desktop Entry", "Name", fallback=df.stem)
+                raw_exec = cp.get("Desktop Entry", "Exec", fallback="")
+                cmd = _clean_desktop_exec(raw_exec)
+                if not cmd:
+                    continue
+                key = f"desktop:{df.stem}"
+                if key in seen_keys:
+                    continue
+                seen_keys.add(key)
+                entries.append(
+                    {
+                        "id": f"boruwin-desktop:{df.stem}",
+                        "name": name,
+                        "source": "boruwin",
+                        "kind": "app",
+                        "badge": "BörüWin",
+                        "account_label": "Sanal C:\\",
+                        "prefix": "default",
+                        "engine": "umu",
+                        "command": cmd,
+                        "last_played_at": None,
+                        "description": cp.get("Desktop Entry", "Comment", fallback="BörüWin Windows Uygulaması"),
+                    }
+                )
+            except Exception:
+                continue
+    return entries
+
+
+def scan_native_desktop_entries(user_data: Path | None = None) -> list[dict[str, Any]]:
+    ud = user_data or data_dir()
+    dirs = [ud / "applications", Path("/usr/share/applications")]
+    entries: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
+
+    for d in dirs:
+        if not d.is_dir():
+            continue
+        for df in sorted(d.glob("*.desktop")):
+            if df.name.startswith("boru-win-") or df.name.startswith("waydroid.") or df.name == "boru-apps.desktop":
+                continue
+            if df.name in seen_ids:
+                continue
+            cp = configparser.ConfigParser(interpolation=None)
+            try:
+                cp.read(df, encoding="utf-8")
+                if not cp.has_section("Desktop Entry"):
+                    continue
+                de = cp["Desktop Entry"]
+                if de.get("Type") != "Application":
+                    continue
+                if de.get("NoDisplay", "").lower() == "true" or de.get("Hidden", "").lower() == "true":
+                    continue
+                name = de.get("Name", "").strip()
+                raw_exec = de.get("Exec", "").strip()
+                cmd = _clean_desktop_exec(raw_exec)
+                if not name or not cmd:
+                    continue
+                cats = {c.strip().lower() for c in de.get("Categories", "").split(";") if c.strip()}
+                kind = "game" if "game" in cats else "app"
+                seen_ids.add(df.name)
+                entries.append(
+                    {
+                        "id": f"native:{df.stem}",
+                        "name": name,
+                        "source": "native",
+                        "kind": kind,
+                        "badge": "Native",
+                        "account_label": "Linux Yerel",
+                        "engine": "native",
+                        "command": cmd,
+                        "last_played_at": None,
+                        "description": de.get("Comment", "").strip() or f"Yerel uygulama ({cmd[0]})",
+                    }
+                )
+            except Exception:
+                continue
+    return entries
+
+
+def parse_waydroid_apps(output: str) -> list[dict[str, Any]]:
+    items: list[dict[str, Any]] = []
+    cur: dict[str, str] = {}
+    for line in output.splitlines() + [""]:
+        s = line.strip()
+        if not s:
+            if cur.get("packageName"):
+                pkg = cur["packageName"]
+                items.append(
+                    {
+                        "id": f"android:{pkg}",
+                        "name": cur.get("Name") or pkg,
+                        "source": "android",
+                        "kind": "app",
+                        "badge": "Android",
+                        "account_label": "Waydroid",
+                        "package_name": pkg,
+                        "engine": "android",
+                        "command": ["waydroid", "app", "launch", pkg],
+                        "last_played_at": None,
+                        "description": f"Waydroid Android ({pkg})",
+                    }
+                )
+            cur = {}
+            continue
+        if ":" in s:
+            k, v = [x.strip() for x in s.split(":", 1)]
+            cur[k] = v
+    return items
+
+
+def scan_waydroid_entries(user_data: Path | None = None) -> list[dict[str, Any]]:
+    entries: list[dict[str, Any]] = []
+    seen_pkgs: set[str] = set()
+    if shutil.which("waydroid"):
+        rc, out, _ = run_cmd(["waydroid", "app", "list"], timeout=3.0)
+        if rc == 0 and out.strip():
+            for item in parse_waydroid_apps(out):
+                pkg = item["package_name"]
+                seen_pkgs.add(pkg)
+                entries.append(item)
+
+    ud = user_data or data_dir()
+    apps_dir = ud / "applications"
+    if apps_dir.is_dir():
+        for df in sorted(apps_dir.glob("waydroid.*.desktop")):
+            pkg = df.stem.replace("waydroid.", "", 1)
+            if pkg in seen_pkgs:
+                continue
+            cp = configparser.ConfigParser(interpolation=None)
+            try:
+                cp.read(df, encoding="utf-8")
+                name = cp.get("Desktop Entry", "Name", fallback=pkg)
+                cmd = _clean_desktop_exec(cp.get("Desktop Entry", "Exec", fallback="")) or ["waydroid", "app", "launch", pkg]
+                seen_pkgs.add(pkg)
+                entries.append(
+                    {
+                        "id": f"android:{pkg}",
+                        "name": name,
+                        "source": "android",
+                        "kind": "app",
+                        "badge": "Android",
+                        "account_label": "Waydroid",
+                        "package_name": pkg,
+                        "engine": "android",
+                        "command": cmd,
+                        "last_played_at": None,
+                        "description": f"Waydroid Android ({pkg})",
+                    }
+                )
+            except Exception:
+                continue
+    return entries
+
+
+def collect_unified_library(
+    include_native: bool = True,
+    vroot: Path | None = None,
+    wroot: Path | None = None,
+    custom_path: Path | None = None,
+    usage_file: Path | None = None,
+) -> list[dict[str, Any]]:
+    usage = load_usage(usage_file)
+    all_entries: list[dict[str, Any]] = []
+
+    # Custom / External Wizard entries first
+    for c in load_custom_library(custom_path):
+        item = dict(c)
+        item.setdefault("source", "custom")
+        item.setdefault("kind", "game")
+        vname = str(item.get("vault_name") or "").strip()
+        pfx = str(item.get("prefix") or "default").strip()
+        acct = str(item.get("account_label") or "").strip()
+        if not item.get("badge"):
+            if vname:
+                item["badge"] = f"{acct or 'Harici'} • {vname}"
+            else:
+                item["badge"] = acct or f"Harici • {Path(pfx).name}"
+        all_entries.append(item)
+
+    all_entries.extend(scan_vault_entries(vroot=vroot))
+    all_entries.extend(scan_boruwin_entries(wroot=wroot))
+    all_entries.extend(scan_waydroid_entries())
+    if include_native:
+        all_entries.extend(scan_native_desktop_entries())
+
+    for e in all_entries:
+        u = usage.get(str(e.get("id") or ""))
+        if isinstance(u, dict):
+            if u.get("last_played_at"):
+                e["last_played_at"] = u["last_played_at"]
+            e["launch_count"] = int(u.get("launch_count") or 0)
+        else:
+            e.setdefault("launch_count", 0)
+
+    all_entries.sort(
+        key=lambda x: (
+            0 if x.get("source") == "custom" else (1 if x.get("source") == "vault" else (2 if x.get("source") == "boruwin" else (3 if x.get("source") == "android" else 4))),
+            0 if x.get("kind") == "game" else 1,
+            str(x.get("name") or "").lower(),
+        )
+    )
+    return all_entries
+
+
+def _build_mangohud_config_str() -> str:
+    user_conf = Path(os.environ.get("XDG_CONFIG_HOME") or (Path.home() / ".config")) / "MangoHud" / "MangoHud.conf"
+    target = user_conf if user_conf.is_file() else DEFAULT_MANGOHUD_CONF
+    if target.is_file():
+        lines = [
+            ln.strip()
+            for ln in target.read_text(encoding="utf-8", errors="replace").splitlines()
+            if ln.strip() and not ln.strip().startswith("#") and ln.strip() != "no_display"
+        ]
+        if lines:
+            return ",".join(lines)
+    return "legacy_layout=0,horizontal,horizontal_stretch=0,hud_no_margin,position=top-left,fps,gpu_stats,gpu_text=GPU,cpu_stats,cpu_text=CPU"
+
+
+def build_launch_plan(
+    entry: dict[str, Any],
+    use_hud: bool | None = None,
+    use_turbo: bool | None = None,
+    default_proton_path: str | None = None,
+) -> dict[str, Any]:
+    """Build passwordless direct launch argv + environment + pre-commands for any unified entry."""
+    hud_on = bool(entry.get("hud_enabled", False) if use_hud is None else use_hud)
+    turbo_on = bool(entry.get("turbo_enabled", False) if use_turbo is None else use_turbo)
+    engine = str(entry.get("engine") or "umu").lower()
+
+    env: dict[str, str] = {}
+    extra_env = str(entry.get("extra_env") or "").strip()
+    if extra_env:
+        for tok in shlex.split(extra_env):
+            if "=" in tok:
+                k, v = tok.split("=", 1)
+                env[k] = v
+
+    if hud_on:
+        env["MANGOHUD"] = "1"
+        env["MANGOHUD_CONFIG"] = _build_mangohud_config_str()
+
+    proton_override = str(entry.get("proton_path") or "").strip() or default_proton_path
+    if engine in ("ge-proton", "umu") and proton_override:
+        env["PROTONPATH"] = proton_override
+
+    pre_commands: list[list[str]] = []
+    if turbo_on:
+        pre_commands.append(["boru-power", "set", "turbo"])
+
+    source = str(entry.get("source") or "native")
+    vault_name = str(entry.get("vault_name") or "").strip()
+    no_net = bool(entry.get("no_net", False))
+    extra_args = shlex.split(str(entry.get("extra_args") or "").strip())
+
+    inner_cmd: list[str]
+    exe_path = str(entry.get("exe_path") or "").strip()
+    if exe_path:
+        low_exe = exe_path.lower()
+        prefix = str(entry.get("prefix") or "default").strip() or "default"
+        if low_exe.endswith(".msi"):
+            inner_cmd = ["boru-win", "install", "--prefix", prefix, exe_path]
+        elif low_exe.endswith(".exe"):
+            backend = "wine" if engine == "wine" else "umu"
+            inner_cmd = ["boru-win", "run", "--prefix", prefix, "--backend", backend, exe_path, *extra_args]
+        else:
+            inner_cmd = [exe_path, *extra_args]
+    elif source == "android" and entry.get("package_name"):
+        inner_cmd = ["waydroid", "app", "launch", str(entry["package_name"])]
+    else:
+        base_cmd = list(entry.get("command") or [])
+        inner_cmd = [*base_cmd, *extra_args]
+
+    if hud_on and shutil.which("mangohud") and inner_cmd and inner_cmd[0] != "mangohud":
+        inner_cmd = ["mangohud", *inner_cmd]
+
+    if vault_name:
+        final_argv = ["boru-vault", "run", vault_name]
+        if no_net:
+            final_argv.append("--no-net")
+        final_argv.append("--")
+        final_argv.extend(inner_cmd)
+    else:
+        final_argv = inner_cmd
+
+    return {
+        "entry_id": str(entry.get("id") or ""),
+        "name": str(entry.get("name") or ""),
+        "pre_commands": pre_commands,
+        "argv": final_argv,
+        "env": env,
+        "hud_enabled": hud_on,
+        "turbo_enabled": turbo_on,
+    }
+
+
+def execute_launch_plan(entry: dict[str, Any], plan: dict[str, Any]) -> tuple[bool, str]:
+    argv = list(plan.get("argv") or [])
+    if not argv:
+        return False, "Başlatılacak komut bulunamadı."
+
+    for pre in plan.get("pre_commands") or []:
+        if shutil.which(pre[0]):
+            run_cmd(pre, timeout=4.0)
+
+    merged_env = dict(os.environ)
+    merged_env.update({str(k): str(v) for k, v in (plan.get("env") or {}).items()})
+    try:
+        subprocess.Popen(
+            argv,
+            env=merged_env,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            stdin=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+        record_usage(str(entry.get("id") or ""))
+        return True, f"{entry.get('name', 'Uygulama')} başlatıldı."
+    except OSError as exc:
+        return False, str(exc)
+
+
+def add_or_update_custom_entry(
+    entry: dict[str, Any],
+    path: Path | None = None,
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    items = load_custom_library(path)
+    eid = str(entry.get("id") or f"custom:{uuid.uuid4().hex[:8]}")
+    clean = dict(entry)
+    clean["id"] = eid
+    clean["source"] = "custom"
+    clean.setdefault("added_at", now_iso())
+    items = [x for x in items if x.get("id") != eid]
+    items.insert(0, clean)
+    save_custom_library(items, path)
+    return items, clean
+
+
+def delete_custom_entry(entry_id: str, path: Path | None = None) -> list[dict[str, Any]]:
+    items = [x for x in load_custom_library(path) if x.get("id") != entry_id]
+    save_custom_library(items, path)
+    return items
+
+
+# --- GTK4 Application UI ---
+
+
+def launch_gui() -> int:
+    ok, msg = check_gtk4_available()
+    if not ok:
+        print(f"[boru-apps] Hata: {msg}", file=sys.stderr)
+        return 1
+
+    import gi  # type: ignore
+
+    gi.require_version("Gtk", "4.0")
+    from gi.repository import GLib, Gtk, Pango  # type: ignore
+    from boru_ui.widgets import (  # noqa: E402
+        clear_container,
+        make_badge,
+        make_button,
+        make_card,
+        make_empty_state,
+        make_heading,
+        make_kv_row,
+        make_metric_card,
+        make_muted_label,
+    )
+    from boru_ui.window import BoruApplication, BoruWindow  # noqa: E402
+
+    class AppsWindow(BoruWindow):
+        def __init__(self, app: Gtk.Application) -> None:
+            super().__init__(
+                app,
+                title="BörüApps",
+                subtitle="Çoklu Hesap Birleşik Kütüphane • Şifresiz Başlatma",
+                width=1180,
+                height=750,
+            )
+            self.entries: list[dict[str, Any]] = []
+            self.source_filter: str = "all"
+            self.kind_filter: str = "all"
+            self.editing_id: str | None = None
+            self.vault_options: list[str] = []
+            self.prefix_options: list[str] = ["default"]
+            self.proton_options: list[tuple[str, str, str]] = []
+            self.default_proton_path: str | None = None
+
+            self._build_ui()
+            self._refresh_all()
+
+        def _build_ui(self) -> None:
+            root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+
+            nav = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+            nav.add_css_class("boru-toolbar")
+            self.tab_btns: dict[str, Gtk.Button] = {}
+            for key, lbl in (
+                ("library", "Birleşik Kütüphane"),
+                ("wizard", "+ Harici .exe / .msi / Oyun Ekle"),
+            ):
+                b = make_button(lbl, "default", lambda _b, k=key: self._switch(k))
+                b.add_css_class("boru-tab")
+                self.tab_btns[key] = b
+                nav.append(b)
+
+            sp = Gtk.Box()
+            sp.set_hexpand(True)
+            nav.append(sp)
+
+            nav.append(Gtk.Label(label="BörüGame HUD:"))
+            self.global_hud_sw = Gtk.Switch()
+            self.global_hud_sw.set_active(True)
+            self.global_hud_sw.set_tooltip_text("Başlatılan oyunlarda FPS / GPU:% / CPU:% köşe HUD göster")
+            nav.append(self.global_hud_sw)
+
+            nav.append(Gtk.Label(label="Turbo:"))
+            self.global_turbo_sw = Gtk.Switch()
+            self.global_turbo_sw.set_active(False)
+            self.global_turbo_sw.set_tooltip_text("Başlatmadan önce 'boru-power set turbo' tetikle")
+            nav.append(self.global_turbo_sw)
+
+            nav.append(make_button("BörüStore", "flat", lambda _b: spawn_detached(["boru-store"])))
+            nav.append(make_button("Yenile", "flat", lambda _b: self._refresh_all()))
+            root.append(nav)
+
+            self.stack = Gtk.Stack()
+            self.stack.set_vexpand(True)
+            self.stack.add_named(self._build_library_tab(), "library")
+            self.stack.add_named(self._build_wizard_tab(), "wizard")
+            root.append(self.stack)
+
+            self.status_lbl = Gtk.Label(label="Birleşik kütüphane hazır.")
+            self.status_lbl.set_xalign(0.0)
+            self.status_lbl.add_css_class("boru-mono")
+            self.set_statusbar(self.status_lbl)
+            self.set_body(root)
+            self._switch("library")
+
+        def _switch(self, key: str) -> None:
+            self.stack.set_visible_child_name(key)
+            for k, btn in self.tab_btns.items():
+                if k == key:
+                    btn.add_css_class("boru-tab-active")
+                else:
+                    btn.remove_css_class("boru-tab-active")
+
+        # --- Tab 1: Unified Multi-Account Library ---
+        def _build_library_tab(self) -> Gtk.Widget:
+            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+            box.set_margin_start(14)
+            box.set_margin_end(14)
+            box.set_margin_top(12)
+            box.set_margin_bottom(12)
+
+            mgrid = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+            c1, self.m_total, _ = make_metric_card("BİRLEŞİK BAŞLIK", "0")
+            c2, self.m_vaults, _ = make_metric_card("HESAP KASASI (BörüVault)", "0")
+            c3, self.m_proton, _ = make_metric_card("VARSAYILAN PROTON", "Sistem")
+            mgrid.append(c1)
+            mgrid.append(c2)
+            mgrid.append(c3)
+            box.append(mgrid)
+
+            fbar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+            self.search_entry = Gtk.Entry()
+            self.search_entry.set_placeholder_text("Oyun, uygulama, hesap kasası (Steam • Hesap-1) veya paket ara...")
+            self.search_entry.set_hexpand(True)
+            self.search_entry.connect("changed", lambda _e: self._render_library())
+            fbar.append(self.search_entry)
+
+            self.kind_dd = Gtk.DropDown.new_from_strings(["Tüm Türler", "Yalnızca Oyunlar", "Yalnızca Uygulamalar"])
+            self.kind_dd.connect("notify::selected", lambda _dd, _p: self._render_library())
+            fbar.append(self.kind_dd)
+            box.append(fbar)
+
+            sbar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+            self.src_btns: dict[str, Gtk.Button] = {}
+            for skey, slbl in (
+                ("all", "Tümü"),
+                ("vault", "Hesap Kasaları"),
+                ("custom", "Harici (.exe/.msi)"),
+                ("boruwin", "BörüWin"),
+                ("android", "Waydroid Android"),
+                ("native", "Linux Native"),
+            ):
+                b = make_button(slbl, "default", lambda _b, k=skey: self._set_src_filter(k))
+                b.add_css_class("boru-tab")
+                self.src_btns[skey] = b
+                sbar.append(b)
+            self.src_btns["all"].add_css_class("boru-tab-active")
+            box.append(sbar)
+
+            sc = Gtk.ScrolledWindow()
+            sc.set_vexpand(True)
+            self.flow = Gtk.FlowBox()
+            self.flow.set_valign(Gtk.Align.START)
+            self.flow.set_max_children_per_line(2)
+            self.flow.set_min_children_per_line(1)
+            self.flow.set_row_spacing(10)
+            self.flow.set_column_spacing(10)
+            self.flow.set_homogeneous(False)
+            self.flow.set_selection_mode(Gtk.SelectionMode.NONE)
+            sc.set_child(self.flow)
+            box.append(sc)
+            return box
+
+        def _set_src_filter(self, src: str) -> None:
+            self.source_filter = src
+            for k, b in self.src_btns.items():
+                if k == src:
+                    b.add_css_class("boru-tab-active")
+                else:
+                    b.remove_css_class("boru-tab-active")
+            self._render_library()
+
+        def _refresh_all(self) -> None:
+            def _worker() -> None:
+                vaults = list_vaults()
+                prefixes = list_prefixes()
+                def_proton, protons = list_available_protons()
+                entries = collect_unified_library(include_native=True)
+                dual_boot = run_json_cmd(["boru-win", "paths", "--json"], timeout=4.0) or {}
+                GLib.idle_add(self._on_refreshed, vaults, prefixes, def_proton, protons, entries, dual_boot)
+
+            self.status_lbl.set_label("Kasalar, BörüWin, Native ve Waydroid taranıyor...")
+            threading.Thread(target=_worker, daemon=True).start()
+
+        def _on_refreshed(
+            self,
+            vaults: list[dict[str, Any]],
+            prefixes: list[str],
+            def_proton: str | None,
+            protons: list[dict[str, str]],
+            entries: list[dict[str, Any]],
+            dual_boot: dict[str, Any],
+        ) -> bool:
+            self.entries = entries
+            self.default_proton_path = def_proton
+            self.vault_options = [str(v.get("name")) for v in vaults if v.get("name")]
+            self.prefix_options = prefixes
+            self.proton_options = [("umu", "UMU • Varsayılan GE-Proton", "")]
+            for p in protons:
+                self.proton_options.append(("ge-proton", f"GE-Proton • {p['name']}", p["path"]))
+            self.proton_options.append(("wine", "Wine (Doğrudan)", ""))
+            self.proton_options.append(("native", "Doğrudan Linux İkilisi", ""))
+
+            self.m_total.set_label(str(len(entries)))
+            self.m_vaults.set_label(str(len(self.vault_options)))
+            self.m_proton.set_label(Path(def_proton).name if def_proton else "Sistem UMU")
+
+            self._sync_wizard_dropdowns()
+            self._render_dual_boot_card(dual_boot.get("dual_boot_windows") or [])
+            self._render_library()
+            self.status_lbl.set_label(f"{len(entries)} başlık yüklendi • {len(self.vault_options)} BörüVault kasası.")
+            return False
+
+        def _render_library(self) -> None:
+            child = self.flow.get_first_child()
+            while child is not None:
+                nxt = child.get_next_sibling()
+                self.flow.remove(child)
+                child = nxt
+
+            q = self.search_entry.get_text().strip().lower()
+            kind_idx = self.kind_dd.get_selected()
+            filtered: list[dict[str, Any]] = []
+            for e in self.entries:
+                if self.source_filter != "all" and e.get("source") != self.source_filter:
+                    continue
+                if kind_idx == 1 and e.get("kind") != "game":
+                    continue
+                if kind_idx == 2 and e.get("kind") != "app":
+                    continue
+                if q:
+                    hay = f"{e.get('name', '')} {e.get('badge', '')} {e.get('description', '')} {e.get('vault_name', '')}".lower()
+                    if q not in hay:
+                        continue
+                filtered.append(e)
+
+            if not filtered:
+                self.flow.append(
+                    make_empty_state(
+                        "Eşleşen Başlık Yok",
+                        "Filtreyi temizleyin veya '+ Harici .exe / .msi / Oyun Ekle' sekmesinden yeni bir oyun ekleyin.",
+                    )
+                )
+                return
+
+            for entry in filtered[:120]:
+                card, cin = make_card(None, tight=True)
+                card.set_size_request(480, -1)
+
+                top = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+                top.append(make_heading(str(entry.get("name") or "Uygulama")))
+                sp = Gtk.Box()
+                sp.set_hexpand(True)
+                top.append(sp)
+
+                if entry.get("source") == "custom":
+                    top.append(make_button("Düzenle", "flat", lambda _b, ent=entry: self._edit_custom(ent)))
+                    top.append(make_button("Sil", "danger", lambda _b, eid=entry["id"]: self._del_custom(eid)))
+                top.append(make_button("Başlat", "primary", lambda _b, ent=entry: self._launch_entry(ent)))
+                cin.append(top)
+
+                badges = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+                src = str(entry.get("source") or "native")
+                b_lvl = {"vault": "info", "custom": "warn", "boruwin": "ok", "android": "ok", "native": "neutral"}.get(src, "neutral")
+                badges.append(make_badge(str(entry.get("badge") or src), b_lvl))
+                badges.append(make_badge("Oyun" if entry.get("kind") == "game" else "Uygulama", "neutral"))
+                if entry.get("engine") in ("ge-proton", "umu") and entry.get("source") in ("custom", "boruwin"):
+                    pname = Path(str(entry.get("proton_path") or self.default_proton_path or "GE-Proton")).name
+                    badges.append(make_badge(pname, "info"))
+                if entry.get("hud_enabled"):
+                    badges.append(make_badge("HUD", "ok"))
+                if entry.get("turbo_enabled"):
+                    badges.append(make_badge("TURBO", "warn"))
+                cin.append(badges)
+
+                if entry.get("description"):
+                    desc_lbl = make_muted_label(str(entry["description"]), wrap=False)
+                    desc_lbl.set_ellipsize(Pango.EllipsizeMode.END)
+                    cin.append(desc_lbl)
+
+                last_lbl = Gtk.Label(
+                    label=format_last_played(entry.get("last_played_at"), int(entry.get("launch_count") or 0))
+                )
+                last_lbl.set_xalign(0.0)
+                last_lbl.add_css_class("boru-caption")
+                last_lbl.add_css_class("boru-mono")
+                cin.append(last_lbl)
+
+                self.flow.append(card)
+
+        def _launch_entry(self, entry: dict[str, Any]) -> None:
+            use_hud = bool(self.global_hud_sw.get_active() or entry.get("hud_enabled", False))
+            use_turbo = bool(self.global_turbo_sw.get_active() or entry.get("turbo_enabled", False))
+            plan = build_launch_plan(
+                entry,
+                use_hud=use_hud,
+                use_turbo=use_turbo,
+                default_proton_path=self.default_proton_path,
+            )
+            ok_ln, msg_ln = execute_launch_plan(entry, plan)
+            self.show_toast(msg_ln, "ok" if ok_ln else "danger")
+            self.status_lbl.set_label("Çalıştırıldı: " + " ".join(shlex.quote(x) for x in plan["argv"]))
+            if ok_ln:
+                self._refresh_all()
+
+        def _del_custom(self, eid: str) -> None:
+            delete_custom_entry(eid)
+            self.show_toast("Harici giriş kütüphaneden kaldırıldı.", "info")
+            self._refresh_all()
+
+        def _edit_custom(self, entry: dict[str, Any]) -> None:
+            self.editing_id = str(entry.get("id") or "")
+            self.w_name.set_text(str(entry.get("name") or ""))
+            self.w_path.set_text(str(entry.get("exe_path") or " ".join(entry.get("command") or [])))
+            self.w_acct.set_text(str(entry.get("account_label") or ""))
+            self.w_prefix_entry.set_text(str(entry.get("prefix") or "default"))
+            self.w_args.set_text(str(entry.get("extra_args") or ""))
+            self.w_env.set_text(str(entry.get("extra_env") or ""))
+            self.w_hud_chk.set_active(bool(entry.get("hud_enabled", True)))
+            self.w_turbo_chk.set_active(bool(entry.get("turbo_enabled", False)))
+            self.w_kind_dd.set_selected(0 if entry.get("kind", "game") == "game" else 1)
+
+            vname = str(entry.get("vault_name") or "")
+            if vname and vname in self.vault_options:
+                self.w_vault_dd.set_selected(self.vault_options.index(vname) + 1)
+            else:
+                self.w_vault_dd.set_selected(0)
+            self._switch("wizard")
+
+        # --- Tab 2: External .exe / .msi / Game Wizard ---
+        def _build_wizard_tab(self) -> Gtk.Widget:
+            sc = Gtk.ScrolledWindow()
+            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+            box.set_margin_start(14)
+            box.set_margin_end(14)
+            box.set_margin_top(12)
+            box.set_margin_bottom(12)
+
+            fcard, fin = make_card("1. Harici Oyun / .exe / .msi Dosyası Seç", tight=True)
+            prow = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+            self.w_path = Gtk.Entry()
+            self.w_path.set_placeholder_text("/path/to/game.exe, installer.msi, .AppImage veya başlatma komutu")
+            self.w_path.set_hexpand(True)
+            prow.append(self.w_path)
+            prow.append(make_button(".exe / .msi Gözat", "primary", lambda _b: self._pick_wizard_file()))
+            prow.append(make_button(".msi Analiz Et", "default", lambda _b: self._inspect_selected_msi()))
+            fin.append(prow)
+            box.append(fcard)
+
+            dbcard, self.dual_boot_box = make_card("Dual-Boot Windows Bölümleri (Doğrudan NTFS Oyun Erişimi)", tight=True)
+            box.append(dbcard)
+
+            mcard, min_box = make_card("2. Kimlik, Kasa (BörüVault), Prefix ve GE-Proton / Wine Motoru", tight=True)
+            grid = Gtk.Grid()
+            grid.set_row_spacing(8)
+            grid.set_column_spacing(10)
+
+            self.w_name = Gtk.Entry()
+            self.w_name.set_placeholder_text("Oyun veya Uygulama Adı")
+            self.w_name.set_hexpand(True)
+
+            self.w_acct = Gtk.Entry()
+            self.w_acct.set_placeholder_text("Hesap / Rozet Etiketi (örn. Steam-2, DualBoot, İş)")
+            self.w_acct.set_hexpand(True)
+
+            self.w_kind_dd = Gtk.DropDown.new_from_strings(["Oyun", "Uygulama"])
+            self.w_vault_dd = Gtk.DropDown.new_from_strings(["Kasa Yok (Doğrudan)"])
+            self.w_prefix_dd = Gtk.DropDown.new_from_strings(["default"])
+            self.w_prefix_dd.connect("notify::selected", self._on_prefix_dd_changed)
+
+            self.w_prefix_entry = Gtk.Entry()
+            self.w_prefix_entry.set_text("default")
+            self.w_prefix_entry.set_placeholder_text("Prefix adı veya yolu")
+            self.w_prefix_entry.set_hexpand(True)
+
+            self.w_engine_dd = Gtk.DropDown.new_from_strings(["UMU • Varsayılan GE-Proton", "Wine (Doğrudan)"])
+
+            grid.attach(Gtk.Label(label="Ad:"), 0, 0, 1, 1)
+            grid.attach(self.w_name, 1, 0, 1, 1)
+            grid.attach(Gtk.Label(label="Etiket:"), 2, 0, 1, 1)
+            grid.attach(self.w_acct, 3, 0, 1, 1)
+
+            grid.attach(Gtk.Label(label="Tür:"), 0, 1, 1, 1)
+            grid.attach(self.w_kind_dd, 1, 1, 1, 1)
+            grid.attach(Gtk.Label(label="Kasa (Vault):"), 2, 1, 1, 1)
+            grid.attach(self.w_vault_dd, 3, 1, 1, 1)
+
+            grid.attach(Gtk.Label(label="Kayıtlı Prefix:"), 0, 2, 1, 1)
+            grid.attach(self.w_prefix_dd, 1, 2, 1, 1)
+            grid.attach(Gtk.Label(label="Prefix Adı:"), 2, 2, 1, 1)
+            grid.attach(self.w_prefix_entry, 3, 2, 1, 1)
+
+            grid.attach(Gtk.Label(label="Çalışma Motoru:"), 0, 3, 1, 1)
+            grid.attach(self.w_engine_dd, 1, 3, 2, 1)
+            grid.attach(
+                make_button("BörüStore Proton-GE", "flat", lambda _b: spawn_detached(["boru-store", "--tab", "proton"])),
+                3,
+                3,
+                1,
+                1,
+            )
+            min_box.append(grid)
+            box.append(mcard)
+
+            pcard, pin = make_card("3. Kalıcı BörüGame HUD, Güç Profili ve Başlatma Seçenekleri", tight=True)
+            trow = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+            self.w_hud_chk = Gtk.CheckButton(label="BörüGame Köşe HUD (FPS GPU:% CPU:%)")
+            self.w_hud_chk.set_active(True)
+            self.w_turbo_chk = Gtk.CheckButton(label="Başlatırken Otomatik Turbo (boru-power set turbo)")
+            trow.append(self.w_hud_chk)
+            trow.append(self.w_turbo_chk)
+            pin.append(trow)
+
+            erow = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+            self.w_args = Gtk.Entry()
+            self.w_args.set_placeholder_text("Ek argümanlar (örn. -dx12 -fullscreen)")
+            self.w_args.set_hexpand(True)
+            self.w_env = Gtk.Entry()
+            self.w_env.set_placeholder_text("Ek ENV (örn. DXVK_ASYNC=1 WINE_FULLSCREEN_FSR=1)")
+            self.w_env.set_hexpand(True)
+            erow.append(self.w_args)
+            erow.append(self.w_env)
+            pin.append(erow)
+            box.append(pcard)
+
+            act = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+            act.append(make_button("Kütüphaneye Kaydet", "primary", lambda _b: self._save_wizard(install_msi=False)))
+            act.append(make_button(".msi Kur ve Kütüphaneye Ekle", "ok", lambda _b: self._save_wizard(install_msi=True)))
+            act.append(make_button("Formu Temizle", "flat", lambda _b: self._reset_wizard()))
+            box.append(act)
+
+            sc.set_child(box)
+            return sc
+
+        def _sync_wizard_dropdowns(self) -> None:
+            v_labels = ["Kasa Yok (Doğrudan)", *self.vault_options]
+            self.w_vault_dd.set_model(Gtk.StringList.new(v_labels))
+            self.w_prefix_dd.set_model(Gtk.StringList.new(self.prefix_options))
+            e_labels = [lbl for _, lbl, _ in self.proton_options]
+            self.w_engine_dd.set_model(Gtk.StringList.new(e_labels))
+
+        def _on_prefix_dd_changed(self, dd: Gtk.DropDown, _pspec) -> None:
+            idx = dd.get_selected()
+            if 0 <= idx < len(self.prefix_options):
+                self.w_prefix_entry.set_text(self.prefix_options[idx])
+
+        def _render_dual_boot_card(self, mounts: list[dict[str, Any]]) -> None:
+            clear_container(self.dual_boot_box)
+            if not mounts:
+                self.dual_boot_box.append(make_muted_label("Bağlı veya tespit edilen NTFS Dual-Boot Windows bölümü bulunamadı."))
+                return
+            for m in mounts:
+                row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+                dev = str(m.get("device") or "")
+                if m.get("mounted"):
+                    mnt = str(m.get("mountpoint") or "")
+                    row.append(make_badge("BAĞLI", "ok"))
+                    row.append(make_kv_row(dev, mnt))
+                    row.append(
+                        make_button(
+                            "Buradan .exe Seç",
+                            "primary",
+                            lambda _b, path=mnt: self._pick_wizard_file(start_dir=path),
+                        )
+                    )
+                else:
+                    row.append(make_badge("BAĞLI DEĞİL", "warn"))
+                    row.append(make_kv_row(dev, str(m.get("label") or "Windows NTFS")))
+                    row.append(
+                        make_button(
+                            "Windows Diskini Bağla",
+                            "default",
+                            lambda _b, d=dev: self._mount_dual_boot(d),
+                        )
+                    )
+                self.dual_boot_box.append(row)
+
+        def _mount_dual_boot(self, device: str) -> None:
+            def _worker() -> None:
+                res = run_json_cmd(["boru-win", "mount-windows", device, "--ro", "--json"], timeout=15.0) or {}
+                GLib.idle_add(self._on_dual_boot_mounted, res)
+
+            threading.Thread(target=_worker, daemon=True).start()
+
+        def _on_dual_boot_mounted(self, res: dict[str, Any]) -> bool:
+            if res.get("ok"):
+                self.show_toast(f"Bağlandı: {res.get('mountpoint')}", "ok")
+                self._refresh_all()
+            else:
+                self.show_toast(str(res.get("error") or "NTFS bölümü bağlanamadı."), "danger")
+            return False
+
+        def _pick_wizard_file(self, start_dir: str | None = None) -> None:
+            if not hasattr(Gtk, "FileDialog"):
+                return
+            dlg = Gtk.FileDialog()
+            dlg.set_title("Oyun veya Kurulum Dosyası Seçin (.exe / .msi / .AppImage)")
+            if start_dir:
+                try:
+                    from gi.repository import Gio  # type: ignore
+
+                    dlg.set_initial_folder(Gio.File.new_for_path(start_dir))
+                except Exception:
+                    pass
+
+            def _done(d, res) -> None:
+                try:
+                    f = d.open_finish(res)
+                    if f and f.get_path():
+                        p = f.get_path()
+                        self.w_path.set_text(p)
+                        if not self.w_name.get_text().strip():
+                            self.w_name.set_text(Path(p).stem.replace("_", " ").replace("-", " ").title())
+                        if p.lower().endswith(".msi"):
+                            self._inspect_selected_msi()
+                except Exception:
+                    pass
+
+            dlg.open(self, None, _done)
+
+        def _inspect_selected_msi(self) -> None:
+            p = self.w_path.get_text().strip()
+            if not p or not p.lower().endswith(".msi"):
+                self.show_toast("Analiz için geçerli bir .msi dosyası seçin.", "warn")
+                return
+            data = run_json_cmd(["boru-win", "inspect", p, "--json"], timeout=8.0)
+            if isinstance(data, dict) and data.get("ok"):
+                msi = data.get("msi") or {}
+                pname = str(msi.get("product_name") or "").strip()
+                if pname:
+                    self.w_name.set_text(pname)
+                self.show_toast(f"MSI okundu: {pname or Path(p).stem}", "ok")
+            else:
+                self.show_toast("MSI metadatası okunamadı.", "warn")
+
+        def _save_wizard(self, install_msi: bool = False) -> None:
+            raw_path = self.w_path.get_text().strip()
+            title = self.w_name.get_text().strip()
+            if not raw_path or not title:
+                self.show_toast("Dosya yolu/komutu ve oyun adı zorunludur.", "warn")
+                return
+
+            v_idx = self.w_vault_dd.get_selected()
+            vault_name = self.vault_options[v_idx - 1] if (v_idx > 0 and (v_idx - 1) < len(self.vault_options)) else ""
+            prefix = self.w_prefix_entry.get_text().strip() or "default"
+            e_idx = self.w_engine_dd.get_selected()
+            eng, _, ppath = self.proton_options[e_idx] if 0 <= e_idx < len(self.proton_options) else ("umu", "", "")
+
+            is_file_target = raw_path.lower().endswith((".exe", ".msi", ".appimage", ".sh")) or raw_path.startswith("/")
+            entry: dict[str, Any] = {
+                "id": self.editing_id or f"custom:{uuid.uuid4().hex[:8]}",
+                "name": title,
+                "kind": "game" if self.w_kind_dd.get_selected() == 0 else "app",
+                "account_label": self.w_acct.get_text().strip() or ("Harici" if is_file_target else "Özel"),
+                "vault_name": vault_name or None,
+                "prefix": prefix,
+                "engine": eng,
+                "proton_path": ppath or None,
+                "hud_enabled": self.w_hud_chk.get_active(),
+                "turbo_enabled": self.w_turbo_chk.get_active(),
+                "extra_args": self.w_args.get_text().strip(),
+                "extra_env": self.w_env.get_text().strip(),
+                "description": f"{raw_path} ({eng})",
+            }
+            if is_file_target:
+                entry["exe_path"] = raw_path
+            else:
+                entry["command"] = shlex.split(raw_path)
+
+            if install_msi and raw_path.lower().endswith(".msi"):
+                self.status_lbl.set_label(f"MSI kuruluyor: {raw_path}...")
+
+                def _worker() -> None:
+                    res = run_json_cmd(["boru-win", "install", "--prefix", prefix, "--json", raw_path], timeout=300.0)
+                    GLib.idle_add(self._on_msi_installed, entry, res)
+
+                threading.Thread(target=_worker, daemon=True).start()
+                return
+
+            add_or_update_custom_entry(entry)
+            self._reset_wizard()
+            self._refresh_all()
+            self._switch("library")
+            self.show_toast(f"Kütüphaneye kaydedildi: {title}", "ok")
+
+        def _on_msi_installed(self, entry: dict[str, Any], res: dict[str, Any] | None) -> bool:
+            if isinstance(res, dict) and res.get("ok"):
+                if res.get("primary_executable"):
+                    entry["exe_path"] = str(res["primary_executable"])
+                    entry["description"] = f"{entry['exe_path']} ({entry['engine']})"
+                add_or_update_custom_entry(entry)
+                self._reset_wizard()
+                self._refresh_all()
+                self._switch("library")
+                self.show_toast(f".msi kuruldu ve kütüphaneye eklendi: {entry['name']}", "ok")
+            else:
+                err = str((res or {}).get("error") or "MSI kurulumu başarısız.")
+                self.show_toast(err, "danger")
+            return False
+
+        def _reset_wizard(self) -> None:
+            self.editing_id = None
+            self.w_path.set_text("")
+            self.w_name.set_text("")
+            self.w_acct.set_text("")
+            self.w_args.set_text("")
+            self.w_env.set_text("")
+
+    app = BoruApplication("apps")
+    app.connect("activate", lambda a: AppsWindow(a).present())
+    return int(app.run([]))
+
+
+def run_self_check() -> int:
+    with tempfile.TemporaryDirectory() as td:
+        tpath = Path(td)
+
+        # 1. Synthetic BörüVault with Steam .acf & Epic installed.json
+        vroot = tpath / "vaults"
+        v1 = vroot / "steam-hesap-1"
+        v1_home = v1 / "home"
+        sapps = v1_home / ".local" / "share" / "Steam" / "steamapps"
+        sapps.mkdir(parents=True)
+        (v1 / "vault.json").write_text(
+            json.dumps({"name": "steam-hesap-1", "no_net": False, "home_dir": str(v1_home)}),
+            encoding="utf-8",
+        )
+        (sapps / "appmanifest_1091500.acf").write_text(
+            '"AppState"\n{\n\t"appid"\t\t"1091500"\n\t"name"\t\t"Cyberpunk 2077"\n\t"LastPlayed"\t\t"1733900000"\n}\n',
+            encoding="utf-8",
+        )
+
+        # 2. Synthetic BörüVault with Epic Heroic
+        v2 = vroot / "epic-hesap"
+        v2_home = v2 / "home"
+        leg_dir = v2_home / ".config" / "heroic" / "legendaryConfig" / "legendary"
+        leg_dir.mkdir(parents=True)
+        (v2 / "vault.json").write_text(
+            json.dumps({"name": "epic-hesap", "no_net": False, "home_dir": str(v2_home)}),
+            encoding="utf-8",
+        )
+        (leg_dir / "installed.json").write_text(
+            json.dumps({"Sugar": {"title": "Rocket League"}}),
+            encoding="utf-8",
+        )
+
+        # 3. Synthetic BörüWin installed.json
+        wroot = tpath / "boru-win"
+        wroot.mkdir(parents=True)
+        (wroot / "installed.json").write_text(
+            json.dumps(
+                [
+                    {
+                        "slug": "7zip",
+                        "product_name": "7-Zip 24.08",
+                        "prefix": "default",
+                        "primary_executable": "/var/lib/boru-win/prefixes/default/drive_c/Program Files/7-Zip/7zFM.exe",
+                    }
+                ]
+            ),
+            encoding="utf-8",
+        )
+
+        # 4. Synthetic Custom Wizard entry
+        lib_file = tpath / "apps-library.json"
+        usage_file = tpath / "apps-usage.json"
+        _, custom_ent = add_or_update_custom_entry(
+            {
+                "name": "Elden Ring",
+                "kind": "game",
+                "vault_name": "steam-hesap-1",
+                "prefix": "elden",
+                "engine": "ge-proton",
+                "proton_path": "/tmp/GE-Proton9-25",
+                "exe_path": "/mnt/win/Games/EldenRing/eldenring.exe",
+                "hud_enabled": True,
+                "turbo_enabled": True,
+            },
+            path=lib_file,
+        )
+
+        entries = collect_unified_library(
+            include_native=False,
+            vroot=vroot,
+            wroot=wroot,
+            custom_path=lib_file,
+            usage_file=usage_file,
+        )
+        names = {e["name"] for e in entries}
+        assert "Cyberpunk 2077" in names
+        assert "Rocket League" in names
+        assert "7-Zip 24.08" in names
+        assert "Elden Ring" in names
+
+        plan = build_launch_plan(custom_ent)
+        assert plan["argv"][:4] == ["boru-vault", "run", "steam-hesap-1", "--"]
+        assert "boru-win" in plan["argv"]
+        assert plan["env"].get("MANGOHUD") == "1"
+        assert plan["env"].get("PROTONPATH") == "/tmp/GE-Proton9-25"
+        assert ["boru-power", "set", "turbo"] in plan["pre_commands"]
+
+    print("[boru-apps] self-check OK")
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(
+        prog="boru-apps",
+        description="BörüApps: Çoklu Hesap Şifresiz Birleşik Oyun & Uygulama Kütüphanesi",
+    )
+    p.add_argument("--check", action="store_true", help="GTK4 başlatmadan duman testi çalıştır")
+    sub = p.add_subparsers(dest="command")
+
+    p_ls = sub.add_parser("list", help="Birleşik kütüphaneyi listele")
+    p_ls.add_argument("--source", choices=["all", "vault", "custom", "boruwin", "android", "native"], default="all")
+    p_ls.add_argument("--json", action="store_true", help="JSON çıktı ver")
+
+    p_ln = sub.add_parser("launch", help="Bir başlığı şifresiz doğrudan başlat")
+    p_ln.add_argument("entry_id", help="Başlık ID veya adı")
+    p_ln.add_argument("--hud", action="store_true", help="BörüGame HUD etkinleştir")
+    p_ln.add_argument("--turbo", action="store_true", help="boru-power set turbo etkinleştir")
+    p_ln.add_argument("--dry-run", action="store_true", help="Başlatmadan çalıştırma planını yazdır")
+    return p
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv if argv is not None else sys.argv[1:])
+    if args.check:
+        return run_self_check()
+    if args.command == "list":
+        entries = collect_unified_library(include_native=True)
+        if args.source != "all":
+            entries = [e for e in entries if e.get("source") == args.source]
+        if args.json:
+            print(json.dumps({"entries": entries, "count": len(entries)}, indent=2, ensure_ascii=False))
+        else:
+            for e in entries:
+                print(f"[{e['badge']}] {e['name']} ({e['id']})")
+        return 0
+    if args.command == "launch":
+        entries = collect_unified_library(include_native=True)
+        match = next(
+            (e for e in entries if e["id"] == args.entry_id or e["name"].lower() == args.entry_id.lower()),
+            None,
+        )
+        if match is None:
+            print(f"[boru-apps] Hata: Başlık bulunamadı: {args.entry_id}", file=sys.stderr)
+            return 1
+        def_proton, _ = list_available_protons()
+        plan = build_launch_plan(
+            match,
+            use_hud=True if args.hud else None,
+            use_turbo=True if args.turbo else None,
+            default_proton_path=def_proton,
+        )
+        if args.dry_run:
+            print(json.dumps(plan, indent=2, ensure_ascii=False))
+            return 0
+        ok_ln, msg_ln = execute_launch_plan(match, plan)
+        print(msg_ln, file=(sys.stdout if ok_ln else sys.stderr))
+        return 0 if ok_ln else 1
+    return launch_gui()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

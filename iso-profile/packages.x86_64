@@ -138,3 +138,6 @@ avahi
 nss-mdns
 openssh
 
+# Phase 3D: BoruStore & BoruApps
+python-requests
+

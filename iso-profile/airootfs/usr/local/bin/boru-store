@@ -1,0 +1,2214 @@
+#!/usr/bin/env python3
+"""boru-store - BörüStore: Tek Kartta En Düşük TL Oyun Fiyatları, Uygulama Merkezi ve Proton-GE Yöneticisi."""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Callable
+
+try:
+    import requests  # type: ignore
+except ImportError:
+    requests = None  # type: ignore
+
+_LIB_CANDIDATES = [
+    str(Path(__file__).resolve().parent.parent.parent / "lib" / "boru-os"),
+    "/usr/lib/boru-os",
+]
+for _cand in _LIB_CANDIDATES:
+    if Path(_cand).is_dir() and _cand not in sys.path:
+        sys.path.insert(0, _cand)
+
+from boru_ui.helpers import (  # noqa: E402
+    check_gtk4_available,
+    format_bytes,
+    run_cmd,
+    send_to_borudrop,
+    spawn_detached,
+)
+
+USER_AGENT = "BoruStore/1.0 (+https://boruos.local)"
+DEFAULT_FX_RATES = {"USD": 38.50, "EUR": 41.80, "GBP": 48.90, "TRY": 1.0}
+FX_TTL_SECONDS = 1800
+STORES_TTL_SECONDS = 21600
+
+STORE_ALIASES = {
+    "steam": "Steam",
+    "epic games store": "Epic Games Store TR",
+    "epic": "Epic Games Store TR",
+    "gog": "GOG",
+    "humble store": "Humble",
+    "humble": "Humble",
+    "fanatical": "Fanatical",
+    "greenmangaming": "GreenManGaming",
+    "gamersgate": "GamersGate",
+    "ubisoft store": "Ubisoft",
+    "uplay": "Ubisoft",
+    "gamesplanet": "Gamesplanet",
+    "2game": "2Game",
+    "indiegala": "IndieGala",
+    "allyouplay": "AllYouPlay",
+    "dreamgame": "DreamGame",
+}
+
+CURATED_APPS: list[dict[str, Any]] = [
+    {
+        "source": "pacman",
+        "id": "steam",
+        "name": "Steam",
+        "description": "Valve Steam PC oyun istemcisi (BörüVault kasalarıyla çoklu hesap uyumlu)",
+        "version": "Arch [multilib]",
+        "remote": "multilib",
+        "category": "Oyun",
+    },
+    {
+        "source": "pacman",
+        "id": "lutris",
+        "name": "Lutris",
+        "description": "GOG, EA, Battle.net ve açık kaynak oyun başlatıcı yöneticisi",
+        "version": "Arch [extra]",
+        "remote": "extra",
+        "category": "Oyun",
+    },
+    {
+        "source": "flatpak",
+        "id": "com.heroicgameslauncher.hgl",
+        "name": "Heroic Games Launcher",
+        "description": "Epic Games Store, GOG ve Amazon Prime Gaming yerel Linux istemcisi",
+        "version": "Flathub",
+        "remote": "flathub",
+        "category": "Oyun",
+    },
+    {
+        "source": "pacman",
+        "id": "obs-studio",
+        "name": "OBS Studio",
+        "description": "Yayın ve ekran kaydı stüdyosu (PipeWire & Wayland destekli)",
+        "version": "Arch [extra]",
+        "remote": "extra",
+        "category": "Üretkenlik",
+    },
+    {
+        "source": "flatpak",
+        "id": "com.discordapp.Discord",
+        "name": "Discord",
+        "description": "Sesli, görüntülü ve metin tabanlı oyuncu topluluk iletişimi",
+        "version": "Flathub",
+        "remote": "flathub",
+        "category": "İletişim",
+    },
+    {
+        "source": "pacman",
+        "id": "gimp",
+        "name": "GIMP",
+        "description": "Açık kaynak piksel tabanlı görsel düzenleme stüdyosu",
+        "version": "Arch [extra]",
+        "remote": "extra",
+        "category": "Tasarım",
+    },
+    {
+        "source": "pacman",
+        "id": "blender",
+        "name": "Blender",
+        "description": "3B modelleme, animasyon, render ve VFX paketi",
+        "version": "Arch [extra]",
+        "remote": "extra",
+        "category": "Tasarım",
+    },
+    {
+        "source": "pacman",
+        "id": "vlc",
+        "name": "VLC Media Player",
+        "description": "Evrensel çoklu ortam oynatıcı",
+        "version": "Arch [extra]",
+        "remote": "extra",
+        "category": "Medya",
+    },
+    {
+        "source": "pacman",
+        "id": "krita",
+        "name": "Krita",
+        "description": "Dijital çizim, konsept sanat ve tablet odaklı boyama stüdyosu",
+        "version": "Arch [extra]",
+        "remote": "extra",
+        "category": "Tasarım",
+    },
+    {
+        "source": "pacman",
+        "id": "godot",
+        "name": "Godot Engine",
+        "description": "2B ve 3B açık kaynak oyun geliştirme motoru",
+        "version": "Arch [extra]",
+        "remote": "extra",
+        "category": "Geliştirme",
+    },
+]
+
+
+def now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def config_dir() -> Path:
+    return Path(os.environ.get("XDG_CONFIG_HOME") or (Path.home() / ".config")) / "boru-os"
+
+
+def cache_dir() -> Path:
+    return Path(os.environ.get("XDG_CACHE_HOME") or (Path.home() / ".cache")) / "boru-store"
+
+
+def watchlist_path() -> Path:
+    env = os.environ.get("BORU_STORE_WATCHLIST", "").strip()
+    if env:
+        return Path(env)
+    return config_dir() / "store-watchlist.json"
+
+
+def store_config_path() -> Path:
+    env = os.environ.get("BORU_STORE_CONFIG", "").strip()
+    if env:
+        return Path(env)
+    return config_dir() / "store-config.json"
+
+
+def proton_tools_dir() -> Path:
+    env = os.environ.get("BORU_PROTON_TOOLS_DIR", "").strip()
+    if env:
+        return Path(env).expanduser()
+    return Path.home() / ".local" / "share" / "Steam" / "compatibilitytools.d"
+
+
+def proton_default_config_path() -> Path:
+    env = os.environ.get("BORU_PROTON_CONFIG", "").strip()
+    if env:
+        return Path(env).expanduser()
+    return config_dir() / "proton-default.json"
+
+
+def proton_env_dropin_path() -> Path:
+    env = os.environ.get("BORU_PROTON_ENV_DROPIN", "").strip()
+    if env:
+        return Path(env).expanduser()
+    return Path(os.environ.get("XDG_CONFIG_HOME") or (Path.home() / ".config")) / "environment.d" / "60-boru-proton.conf"
+
+
+def http_get_json(
+    url: str,
+    params: dict[str, Any] | None = None,
+    headers: dict[str, str] | None = None,
+    timeout: float = 12.0,
+) -> Any:
+    hdrs = {"User-Agent": USER_AGENT, "Accept": "application/json"}
+    if headers:
+        hdrs.update(headers)
+    if requests is not None:
+        resp = requests.get(url, params=params, headers=hdrs, timeout=timeout)
+        resp.raise_for_status()
+        return resp.json()
+    full_url = url
+    if params:
+        qs = urllib.parse.urlencode(params)
+        sep = "&" if "?" in url else "?"
+        full_url = f"{url}{sep}{qs}"
+    req = urllib.request.Request(full_url, headers=hdrs, method="GET")
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        raw = resp.read().decode("utf-8", errors="replace")
+        return json.loads(raw)
+
+
+def http_post_json(
+    url: str,
+    payload: Any,
+    params: dict[str, Any] | None = None,
+    headers: dict[str, str] | None = None,
+    timeout: float = 12.0,
+) -> Any:
+    hdrs = {"User-Agent": USER_AGENT, "Accept": "application/json", "Content-Type": "application/json"}
+    if headers:
+        hdrs.update(headers)
+    if requests is not None:
+        resp = requests.post(url, params=params, json=payload, headers=hdrs, timeout=timeout)
+        resp.raise_for_status()
+        return resp.json()
+    full_url = url
+    if params:
+        qs = urllib.parse.urlencode(params)
+        sep = "&" if "?" in url else "?"
+        full_url = f"{url}{sep}{qs}"
+    data = json.dumps(payload).encode("utf-8")
+    req = urllib.request.Request(full_url, data=data, headers=hdrs, method="POST")
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        raw = resp.read().decode("utf-8", errors="replace")
+        return json.loads(raw)
+
+
+def http_get_text(url: str, timeout: float = 15.0) -> str:
+    hdrs = {"User-Agent": USER_AGENT}
+    if requests is not None:
+        resp = requests.get(url, headers=hdrs, timeout=timeout)
+        resp.raise_for_status()
+        return resp.text
+    req = urllib.request.Request(url, headers=hdrs, method="GET")
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return resp.read().decode("utf-8", errors="replace")
+
+
+def http_download_file(
+    url: str,
+    dest: Path,
+    on_progress: Callable[[int, int], None] | None = None,
+    timeout: float = 120.0,
+) -> None:
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    hdrs = {"User-Agent": USER_AGENT}
+    if requests is not None:
+        with requests.get(url, headers=hdrs, stream=True, timeout=timeout) as resp:
+            resp.raise_for_status()
+            total = int(resp.headers.get("Content-Length") or 0)
+            done = 0
+            with dest.open("wb") as fh:
+                for chunk in resp.iter_content(chunk_size=131072):
+                    if not chunk:
+                        continue
+                    fh.write(chunk)
+                    done += len(chunk)
+                    if on_progress:
+                        on_progress(done, total)
+        return
+
+    req = urllib.request.Request(url, headers=hdrs, method="GET")
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        total = int(resp.headers.get("Content-Length") or 0)
+        done = 0
+        with dest.open("wb") as fh:
+            while True:
+                chunk = resp.read(131072)
+                if not chunk:
+                    break
+                fh.write(chunk)
+                done += len(chunk)
+                if on_progress:
+                    on_progress(done, total)
+
+
+def fetch_fx_rates_try(cache_path: Path | None = None, force: bool = False) -> dict[str, Any]:
+    """Fetch live USD/EUR/GBP -> TRY exchange rates with local cache & offline fallback."""
+    cpath = cache_path or (cache_dir() / "fx-cache.json")
+    now = time.time()
+    if not force and cpath.is_file():
+        try:
+            cached = json.loads(cpath.read_text(encoding="utf-8"))
+            if isinstance(cached, dict) and (now - float(cached.get("fetched_ts", 0))) < FX_TTL_SECONDS:
+                if isinstance(cached.get("rates"), dict) and cached["rates"].get("USD"):
+                    return cached
+        except (OSError, json.JSONDecodeError, ValueError):
+            pass
+
+    rates = dict(DEFAULT_FX_RATES)
+    source = "fallback"
+
+    # Primary: open.er-api.com (no API key required)
+    try:
+        data = http_get_json("https://open.er-api.com/v6/latest/USD", timeout=6.0)
+        raw_rates = data.get("rates") if isinstance(data, dict) else None
+        if isinstance(raw_rates, dict) and float(raw_rates.get("TRY") or 0) > 1.0:
+            try_per_usd = float(raw_rates["TRY"])
+            eur_per_usd = float(raw_rates.get("EUR") or 0.92)
+            gbp_per_usd = float(raw_rates.get("GBP") or 0.79)
+            rates = {
+                "USD": round(try_per_usd, 4),
+                "EUR": round(try_per_usd / eur_per_usd, 4) if eur_per_usd > 0 else DEFAULT_FX_RATES["EUR"],
+                "GBP": round(try_per_usd / gbp_per_usd, 4) if gbp_per_usd > 0 else DEFAULT_FX_RATES["GBP"],
+                "TRY": 1.0,
+            }
+            source = "open.er-api.com"
+    except Exception:
+        # Secondary: api.frankfurter.app
+        try:
+            data = http_get_json("https://api.frankfurter.app/latest", params={"from": "USD", "to": "TRY,EUR,GBP"}, timeout=6.0)
+            raw_rates = data.get("rates") if isinstance(data, dict) else None
+            if isinstance(raw_rates, dict) and float(raw_rates.get("TRY") or 0) > 1.0:
+                try_per_usd = float(raw_rates["TRY"])
+                eur_per_usd = float(raw_rates.get("EUR") or 0.92)
+                gbp_per_usd = float(raw_rates.get("GBP") or 0.79)
+                rates = {
+                    "USD": round(try_per_usd, 4),
+                    "EUR": round(try_per_usd / eur_per_usd, 4) if eur_per_usd > 0 else DEFAULT_FX_RATES["EUR"],
+                    "GBP": round(try_per_usd / gbp_per_usd, 4) if gbp_per_usd > 0 else DEFAULT_FX_RATES["GBP"],
+                    "TRY": 1.0,
+                }
+                source = "frankfurter.app"
+        except Exception:
+            pass
+
+    result = {
+        "rates": rates,
+        "source": source,
+        "fetched_ts": now,
+        "updated_at": now_iso(),
+    }
+    if source != "fallback":
+        try:
+            cpath.parent.mkdir(parents=True, exist_ok=True)
+            cpath.write_text(json.dumps(result, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        except OSError:
+            pass
+    return result
+
+
+def convert_to_try(amount: float, currency: str, rates: dict[str, float] | None = None) -> float:
+    if amount <= 0:
+        return 0.0
+    cur = (currency or "TRY").strip().upper()
+    if cur == "TRY":
+        return round(float(amount), 2)
+    rmap = rates or DEFAULT_FX_RATES
+    factor = float(rmap.get(cur) or rmap.get("USD") or DEFAULT_FX_RATES["USD"])
+    return round(float(amount) * factor, 2)
+
+
+def format_try(amount: float | None) -> str:
+    if amount is None:
+        return "—"
+    val = float(amount)
+    if val <= 0.0:
+        return "Ücretsiz"
+    formatted = f"{val:,.2f}".replace(",", "_").replace(".", ",").replace("_", ".")
+    return f"₺{formatted}"
+
+
+def normalize_game_title(title: str) -> str:
+    s = str(title or "").lower()
+    for ch in ("™", "®", "©", ":", "–", "—", "-", "'", "\"", ".", ",", "!", "?"):
+        s = s.replace(ch, " ")
+    s = re.sub(r"\s+", " ", s).strip()
+    return s
+
+
+def canonical_store_name(name: str) -> str:
+    raw = str(name or "").strip()
+    if not raw:
+        return "Mağaza"
+    low = raw.lower()
+    if low in STORE_ALIASES:
+        return STORE_ALIASES[low]
+    return raw
+
+
+def _fetch_cheapshark_stores(cache_path: Path | None = None) -> dict[str, str]:
+    cpath = cache_path or (cache_dir() / "cheapshark-stores.json")
+    now = time.time()
+    if cpath.is_file():
+        try:
+            cached = json.loads(cpath.read_text(encoding="utf-8"))
+            if isinstance(cached, dict) and (now - float(cached.get("ts", 0))) < STORES_TTL_SECONDS:
+                stores = cached.get("stores")
+                if isinstance(stores, dict) and stores:
+                    return {str(k): str(v) for k, v in stores.items()}
+        except (OSError, json.JSONDecodeError, ValueError):
+            pass
+
+    mapping = {
+        "1": "Steam",
+        "2": "GamersGate",
+        "3": "GreenManGaming",
+        "7": "GOG",
+        "8": "Origin",
+        "11": "Humble",
+        "13": "Ubisoft",
+        "15": "Fanatical",
+        "25": "Epic Games Store TR",
+    }
+    try:
+        data = http_get_json("https://www.cheapshark.com/api/1.0/stores", timeout=8.0)
+        if isinstance(data, list):
+            fresh: dict[str, str] = {}
+            for row in data:
+                if not isinstance(row, dict):
+                    continue
+                sid = str(row.get("storeID") or "").strip()
+                sname = canonical_store_name(str(row.get("storeName") or ""))
+                if sid:
+                    fresh[sid] = sname
+            if fresh:
+                mapping = fresh
+                try:
+                    cpath.parent.mkdir(parents=True, exist_ok=True)
+                    cpath.write_text(json.dumps({"ts": now, "stores": mapping}, indent=2) + "\n", encoding="utf-8")
+                except OSError:
+                    pass
+    except Exception:
+        pass
+    return mapping
+
+
+def _fetch_steam_tr_offers(query: str, rates: dict[str, float]) -> list[dict[str, Any]]:
+    if not query.strip():
+        return []
+    offers: list[dict[str, Any]] = []
+    try:
+        data = http_get_json(
+            "https://store.steampowered.com/api/storesearch/",
+            params={"term": query.strip(), "l": "turkish", "cc": "tr"},
+            timeout=9.0,
+        )
+        items = data.get("items") if isinstance(data, dict) else None
+        if not isinstance(items, list):
+            return []
+        for it in items[:25]:
+            if not isinstance(it, dict):
+                continue
+            appid = str(it.get("id") or "").strip()
+            name = str(it.get("name") or "").strip()
+            if not appid or not name:
+                continue
+            price_obj = it.get("price") or {}
+            if not isinstance(price_obj, dict):
+                continue
+            currency = str(price_obj.get("currency") or "USD").upper()
+            final_cents = int(price_obj.get("final") or 0)
+            init_cents = int(price_obj.get("initial") or final_cents)
+            final_orig = final_cents / 100.0
+            init_orig = init_cents / 100.0
+            price_try = convert_to_try(final_orig, currency, rates)
+            normal_try = convert_to_try(init_orig, currency, rates)
+            disc = int(price_obj.get("discount_percent") or 0)
+            if disc <= 0 and normal_try > price_try and normal_try > 0:
+                disc = int(round((1.0 - (price_try / normal_try)) * 100))
+            offers.append(
+                {
+                    "title": name,
+                    "steam_app_id": appid,
+                    "store": "Steam TR",
+                    "price_try": price_try,
+                    "normal_price_try": normal_try,
+                    "discount_pct": max(0, min(99, disc)),
+                    "orig_price": final_orig,
+                    "orig_currency": currency,
+                    "url": f"https://store.steampowered.com/app/{appid}/",
+                    "thumb": str(it.get("tiny_image") or ""),
+                    "source_api": "steam_tr",
+                }
+            )
+    except Exception:
+        pass
+    return offers
+
+
+def _fetch_cheapshark_offers(query: str, rates: dict[str, float]) -> list[dict[str, Any]]:
+    stores = _fetch_cheapshark_stores()
+    offers: list[dict[str, Any]] = []
+    params: dict[str, Any] = {"pageSize": 60}
+    if query.strip():
+        params["title"] = query.strip()
+        params["sortBy"] = "Price"
+    else:
+        params["sortBy"] = "Deal Rating"
+        params["onSale"] = "1"
+    try:
+        data = http_get_json("https://www.cheapshark.com/api/1.0/deals", params=params, timeout=10.0)
+        if not isinstance(data, list):
+            return []
+        for row in data:
+            if not isinstance(row, dict):
+                continue
+            title = str(row.get("title") or "").strip()
+            deal_id = str(row.get("dealID") or "").strip()
+            store_id = str(row.get("storeID") or "").strip()
+            if not title or not deal_id:
+                continue
+            sale_usd = float(row.get("salePrice") or 0.0)
+            norm_usd = float(row.get("normalPrice") or sale_usd)
+            savings = float(row.get("savings") or 0.0)
+            price_try = convert_to_try(sale_usd, "USD", rates)
+            normal_try = convert_to_try(norm_usd, "USD", rates)
+            disc = int(round(savings))
+            if disc <= 0 and normal_try > price_try and normal_try > 0:
+                disc = int(round((1.0 - (price_try / normal_try)) * 100))
+            steam_id = str(row.get("steamAppID") or "").strip() or None
+            store_name = stores.get(store_id) or canonical_store_name(f"Store {store_id}")
+            offers.append(
+                {
+                    "title": title,
+                    "steam_app_id": steam_id,
+                    "store": store_name,
+                    "price_try": price_try,
+                    "normal_price_try": normal_try,
+                    "discount_pct": max(0, min(99, disc)),
+                    "orig_price": sale_usd,
+                    "orig_currency": "USD",
+                    "url": f"https://www.cheapshark.com/redirect?dealID={urllib.parse.quote(deal_id)}",
+                    "thumb": str(row.get("thumb") or ""),
+                    "source_api": "cheapshark",
+                }
+            )
+    except Exception:
+        pass
+    return offers
+
+
+def _load_itad_api_key() -> str:
+    env_key = os.environ.get("ITAD_API_KEY", "").strip()
+    if env_key:
+        return env_key
+    cfg = store_config_path()
+    if cfg.is_file():
+        try:
+            data = json.loads(cfg.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                return str(data.get("itad_api_key") or "").strip()
+        except (OSError, json.JSONDecodeError):
+            pass
+    return ""
+
+
+def _fetch_itad_offers(query: str, rates: dict[str, float]) -> list[dict[str, Any]]:
+    api_key = _load_itad_api_key()
+    if not api_key or not query.strip():
+        return []
+    offers: list[dict[str, Any]] = []
+    try:
+        games = http_get_json(
+            "https://api.isthereanydeal.com/games/search/v1",
+            params={"key": api_key, "title": query.strip(), "results": 10},
+            timeout=8.0,
+        )
+        if not isinstance(games, list) or not games:
+            return []
+        id_to_title = {str(g["id"]): str(g.get("title") or "") for g in games if isinstance(g, dict) and g.get("id")}
+        if not id_to_title:
+            return []
+        prices = http_post_json(
+            "https://api.isthereanydeal.com/games/prices/v2",
+            payload=list(id_to_title.keys()),
+            params={"key": api_key, "country": "TR"},
+            timeout=10.0,
+        )
+        if not isinstance(prices, list):
+            return []
+        for gnode in prices:
+            if not isinstance(gnode, dict):
+                continue
+            gid = str(gnode.get("id") or "")
+            title = id_to_title.get(gid) or ""
+            for deal in gnode.get("deals") or []:
+                if not isinstance(deal, dict):
+                    continue
+                shop = canonical_store_name(str((deal.get("shop") or {}).get("name") or ""))
+                pinfo = deal.get("price") or {}
+                rinfo = deal.get("regular") or {}
+                amount = float(pinfo.get("amount") or 0.0)
+                cur = str(pinfo.get("currency") or "USD").upper()
+                reg_amount = float(rinfo.get("amount") or amount)
+                reg_cur = str(rinfo.get("currency") or cur).upper()
+                price_try = convert_to_try(amount, cur, rates)
+                normal_try = convert_to_try(reg_amount, reg_cur, rates)
+                disc = int(deal.get("cut") or 0)
+                url = str(deal.get("url") or "")
+                if title and url:
+                    offers.append(
+                        {
+                            "title": title,
+                            "steam_app_id": None,
+                            "store": shop,
+                            "price_try": price_try,
+                            "normal_price_try": normal_try,
+                            "discount_pct": max(0, min(99, disc)),
+                            "orig_price": amount,
+                            "orig_currency": cur,
+                            "url": url,
+                            "thumb": "",
+                            "source_api": "itad",
+                        }
+                    )
+    except Exception:
+        pass
+    return offers
+
+
+def consolidate_game_offers(raw_offers: list[dict[str, Any]], sort_by: str = "best_price") -> list[dict[str, Any]]:
+    """Collapse multi-store offers for the same game into ONE unified card showing lowest TRY price first."""
+    groups: dict[str, dict[str, Any]] = {}
+    steam_to_key: dict[str, str] = {}
+    norm_to_key: dict[str, str] = {}
+
+    for off in raw_offers:
+        title = str(off.get("title") or "").strip()
+        if not title:
+            continue
+        norm = normalize_game_title(title)
+        if not norm:
+            continue
+        steam_id = str(off.get("steam_app_id") or "").strip() or None
+
+        gkey = None
+        if steam_id and steam_id in steam_to_key:
+            gkey = steam_to_key[steam_id]
+        elif norm in norm_to_key:
+            gkey = norm_to_key[norm]
+        else:
+            gkey = f"steam:{steam_id}" if steam_id else f"title:{norm}"
+            groups[gkey] = {
+                "game_id": gkey,
+                "title": title,
+                "norm_title": norm,
+                "steam_app_id": steam_id,
+                "thumb": str(off.get("thumb") or ""),
+                "stores_map": {},
+            }
+            norm_to_key[norm] = gkey
+            if steam_id:
+                steam_to_key[steam_id] = gkey
+
+        grp = groups[gkey]
+        if steam_id and not grp.get("steam_app_id"):
+            grp["steam_app_id"] = steam_id
+            steam_to_key[steam_id] = gkey
+        if not grp.get("thumb") and off.get("thumb"):
+            grp["thumb"] = str(off["thumb"])
+
+        store_label = canonical_store_name(str(off.get("store") or "Mağaza"))
+        store_key = store_label.lower()
+        # Keep Steam TR distinct or merge plain Steam if both exist under cheaper price
+        if store_key == "steam" and "steam tr" in grp["stores_map"]:
+            store_key = "steam tr"
+        elif store_key == "steam tr" and "steam" in grp["stores_map"]:
+            existing_steam = grp["stores_map"].pop("steam")
+            grp["stores_map"]["steam tr"] = existing_steam
+
+        price_try = float(off.get("price_try") or 0.0)
+        normal_try = float(off.get("normal_price_try") or price_try)
+        disc = int(off.get("discount_pct") or 0)
+        if disc <= 0 and normal_try > price_try and normal_try > 0:
+            disc = int(round((1.0 - (price_try / normal_try)) * 100))
+
+        candidate = {
+            "store": store_label,
+            "price_try": round(price_try, 2),
+            "normal_price_try": round(normal_try, 2),
+            "discount_pct": max(0, min(99, disc)),
+            "orig_price": float(off.get("orig_price") or 0.0),
+            "orig_currency": str(off.get("orig_currency") or "TRY"),
+            "url": str(off.get("url") or ""),
+            "source_api": str(off.get("source_api") or "store"),
+        }
+
+        prev = grp["stores_map"].get(store_key)
+        if prev is None or candidate["price_try"] < prev["price_try"] or (
+            candidate["price_try"] == prev["price_try"] and candidate["source_api"] == "steam_tr"
+        ):
+            grp["stores_map"][store_key] = candidate
+
+    cards: list[dict[str, Any]] = []
+    for grp in groups.values():
+        offers_sorted = sorted(
+            grp["stores_map"].values(),
+            key=lambda x: (x["price_try"], -x["discount_pct"], x["store"]),
+        )
+        if not offers_sorted:
+            continue
+        best = offers_sorted[0]
+        cards.append(
+            {
+                "game_id": grp["game_id"],
+                "title": grp["title"],
+                "norm_title": grp["norm_title"],
+                "steam_app_id": grp.get("steam_app_id"),
+                "thumb": grp.get("thumb") or "",
+                "best_price_try": best["price_try"],
+                "normal_price_try": best["normal_price_try"],
+                "discount_pct": best["discount_pct"],
+                "best_store": best["store"],
+                "best_url": best["url"],
+                "offers": offers_sorted,
+                "other_offers": offers_sorted[1:],
+            }
+        )
+
+    if sort_by == "discount":
+        cards.sort(key=lambda c: (-c["discount_pct"], c["best_price_try"], c["title"]))
+    else:
+        cards.sort(key=lambda c: (c["best_price_try"], -c["discount_pct"], c["title"]))
+    return cards
+
+
+def search_game_deals(query: str, sort_by: str = "best_price") -> dict[str, Any]:
+    fx = fetch_fx_rates_try()
+    rates = fx["rates"]
+    raw_offers: list[dict[str, Any]] = []
+    raw_offers.extend(_fetch_cheapshark_offers(query, rates))
+    raw_offers.extend(_fetch_steam_tr_offers(query, rates))
+    raw_offers.extend(_fetch_itad_offers(query, rates))
+    cards = consolidate_game_offers(raw_offers, sort_by=sort_by)
+    return {
+        "query": query,
+        "fx": fx,
+        "cards": cards,
+        "raw_offer_count": len(raw_offers),
+    }
+
+
+def load_watchlist(path: Path | None = None) -> list[dict[str, Any]]:
+    fp = path or watchlist_path()
+    if fp.is_file():
+        try:
+            data = json.loads(fp.read_text(encoding="utf-8"))
+            if isinstance(data, list):
+                return [x for x in data if isinstance(x, dict)]
+        except (OSError, json.JSONDecodeError):
+            pass
+    return []
+
+
+def save_watchlist(items: list[dict[str, Any]], path: Path | None = None) -> Path:
+    fp = path or watchlist_path()
+    fp.parent.mkdir(parents=True, exist_ok=True)
+    fp.write_text(json.dumps(items, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    return fp
+
+
+def add_watchlist_item(
+    card: dict[str, Any],
+    target_price_try: float,
+    path: Path | None = None,
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    items = load_watchlist(path)
+    gid = str(card.get("game_id") or f"title:{normalize_game_title(card.get('title', ''))}")
+    entry = {
+        "game_id": gid,
+        "title": str(card.get("title") or "Oyun"),
+        "norm_title": normalize_game_title(str(card.get("title") or "")),
+        "steam_app_id": card.get("steam_app_id"),
+        "target_price_try": round(max(0.0, float(target_price_try)), 2),
+        "last_price_try": round(float(card.get("best_price_try") or 0.0), 2),
+        "last_store": str(card.get("best_store") or "Mağaza"),
+        "last_discount_pct": int(card.get("discount_pct") or 0),
+        "best_url": str(card.get("best_url") or ""),
+        "last_notified_price_try": None,
+        "added_at": now_iso(),
+    }
+    items = [it for it in items if it.get("game_id") != gid]
+    items.insert(0, entry)
+    save_watchlist(items, path)
+    return items, entry
+
+
+def remove_watchlist_item(game_id: str, path: Path | None = None) -> list[dict[str, Any]]:
+    items = [it for it in load_watchlist(path) if it.get("game_id") != game_id]
+    save_watchlist(items, path)
+    return items
+
+
+def format_price_drop_card(
+    title: str,
+    current_price_try: float,
+    target_price_try: float,
+    store_name: str,
+    discount_pct: int,
+    url: str,
+) -> str:
+    return (
+        f"[BörüStore Fiyat Alarmı] {title}\n"
+        f"En Ucuz Mağaza: {store_name} | Güncel: {format_try(current_price_try)} (-%{discount_pct})\n"
+        f"Hedef TL: {format_try(target_price_try)}\n"
+        f"Bağlantı: {url}"
+    )
+
+
+def trigger_price_alert(
+    item: dict[str, Any],
+    current_price_try: float,
+    store_name: str,
+    discount_pct: int,
+    url: str,
+) -> dict[str, Any]:
+    title = str(item.get("title") or "Oyun")
+    target = float(item.get("target_price_try") or 0.0)
+    card_text = format_price_drop_card(title, current_price_try, target, store_name, discount_pct, url)
+
+    notified = False
+    if shutil.which("notify-send"):
+        rc, _, _ = run_cmd(
+            [
+                "notify-send",
+                "-a",
+                "BörüStore",
+                f"{title} Hedef Fiyatta!",
+                f"{store_name}: {format_try(current_price_try)} (-%{discount_pct})",
+            ],
+            timeout=4.0,
+        )
+        notified = rc == 0
+
+    drop_ok, drop_msg = send_to_borudrop(text=card_text, source="boru-store")
+    return {
+        "game_id": item.get("game_id"),
+        "title": title,
+        "price_try": current_price_try,
+        "target_price_try": target,
+        "store": store_name,
+        "discount_pct": discount_pct,
+        "url": url,
+        "desktop_notified": notified,
+        "borudrop_sent": drop_ok,
+        "borudrop_msg": drop_msg,
+        "card_text": card_text,
+    }
+
+
+def evaluate_watchlist_alerts(
+    watchlist: list[dict[str, Any]],
+    current_cards_by_id: dict[str, dict[str, Any]],
+    notify: bool = True,
+    watchlist_file: Path | None = None,
+) -> list[dict[str, Any]]:
+    alerts: list[dict[str, Any]] = []
+    changed = False
+
+    # Build normalized title lookup too
+    by_norm: dict[str, dict[str, Any]] = {}
+    for card in current_cards_by_id.values():
+        nt = normalize_game_title(str(card.get("title") or ""))
+        if nt:
+            by_norm[nt] = card
+
+    for item in watchlist:
+        gid = str(item.get("game_id") or "")
+        nt = normalize_game_title(str(item.get("title") or ""))
+        card = current_cards_by_id.get(gid) or by_norm.get(nt)
+        if not card:
+            continue
+
+        cur_price = float(card.get("best_price_try") or 0.0)
+        target = float(item.get("target_price_try") or 0.0)
+        store_name = str(card.get("best_store") or item.get("last_store") or "Mağaza")
+        disc = int(card.get("discount_pct") or 0)
+        url = str(card.get("best_url") or item.get("best_url") or "")
+
+        item["last_price_try"] = cur_price
+        item["last_store"] = store_name
+        item["last_discount_pct"] = disc
+        if url:
+            item["best_url"] = url
+        changed = True
+
+        prev_notified = item.get("last_notified_price_try")
+        if cur_price <= target and (prev_notified is None or cur_price < float(prev_notified)):
+            if notify:
+                alert = trigger_price_alert(item, cur_price, store_name, disc, url)
+            else:
+                alert = {
+                    "game_id": gid,
+                    "title": item.get("title"),
+                    "price_try": cur_price,
+                    "target_price_try": target,
+                    "store": store_name,
+                    "discount_pct": disc,
+                    "url": url,
+                    "desktop_notified": False,
+                    "borudrop_sent": False,
+                    "card_text": format_price_drop_card(
+                        str(item.get("title") or ""), cur_price, target, store_name, disc, url
+                    ),
+                }
+            item["last_notified_price_try"] = cur_price
+            alerts.append(alert)
+
+    if changed and watchlist_file is not None:
+        save_watchlist(watchlist, watchlist_file)
+    elif changed and notify:
+        save_watchlist(watchlist)
+    return alerts
+
+
+def check_watchlist_live(notify: bool = True, path: Path | None = None) -> list[dict[str, Any]]:
+    items = load_watchlist(path)
+    if not items:
+        return []
+    cards_map: dict[str, dict[str, Any]] = {}
+    for item in items:
+        title = str(item.get("title") or "").strip()
+        if not title:
+            continue
+        res = search_game_deals(title)
+        for c in res.get("cards") or []:
+            cards_map[str(c["game_id"])] = c
+    return evaluate_watchlist_alerts(items, cards_map, notify=notify, watchlist_file=path or watchlist_path())
+
+
+# --- Unified App & Game Package Manager (pacman + flatpak + waydroid) ---
+
+
+def parse_pacman_search(output: str) -> list[dict[str, Any]]:
+    items: list[dict[str, Any]] = []
+    lines = output.splitlines()
+    idx = 0
+    while idx < len(lines):
+        header = lines[idx]
+        if "/" in header and not header.startswith(" "):
+            desc = ""
+            if idx + 1 < len(lines) and lines[idx + 1].startswith(" "):
+                desc = lines[idx + 1].strip()
+                idx += 1
+            parts = header.strip().split()
+            repo_pkg = parts[0]
+            repo, pkg = repo_pkg.split("/", 1)
+            ver = parts[1] if len(parts) > 1 else ""
+            installed = "[installed" in header
+            items.append(
+                {
+                    "source": "pacman",
+                    "id": pkg,
+                    "name": pkg,
+                    "repo": repo,
+                    "remote": repo,
+                    "version": ver,
+                    "description": desc,
+                    "installed": installed,
+                }
+            )
+        idx += 1
+    return items
+
+
+def parse_flatpak_search(output: str, installed_ids: set[str] | None = None) -> list[dict[str, Any]]:
+    inst = installed_ids or set()
+    items: list[dict[str, Any]] = []
+    for line in output.splitlines():
+        s = line.strip()
+        if not s:
+            continue
+        cols = [c.strip() for c in s.split("\t")]
+        if len(cols) < 3:
+            continue
+        name = cols[0]
+        desc = cols[1]
+        app_id = cols[2]
+        ver = cols[3] if len(cols) > 3 else ""
+        remote = (cols[4].split(",")[0].strip() if len(cols) > 4 and cols[4] else "flathub")
+        items.append(
+            {
+                "source": "flatpak",
+                "id": app_id,
+                "name": name or app_id,
+                "remote": remote,
+                "version": ver,
+                "description": desc,
+                "installed": app_id in inst,
+            }
+        )
+    return items
+
+
+def parse_waydroid_apps(output: str) -> list[dict[str, Any]]:
+    items: list[dict[str, Any]] = []
+    cur: dict[str, str] = {}
+    for line in output.splitlines() + [""]:
+        s = line.strip()
+        if not s:
+            if cur.get("packageName"):
+                pkg = cur["packageName"]
+                items.append(
+                    {
+                        "source": "waydroid",
+                        "id": pkg,
+                        "name": cur.get("Name") or pkg,
+                        "remote": "waydroid",
+                        "version": cur.get("Version") or "Android",
+                        "description": f"Waydroid Android uygulaması ({pkg})",
+                        "installed": True,
+                    }
+                )
+            cur = {}
+            continue
+        if ":" in s:
+            k, v = [x.strip() for x in s.split(":", 1)]
+            cur[k] = v
+    return items
+
+
+def build_pkg_action_cmd(
+    source: str,
+    action: str,
+    pkg_id: str,
+    remote: str = "flathub",
+) -> list[str]:
+    src = source.strip().lower()
+    act = action.strip().lower()
+    if src == "pacman":
+        if act == "install":
+            base = ["pacman", "-S", "--noconfirm", pkg_id]
+        else:
+            base = ["pacman", "-Rns", "--noconfirm", pkg_id]
+        if os.geteuid() != 0 and shutil.which("pkexec"):
+            return ["pkexec", *base]
+        return base
+    if src == "flatpak":
+        if act == "install":
+            return ["flatpak", "install", "-y", remote or "flathub", pkg_id]
+        if act == "launch":
+            return ["flatpak", "run", pkg_id]
+        return ["flatpak", "uninstall", "-y", pkg_id]
+    if src == "waydroid":
+        if act == "install":
+            return ["waydroid", "app", "install", pkg_id]
+        if act == "launch":
+            return ["waydroid", "app", "launch", pkg_id]
+        return ["waydroid", "app", "remove", pkg_id]
+    raise ValueError(f"Bilinmeyen paket kaynağı: {source}")
+
+
+def _installed_pacman_set() -> set[str]:
+    if not shutil.which("pacman"):
+        return set()
+    rc, out, _ = run_cmd(["pacman", "-Qq"], timeout=6.0)
+    if rc != 0:
+        return set()
+    return {line.strip() for line in out.splitlines() if line.strip()}
+
+
+def _installed_flatpak_set() -> set[str]:
+    if not shutil.which("flatpak"):
+        return set()
+    rc, out, _ = run_cmd(["flatpak", "list", "--app", "--columns=application"], timeout=6.0)
+    if rc != 0:
+        return set()
+    return {line.strip() for line in out.splitlines() if line.strip()}
+
+
+def search_unified_packages(query: str = "", source_filter: str = "all") -> list[dict[str, Any]]:
+    q = query.strip()
+    src_f = source_filter.strip().lower()
+    pac_installed = _installed_pacman_set()
+    fp_installed = _installed_flatpak_set()
+    results: list[dict[str, Any]] = []
+
+    if not q:
+        for entry in CURATED_APPS:
+            if src_f != "all" and entry["source"] != src_f:
+                continue
+            item = dict(entry)
+            if item["source"] == "pacman":
+                item["installed"] = item["id"] in pac_installed
+            elif item["source"] == "flatpak":
+                item["installed"] = item["id"] in fp_installed
+            results.append(item)
+
+        if src_f in ("all", "waydroid") and shutil.which("waydroid"):
+            rc, out, _ = run_cmd(["waydroid", "app", "list"], timeout=4.0)
+            if rc == 0 and out.strip():
+                results.extend(parse_waydroid_apps(out))
+        return results
+
+    if src_f in ("all", "pacman") and shutil.which("pacman"):
+        rc, out, _ = run_cmd(["pacman", "-Ss", q], timeout=10.0)
+        if rc == 0 and out.strip():
+            results.extend(parse_pacman_search(out)[:35])
+
+    if src_f in ("all", "flatpak") and shutil.which("flatpak"):
+        rc, out, _ = run_cmd(
+            ["flatpak", "search", "--columns=name,description,application,version,remotes", q],
+            timeout=12.0,
+        )
+        if rc == 0 and out.strip():
+            results.extend(parse_flatpak_search(out, fp_installed)[:25])
+
+    if src_f in ("all", "waydroid") and shutil.which("waydroid"):
+        rc, out, _ = run_cmd(["waydroid", "app", "list"], timeout=4.0)
+        if rc == 0 and out.strip():
+            qlow = q.lower()
+            for app in parse_waydroid_apps(out):
+                if qlow in app["name"].lower() or qlow in app["id"].lower():
+                    results.append(app)
+
+    return results
+
+
+# --- Proton-GE & umu-launcher Version Manager ---
+
+
+def load_default_proton(config_path: Path | None = None) -> dict[str, Any]:
+    fp = config_path or proton_default_config_path()
+    if fp.is_file():
+        try:
+            data = json.loads(fp.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                return data
+        except (OSError, json.JSONDecodeError):
+            pass
+    return {}
+
+
+def list_installed_protons(
+    tools_dir: Path | None = None,
+    config_path: Path | None = None,
+) -> list[dict[str, Any]]:
+    tdir = tools_dir or proton_tools_dir()
+    cfg = load_default_proton(config_path)
+    default_name = str(cfg.get("name") or "")
+    default_path = str(cfg.get("proton_path") or "")
+
+    items: list[dict[str, Any]] = []
+    if not tdir.is_dir():
+        return items
+    for entry in sorted(tdir.iterdir(), key=lambda p: p.name, reverse=True):
+        if not entry.is_dir():
+            continue
+        is_proton = (entry / "proton").exists() or (entry / "compatibilitytool.vdf").exists() or "proton" in entry.name.lower()
+        if not is_proton:
+            continue
+        is_def = entry.name == default_name or str(entry) == default_path
+        items.append(
+            {
+                "name": entry.name,
+                "path": str(entry),
+                "is_default": is_def,
+                "has_proton_bin": (entry / "proton").exists(),
+            }
+        )
+    return items
+
+
+def parse_proton_ge_releases(raw_releases: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    releases: list[dict[str, Any]] = []
+    for rel in raw_releases:
+        if not isinstance(rel, dict) or rel.get("draft"):
+            continue
+        tag = str(rel.get("tag_name") or "").strip()
+        if not tag:
+            continue
+        tar_url = ""
+        tar_size = 0
+        sha_url = ""
+        for asset in rel.get("assets") or []:
+            if not isinstance(asset, dict):
+                continue
+            aname = str(asset.get("name") or "")
+            dl = str(asset.get("browser_download_url") or "")
+            if aname.endswith(".tar.gz") and dl:
+                tar_url = dl
+                tar_size = int(asset.get("size") or 0)
+            elif aname.endswith(".sha512sum") and dl:
+                sha_url = dl
+        if not tar_url:
+            continue
+        releases.append(
+            {
+                "tag_name": tag,
+                "name": str(rel.get("name") or tag),
+                "published_at": str(rel.get("published_at") or "")[:10],
+                "download_url": tar_url,
+                "size": tar_size,
+                "checksum_url": sha_url,
+            }
+        )
+    return releases
+
+
+def fetch_proton_ge_releases(limit: int = 15) -> list[dict[str, Any]]:
+    data = http_get_json(
+        "https://api.github.com/repos/GloriousEggroll/proton-ge-custom/releases",
+        params={"per_page": limit},
+        headers={"Accept": "application/vnd.github+json"},
+        timeout=12.0,
+    )
+    if not isinstance(data, list):
+        return []
+    return parse_proton_ge_releases(data)
+
+
+def set_default_proton(
+    name: str,
+    proton_path: Path,
+    config_path: Path | None = None,
+    env_dropin_path: Path | None = None,
+) -> dict[str, Any]:
+    cfg_fp = config_path or proton_default_config_path()
+    env_fp = env_dropin_path or proton_env_dropin_path()
+    payload = {
+        "name": name,
+        "proton_path": str(proton_path),
+        "updated_at": now_iso(),
+    }
+    cfg_fp.parent.mkdir(parents=True, exist_ok=True)
+    cfg_fp.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+
+    env_fp.parent.mkdir(parents=True, exist_ok=True)
+    env_fp.write_text(
+        f"# BörüStore varsayılan GE-Proton (umu-run uyumlu)\nPROTONPATH={proton_path}\n",
+        encoding="utf-8",
+    )
+    return payload
+
+
+def _safe_extract_tar_gz(archive_path: Path, dest_dir: Path) -> Path | None:
+    dest_resolved = dest_dir.resolve()
+    top_dirs: set[str] = set()
+    with tarfile.open(archive_path, "r:gz") as tf:
+        members = tf.getmembers()
+        for m in members:
+            target = (dest_dir / m.name).resolve()
+            if not str(target).startswith(str(dest_resolved) + os.sep) and target != dest_resolved:
+                raise ValueError(f"Güvensiz arşiv yolu engellendi: {m.name}")
+            first = m.name.lstrip("./").split("/", 1)[0]
+            if first:
+                top_dirs.add(first)
+        if sys.version_info >= (3, 12):
+            tf.extractall(dest_dir, filter="tar")
+        else:
+            tf.extractall(dest_dir)
+    if len(top_dirs) == 1:
+        cand = dest_dir / next(iter(top_dirs))
+        if cand.is_dir():
+            return cand
+    return None
+
+
+def install_proton_ge_release(
+    release: dict[str, Any],
+    tools_dir: Path | None = None,
+    on_progress: Callable[[int, int, str], None] | None = None,
+) -> tuple[bool, str, Path | None]:
+    tdir = tools_dir or proton_tools_dir()
+    tdir.mkdir(parents=True, exist_ok=True)
+    tag = str(release.get("tag_name") or "").strip()
+    dl_url = str(release.get("download_url") or "").strip()
+    sha_url = str(release.get("checksum_url") or "").strip()
+    if not tag or not dl_url:
+        return False, "Geçersiz Proton-GE sürüm bilgisi.", None
+
+    try:
+        with tempfile.TemporaryDirectory(prefix="boru-proton-") as td:
+            tmp_tar = Path(td) / f"{tag}.tar.gz"
+            http_download_file(
+                dl_url,
+                tmp_tar,
+                on_progress=(lambda d, t: on_progress(d, t, "İndiriliyor") if on_progress else None),
+            )
+            if sha_url:
+                if on_progress:
+                    on_progress(1, 1, "SHA-512 doğrulanıyor")
+                expected_line = http_get_text(sha_url, timeout=15.0).strip().splitlines()[0]
+                expected_hex = expected_line.split()[0].lower()
+                h = hashlib.sha512()
+                with tmp_tar.open("rb") as fh:
+                    while True:
+                        buf = fh.read(262144)
+                        if not buf:
+                            break
+                        h.update(buf)
+                actual_hex = h.hexdigest().lower()
+                if expected_hex and actual_hex != expected_hex:
+                    return False, f"SHA-512 doğrulama hatası ({tag})", None
+
+            if on_progress:
+                on_progress(1, 1, "Arşiv çıkartılıyor")
+            extracted = _safe_extract_tar_gz(tmp_tar, tdir)
+            final_dir = extracted if (extracted and extracted.is_dir()) else (tdir / tag)
+            return True, f"{tag} kuruldu -> {final_dir}", final_dir
+    except Exception as exc:
+        return False, str(exc), None
+
+
+def remove_installed_proton(name: str, tools_dir: Path | None = None) -> tuple[bool, str]:
+    tdir = tools_dir or proton_tools_dir()
+    target = (tdir / name).resolve()
+    if not str(target).startswith(str(tdir.resolve()) + os.sep):
+        return False, "Geçersiz Proton yolu."
+    if not target.is_dir():
+        return False, f"Bulunamadı: {name}"
+    shutil.rmtree(target)
+    return True, f"Kaldırıldı: {name}"
+
+
+# --- GTK4 Application UI ---
+
+
+def launch_gui(initial_tab: str = "games") -> int:
+    ok, msg = check_gtk4_available()
+    if not ok:
+        print(f"[boru-store] Hata: {msg}", file=sys.stderr)
+        return 1
+
+    import gi  # type: ignore
+
+    gi.require_version("Gtk", "4.0")
+    from gi.repository import GLib, Gtk, Pango  # type: ignore
+    from boru_ui.widgets import (  # noqa: E402
+        clear_container,
+        make_badge,
+        make_button,
+        make_card,
+        make_empty_state,
+        make_error_state,
+        make_heading,
+        make_kv_row,
+        make_metric_card,
+        make_muted_label,
+    )
+    from boru_ui.window import BoruApplication, BoruWindow  # noqa: E402
+
+    class StoreWindow(BoruWindow):
+        def __init__(self, app: Gtk.Application, tab: str = "games") -> None:
+            super().__init__(
+                app,
+                title="BörüStore",
+                subtitle="En Düşük TL Fiyat • Uygulamalar • Proton-GE",
+                width=1160,
+                height=740,
+            )
+            self.fx_info: dict[str, Any] = {"rates": dict(DEFAULT_FX_RATES), "source": "varsayılan"}
+            self.deal_cards: list[dict[str, Any]] = []
+            self.proton_releases: list[dict[str, Any]] = []
+            self.app_source_filter: str = "all"
+            self._build_ui()
+            self._switch(tab if tab in ("games", "watchlist", "apps", "proton") else "games")
+            self._refresh_fx_and_featured()
+            self._refresh_watchlist()
+            self._search_apps()
+            self._refresh_proton_local()
+
+        def _build_ui(self) -> None:
+            root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+
+            nav = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+            nav.add_css_class("boru-toolbar")
+            self.tab_btns: dict[str, Gtk.Button] = {}
+            for key, lbl in (
+                ("games", "Oyun Fiyatları (₺)"),
+                ("watchlist", "Fiyat Takibi"),
+                ("apps", "Uygulama Merkezi"),
+                ("proton", "Proton-GE & UMU"),
+            ):
+                btn = make_button(lbl, "default", lambda _b, k=key: self._switch(k))
+                btn.add_css_class("boru-tab")
+                self.tab_btns[key] = btn
+                nav.append(btn)
+
+            sp = Gtk.Box()
+            sp.set_hexpand(True)
+            nav.append(sp)
+
+            self.fx_badge = make_badge("USD ₺-- | EUR ₺--", "info")
+            nav.append(self.fx_badge)
+            nav.append(make_button("Kur Yenile", "flat", lambda _b: self._refresh_fx_and_featured(force_fx=True)))
+            root.append(nav)
+
+            self.stack = Gtk.Stack()
+            self.stack.set_vexpand(True)
+            self.stack.add_named(self._build_games_tab(), "games")
+            self.stack.add_named(self._build_watchlist_tab(), "watchlist")
+            self.stack.add_named(self._build_apps_tab(), "apps")
+            self.stack.add_named(self._build_proton_tab(), "proton")
+            root.append(self.stack)
+
+            self.status_lbl = Gtk.Label(label="BörüStore hazır.")
+            self.status_lbl.set_xalign(0.0)
+            self.status_lbl.add_css_class("boru-mono")
+            self.set_statusbar(self.status_lbl)
+            self.set_body(root)
+
+        def _switch(self, key: str) -> None:
+            self.stack.set_visible_child_name(key)
+            for k, btn in self.tab_btns.items():
+                if k == key:
+                    btn.add_css_class("boru-tab-active")
+                else:
+                    btn.remove_css_class("boru-tab-active")
+
+        # --- Tab 1: Unified Game Price Comparator ---
+        def _build_games_tab(self) -> Gtk.Widget:
+            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+            box.set_margin_start(14)
+            box.set_margin_end(14)
+            box.set_margin_top(12)
+            box.set_margin_bottom(12)
+
+            bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+            self.game_entry = Gtk.Entry()
+            self.game_entry.set_placeholder_text("Oyun ara (ör. Cyberpunk 2077, Witcher 3, Elden Ring, Hades)...")
+            self.game_entry.set_hexpand(True)
+            self.game_entry.connect("activate", lambda _e: self._search_games())
+            bar.append(self.game_entry)
+
+            self.sort_dd = Gtk.DropDown.new_from_strings(["En Düşük TL", "En Yüksek İndirim"])
+            self.sort_dd.connect("notify::selected", lambda _dd, _p: self._render_game_cards())
+            bar.append(self.sort_dd)
+
+            bar.append(make_button("Fiyat Ara", "primary", lambda _b: self._search_games()))
+            bar.append(make_button("Öne Çıkan İndirimler", "default", lambda _b: self._search_games(featured=True)))
+            box.append(bar)
+
+            self.games_prog = Gtk.ProgressBar()
+            self.games_prog.set_visible(False)
+            box.append(self.games_prog)
+
+            sc = Gtk.ScrolledWindow()
+            sc.set_vexpand(True)
+            self.games_list = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+            sc.set_child(self.games_list)
+            box.append(sc)
+            return box
+
+        def _refresh_fx_and_featured(self, force_fx: bool = False) -> None:
+            def _worker() -> None:
+                fx = fetch_fx_rates_try(force=force_fx)
+                res = search_game_deals(self.game_entry.get_text().strip(), sort_by=self._current_sort())
+                GLib.idle_add(self._on_games_loaded, fx, res)
+
+            self.games_prog.set_visible(True)
+            self.games_prog.pulse()
+            threading.Thread(target=_worker, daemon=True).start()
+
+        def _current_sort(self) -> str:
+            return "discount" if self.sort_dd.get_selected() == 1 else "best_price"
+
+        def _search_games(self, featured: bool = False) -> None:
+            if featured:
+                self.game_entry.set_text("")
+            q = self.game_entry.get_text().strip()
+            self.games_prog.set_visible(True)
+            self.games_prog.pulse()
+            self.status_lbl.set_label(f"Mağazalar taranıyor: {q or 'Öne çıkan indirimler'}...")
+
+            def _worker() -> None:
+                res = search_game_deals(q, sort_by=self._current_sort())
+                GLib.idle_add(self._on_games_loaded, res.get("fx") or {}, res)
+
+            threading.Thread(target=_worker, daemon=True).start()
+
+        def _on_games_loaded(self, fx: dict[str, Any], res: dict[str, Any]) -> bool:
+            self.games_prog.set_visible(False)
+            if fx and isinstance(fx.get("rates"), dict):
+                self.fx_info = fx
+                r = fx["rates"]
+                self.fx_badge.set_label(f"1 USD = ₺{r.get('USD', 0):.2f} | 1 EUR = ₺{r.get('EUR', 0):.2f}")
+            self.deal_cards = list(res.get("cards") or [])
+            self._render_game_cards()
+            self.status_lbl.set_label(
+                f"{len(self.deal_cards)} birleşik oyun kartı • {res.get('raw_offer_count', 0)} mağaza teklifi ({self.fx_info.get('source', '')})"
+            )
+            return False
+
+        def _render_game_cards(self) -> None:
+            clear_container(self.games_list)
+            cards = list(self.deal_cards)
+            if self._current_sort() == "discount":
+                cards.sort(key=lambda c: (-c["discount_pct"], c["best_price_try"], c["title"]))
+            else:
+                cards.sort(key=lambda c: (c["best_price_try"], -c["discount_pct"], c["title"]))
+
+            if not cards:
+                self.games_list.append(
+                    make_empty_state(
+                        "Sonuç Bulunamadı",
+                        "Farklı bir oyun adı deneyin veya internet bağlantısını kontrol edip 'Öne Çıkan İndirimler'e tıklayın.",
+                    )
+                )
+                return
+
+            for card_data in cards[:60]:
+                card, cin = make_card(None, tight=True)
+
+                top = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+                left = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+                left.set_hexpand(True)
+                left.append(make_heading(card_data["title"]))
+
+                badges = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+                badges.append(make_badge(f"En Ucuz: {card_data['best_store']}", "info"))
+                if card_data["discount_pct"] > 0:
+                    badges.append(make_badge(f"-%{card_data['discount_pct']}", "ok"))
+                else:
+                    badges.append(make_badge("Güncel Fiyat", "neutral"))
+                if card_data.get("steam_app_id"):
+                    badges.append(make_badge(f"Steam #{card_data['steam_app_id']}", "neutral"))
+                left.append(badges)
+                top.append(left)
+
+                price_col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+                price_col.set_valign(Gtk.Align.CENTER)
+                plbl = Gtk.Label(label=format_try(card_data["best_price_try"]))
+                plbl.set_xalign(1.0)
+                plbl.add_css_class("boru-metric")
+                price_col.append(plbl)
+                if card_data["normal_price_try"] > card_data["best_price_try"]:
+                    nlbl = Gtk.Label(label=f"Normal: {format_try(card_data['normal_price_try'])}")
+                    nlbl.set_xalign(1.0)
+                    nlbl.add_css_class("boru-caption")
+                    price_col.append(nlbl)
+                top.append(price_col)
+                cin.append(top)
+
+                # Other store comparison badges on the SAME unified card
+                others = card_data.get("other_offers") or []
+                if others:
+                    comp_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+                    comp_lbl = Gtk.Label(label="Diğer Mağazalar:")
+                    comp_lbl.add_css_class("boru-caption")
+                    comp_box.append(comp_lbl)
+                    for o in others[:6]:
+                        btn_txt = f"{o['store']}: {format_try(o['price_try'])}"
+                        if o["discount_pct"] > 0:
+                            btn_txt += f" (-%{o['discount_pct']})"
+                        obtn = make_button(
+                            btn_txt,
+                            "flat",
+                            lambda _b, u=o["url"], s=o["store"]: self._open_store_url(u, s),
+                            tooltip=f"{o['store']} mağaza sayfasını boru-web ile aç",
+                        )
+                        obtn.add_css_class("boru-mono")
+                        comp_box.append(obtn)
+                    cin.append(comp_box)
+
+                act = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+                target_entry = Gtk.Entry()
+                target_entry.set_width_chars(9)
+                suggested = round(max(1.0, card_data["best_price_try"] * 0.8), 2)
+                target_entry.set_text(f"{suggested:.2f}")
+                target_entry.set_tooltip_text("Fiyat takibi hedef TL tutarı")
+
+                act.append(
+                    make_button(
+                        "En Ucuz Mağazada Aç",
+                        "primary",
+                        lambda _b, u=card_data["best_url"], s=card_data["best_store"]: self._open_store_url(u, s),
+                    )
+                )
+                act.append(Gtk.Label(label="Hedef ₺:"))
+                act.append(target_entry)
+                act.append(
+                    make_button(
+                        "Fiyat Takibine Al",
+                        "ok",
+                        lambda _b, c=card_data, te=target_entry: self._add_to_watchlist(c, te),
+                    )
+                )
+                cin.append(act)
+                self.games_list.append(card)
+
+        def _open_store_url(self, url: str, store_name: str) -> None:
+            if not url:
+                self.show_toast("Mağaza bağlantısı bulunamadı.", "warn")
+                return
+            ok_sp, err = spawn_detached(["boru-web", url])
+            if ok_sp:
+                self.show_toast(f"{store_name} BörüWeb Gecko penceresinde açılıyor...", "ok")
+            else:
+                self.show_toast(f"boru-web başlatılamadı: {err}", "danger")
+
+        def _add_to_watchlist(self, card_data: dict[str, Any], target_entry: Gtk.Entry) -> None:
+            raw = target_entry.get_text().strip().replace(",", ".")
+            try:
+                target_val = float(raw)
+            except ValueError:
+                self.show_toast("Geçerli bir TL hedef fiyatı girin.", "warn")
+                return
+            _, item = add_watchlist_item(card_data, target_val)
+            self._refresh_watchlist()
+            self.show_toast(
+                f"Takibe alındı: {item['title']} (Hedef: {format_try(item['target_price_try'])})",
+                "ok",
+            )
+
+        # --- Tab 2: Watchlist & Alerts ---
+        def _build_watchlist_tab(self) -> Gtk.Widget:
+            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+            box.set_margin_start(14)
+            box.set_margin_end(14)
+            box.set_margin_top(12)
+            box.set_margin_bottom(12)
+
+            top = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+            top.append(make_muted_label("Hedef TL fiyatına düşen oyunlar için masaüstü bildirimi ve BörüDrop kartı üretilir.", wrap=False))
+            sp = Gtk.Box()
+            sp.set_hexpand(True)
+            top.append(sp)
+            top.append(make_button("Tümünü Kontrol Et", "primary", lambda _b: self._check_watchlist_now()))
+            top.append(make_button("Yenile", "default", lambda _b: self._refresh_watchlist()))
+            box.append(top)
+
+            sc = Gtk.ScrolledWindow()
+            sc.set_vexpand(True)
+            self.watch_list = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+            sc.set_child(self.watch_list)
+            box.append(sc)
+            return box
+
+        def _refresh_watchlist(self) -> None:
+            clear_container(self.watch_list)
+            items = load_watchlist()
+            if not items:
+                self.watch_list.append(
+                    make_empty_state(
+                        "Takip Listesi Boş",
+                        "Oyun Fiyatları sekmesinden herhangi bir oyunun yanındaki 'Fiyat Takibine Al' düğmesini kullanın.",
+                    )
+                )
+                return
+
+            for it in items:
+                card, cin = make_card(None, tight=True)
+                row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+                left = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+                left.set_hexpand(True)
+                left.append(make_heading(str(it.get("title") or "")))
+                badges = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+                cur_p = float(it.get("last_price_try") or 0.0)
+                tgt_p = float(it.get("target_price_try") or 0.0)
+                hit = cur_p <= tgt_p
+                badges.append(make_badge(f"Son: {format_try(cur_p)}", "ok" if hit else "neutral"))
+                badges.append(make_badge(f"Hedef: {format_try(tgt_p)}", "info"))
+                badges.append(make_badge(str(it.get("last_store") or "Mağaza"), "neutral"))
+                if hit:
+                    badges.append(make_badge("HEDEF FİYATTA!", "ok"))
+                left.append(badges)
+                row.append(left)
+                row.append(
+                    make_button(
+                        "En Ucuz Mağazada Aç",
+                        "primary",
+                        lambda _b, u=str(it.get("best_url") or ""), s=str(it.get("last_store") or "Mağaza"): self._open_store_url(u, s),
+                    )
+                )
+                row.append(
+                    make_button(
+                        "Kaldır",
+                        "danger",
+                        lambda _b, gid=str(it.get("game_id") or ""): self._remove_watch(gid),
+                    )
+                )
+                cin.append(row)
+                self.watch_list.append(card)
+
+        def _remove_watch(self, gid: str) -> None:
+            remove_watchlist_item(gid)
+            self._refresh_watchlist()
+            self.show_toast("Oyun fiyat takibinden kaldırıldı.", "info")
+
+        def _check_watchlist_now(self) -> None:
+            self.status_lbl.set_label("Fiyat takip listesi güncelleniyor...")
+
+            def _worker() -> None:
+                alerts = check_watchlist_live(notify=True)
+                GLib.idle_add(self._on_watchlist_checked, alerts)
+
+            threading.Thread(target=_worker, daemon=True).start()
+
+        def _on_watchlist_checked(self, alerts: list[dict[str, Any]]) -> bool:
+            self._refresh_watchlist()
+            if alerts:
+                self.show_toast(f"{len(alerts)} oyun hedef TL fiyatına düştü! Bildirim + BörüDrop kartı gönderildi.", "ok")
+            else:
+                self.show_toast("Tüm takip edilen oyunlar kontrol edildi; yeni hedef düşüşü yok.", "info")
+            self.status_lbl.set_label("Fiyat takibi güncellendi.")
+            return False
+
+        # --- Tab 3: Unified App & Game Installer (pacman + flatpak + waydroid) ---
+        def _build_apps_tab(self) -> Gtk.Widget:
+            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+            box.set_margin_start(14)
+            box.set_margin_end(14)
+            box.set_margin_top(12)
+            box.set_margin_bottom(12)
+
+            bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+            self.app_entry = Gtk.Entry()
+            self.app_entry.set_placeholder_text("Arch, Flatpak veya Waydroid Android uygulaması ara...")
+            self.app_entry.set_hexpand(True)
+            self.app_entry.connect("activate", lambda _e: self._search_apps())
+            bar.append(self.app_entry)
+            bar.append(make_button("Ara", "primary", lambda _b: self._search_apps()))
+            bar.append(make_button(".apk Kur (Waydroid)", "ok", lambda _b: self._pick_apk_install()))
+            box.append(bar)
+
+            fbar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+            self.src_btns: dict[str, Gtk.Button] = {}
+            for skey, slbl in (("all", "Tümü"), ("pacman", "Arch Depoları"), ("flatpak", "Flatpak"), ("waydroid", "Waydroid Android")):
+                b = make_button(slbl, "default", lambda _b, k=skey: self._set_app_source(k))
+                b.add_css_class("boru-tab")
+                self.src_btns[skey] = b
+                fbar.append(b)
+            self.src_btns["all"].add_css_class("boru-tab-active")
+            box.append(fbar)
+
+            sc = Gtk.ScrolledWindow()
+            sc.set_vexpand(True)
+            self.apps_list = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+            sc.set_child(self.apps_list)
+            box.append(sc)
+
+            self.app_log = Gtk.Label(label="Hazır: tek tıkla pacman / Flatpak / Waydroid kurulumu.")
+            self.app_log.set_xalign(0.0)
+            self.app_log.set_ellipsize(Pango.EllipsizeMode.END)
+            self.app_log.add_css_class("boru-terminal-surface")
+            self.app_log.add_css_class("boru-mono")
+            self.app_log.set_margin_top(4)
+            box.append(self.app_log)
+            return box
+
+        def _set_app_source(self, src: str) -> None:
+            self.app_source_filter = src
+            for k, b in self.src_btns.items():
+                if k == src:
+                    b.add_css_class("boru-tab-active")
+                else:
+                    b.remove_css_class("boru-tab-active")
+            self._search_apps()
+
+        def _search_apps(self) -> None:
+            q = self.app_entry.get_text().strip()
+            src = self.app_source_filter
+
+            def _worker() -> None:
+                items = search_unified_packages(q, src)
+                GLib.idle_add(self._render_app_items, items)
+
+            threading.Thread(target=_worker, daemon=True).start()
+
+        def _render_app_items(self, items: list[dict[str, Any]]) -> bool:
+            clear_container(self.apps_list)
+            if not items:
+                self.apps_list.append(make_empty_state("Paket Bulunamadı", "Arama terimini değiştirin veya farklı bir kaynak seçin."))
+                return False
+
+            for it in items:
+                card, cin = make_card(None, tight=True)
+                row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+                left = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+                left.set_hexpand(True)
+
+                title_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+                title_row.append(make_heading(str(it.get("name") or it["id"])))
+                src = str(it.get("source") or "pacman")
+                src_badge = {"pacman": "Arch", "flatpak": "Flatpak", "waydroid": "Android"}.get(src, src)
+                title_row.append(make_badge(src_badge, "info"))
+                if it.get("version"):
+                    title_row.append(make_badge(str(it["version"]), "neutral"))
+                if it.get("installed"):
+                    title_row.append(make_badge("KURULU", "ok"))
+                left.append(title_row)
+
+                if it.get("description"):
+                    left.append(make_muted_label(str(it["description"])))
+                row.append(left)
+
+                if it.get("installed"):
+                    if src in ("flatpak", "waydroid"):
+                        row.append(
+                            make_button(
+                                "Başlat",
+                                "primary",
+                                lambda _b, s=src, pid=it["id"]: self._launch_pkg_app(s, pid),
+                            )
+                        )
+                    row.append(
+                        make_button(
+                            "Kaldır",
+                            "danger",
+                            lambda _b, item=it: self._run_pkg_action(item, "remove"),
+                        )
+                    )
+                else:
+                    row.append(
+                        make_button(
+                            "Kur",
+                            "primary",
+                            lambda _b, item=it: self._run_pkg_action(item, "install"),
+                        )
+                    )
+                cin.append(row)
+                self.apps_list.append(card)
+            return False
+
+        def _launch_pkg_app(self, src: str, pkg_id: str) -> None:
+            cmd = build_pkg_action_cmd(src, "launch", pkg_id)
+            ok_sp, err = spawn_detached(cmd)
+            self.show_toast(f"{pkg_id} başlatıldı." if ok_sp else err, "ok" if ok_sp else "danger")
+
+        def _run_pkg_action(self, item: dict[str, Any], action: str) -> None:
+            cmd = build_pkg_action_cmd(item["source"], action, item["id"], str(item.get("remote") or "flathub"))
+            self.app_log.set_label(f"Çalıştırılıyor: {' '.join(shlex.quote(c) for c in cmd)}")
+
+            def _worker() -> None:
+                rc, out, err = run_cmd(cmd, timeout=300.0)
+                GLib.idle_add(self._on_pkg_action_done, item, action, rc, out, err)
+
+            threading.Thread(target=_worker, daemon=True).start()
+
+        def _on_pkg_action_done(self, item: dict[str, Any], action: str, rc: int, out: str, err: str) -> bool:
+            if rc == 0:
+                msg = f"{item['id']} {'kuruldu' if action == 'install' else 'kaldırıldı'}."
+                self.app_log.set_label(msg)
+                self.show_toast(msg, "ok")
+                self._search_apps()
+            else:
+                detail = (err or out or f"Hata kodu: {rc}").strip().splitlines()[-1]
+                self.app_log.set_label(f"Hata: {detail}")
+                self.show_toast(f"İşlem başarısız: {detail}", "danger")
+            return False
+
+        def _pick_apk_install(self) -> None:
+            if not hasattr(Gtk, "FileDialog"):
+                return
+            dlg = Gtk.FileDialog()
+            dlg.set_title("Waydroid ile Kurulacak .apk Dosyasını Seçin")
+
+            def _done(d, res) -> None:
+                try:
+                    f = d.open_finish(res)
+                    if f and f.get_path():
+                        self._run_pkg_action({"source": "waydroid", "id": f.get_path()}, "install")
+                except Exception:
+                    pass
+
+            dlg.open(self, None, _done)
+
+        # --- Tab 4: Proton-GE & umu-launcher Version Manager ---
+        def _build_proton_tab(self) -> Gtk.Widget:
+            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+            box.set_margin_start(14)
+            box.set_margin_end(14)
+            box.set_margin_top(12)
+            box.set_margin_bottom(12)
+
+            mgrid = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+            c1, self.m_umu, _ = make_metric_card("UMU-RUN MOTORU", "Kontrol ediliyor")
+            c2, self.m_def_proton, self.m_def_sub = make_metric_card("AKTİF GE-PROTON", "Atanmadı")
+            c3, self.m_inst_cnt, _ = make_metric_card("KURULU SÜRÜMLER", "0")
+            mgrid.append(c1)
+            mgrid.append(c2)
+            mgrid.append(c3)
+            box.append(mgrid)
+
+            act = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+            act.append(make_button("GitHub Releases Yenile (Proton-GE)", "primary", lambda _b: self._fetch_proton_remote()))
+            act.append(make_button("Yerel Kurulu Sürümleri Tara", "default", lambda _b: self._refresh_proton_local()))
+            box.append(act)
+
+            self.proton_prog = Gtk.ProgressBar()
+            self.proton_prog.set_visible(False)
+            box.append(self.proton_prog)
+
+            sc = Gtk.ScrolledWindow()
+            sc.set_vexpand(True)
+            content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+
+            icard, self.proton_local_box = make_card("Kurulu Proton-GE Sürümleri (~/.local/share/Steam/compatibilitytools.d)", tight=True)
+            rcard, self.proton_remote_box = make_card("GloriousEggroll/proton-ge-custom GitHub Releases", tight=True)
+            content.append(icard)
+            content.append(rcard)
+            sc.set_child(content)
+            box.append(sc)
+            return box
+
+        def _refresh_proton_local(self) -> None:
+            umu_ok = shutil.which("umu-run") is not None
+            self.m_umu.set_label("HAZIR" if umu_ok else "YOK")
+
+            cfg = load_default_proton()
+            self.m_def_proton.set_label(str(cfg.get("name") or "Atanmadı"))
+            self.m_def_sub.set_label(str(cfg.get("proton_path") or "PROTONPATH henüz tanımlı değil"))
+            self.m_def_sub.set_visible(True)
+
+            installed = list_installed_protons()
+            self.m_inst_cnt.set_label(str(len(installed)))
+
+            clear_container(self.proton_local_box)
+            if not installed:
+                self.proton_local_box.append(
+                    make_empty_state(
+                        "Kurulu GE-Proton Yok",
+                        "Aşağıdan 'GitHub Releases Yenile' ile güncel bir GE-Proton indirip kurabilirsiniz.",
+                    )
+                )
+            else:
+                for p in installed:
+                    row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+                    row.add_css_class("boru-row")
+                    row.append(make_heading(p["name"]))
+                    if p["is_default"]:
+                        row.append(make_badge("VARSAYILAN UMU", "ok"))
+                    sp = Gtk.Box()
+                    sp.set_hexpand(True)
+                    row.append(sp)
+                    row.append(
+                        make_button(
+                            "Varsayılan Yap",
+                            "primary",
+                            lambda _b, item=p: self._set_proton_def(item),
+                        )
+                    )
+                    row.append(
+                        make_button(
+                            "Kaldır",
+                            "danger",
+                            lambda _b, n=p["name"]: self._del_proton(n),
+                        )
+                    )
+                    self.proton_local_box.append(row)
+
+            if not self.proton_releases:
+                self._fetch_proton_remote()
+
+        def _set_proton_def(self, item: dict[str, Any]) -> None:
+            set_default_proton(item["name"], Path(item["path"]))
+            self._refresh_proton_local()
+            self.show_toast(f"Varsayılan umu-run Proton sürümü ayarlandı: {item['name']}", "ok")
+
+        def _del_proton(self, name: str) -> None:
+            ok_rm, msg_rm = remove_installed_proton(name)
+            self._refresh_proton_local()
+            self.show_toast(msg_rm, "ok" if ok_rm else "danger")
+
+        def _fetch_proton_remote(self) -> None:
+            self.proton_prog.set_visible(True)
+            self.proton_prog.pulse()
+
+            def _worker() -> None:
+                try:
+                    rels = fetch_proton_ge_releases(limit=12)
+                    GLib.idle_add(self._on_proton_remote_loaded, rels, None)
+                except Exception as exc:
+                    GLib.idle_add(self._on_proton_remote_loaded, [], str(exc))
+
+            threading.Thread(target=_worker, daemon=True).start()
+
+        def _on_proton_remote_loaded(self, rels: list[dict[str, Any]], err: str | None) -> bool:
+            self.proton_prog.set_visible(False)
+            clear_container(self.proton_remote_box)
+            if err:
+                self.proton_remote_box.append(make_error_state("GitHub Releases Alınamadı", err))
+                return False
+            self.proton_releases = rels
+            installed_names = {p["name"] for p in list_installed_protons()}
+            if not rels:
+                self.proton_remote_box.append(make_empty_state("Sürüm Bulunamadı", "GitHub üzerinden Proton-GE sürümü listelenemedi."))
+                return False
+
+            for rel in rels:
+                row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+                row.add_css_class("boru-row")
+                row.append(make_heading(rel["tag_name"]))
+                if rel.get("published_at"):
+                    row.append(make_badge(rel["published_at"], "neutral"))
+                if rel.get("size"):
+                    row.append(make_badge(format_bytes(rel["size"]), "info"))
+                is_inst = rel["tag_name"] in installed_names
+                if is_inst:
+                    row.append(make_badge("KURULU", "ok"))
+                sp = Gtk.Box()
+                sp.set_hexpand(True)
+                row.append(sp)
+                row.append(
+                    make_button(
+                        "Tekrar Kur" if is_inst else "İndir & Kur",
+                        "default" if is_inst else "primary",
+                        lambda _b, r=rel: self._download_install_proton(r),
+                    )
+                )
+                self.proton_remote_box.append(row)
+            return False
+
+        def _download_install_proton(self, release: dict[str, Any]) -> None:
+            self.proton_prog.set_visible(True)
+            self.proton_prog.set_fraction(0.05)
+            self.status_lbl.set_label(f"{release['tag_name']} indiriliyor...")
+
+            def _prog(done: int, total: int, stage: str) -> None:
+                frac = (done / total) if total > 0 else 0.5
+                GLib.idle_add(self._update_proton_progress, min(1.0, max(0.05, frac)), f"{release['tag_name']}: {stage}")
+
+            def _worker() -> None:
+                ok_in, msg_in, final_dir = install_proton_ge_release(release, on_progress=_prog)
+                if ok_in and final_dir is not None and not load_default_proton().get("proton_path"):
+                    set_default_proton(release["tag_name"], final_dir)
+                GLib.idle_add(self._on_proton_installed, ok_in, msg_in)
+
+            threading.Thread(target=_worker, daemon=True).start()
+
+        def _update_proton_progress(self, frac: float, label: str) -> bool:
+            self.proton_prog.set_fraction(frac)
+            self.status_lbl.set_label(label)
+            return False
+
+        def _on_proton_installed(self, ok_in: bool, msg_in: str) -> bool:
+            self.proton_prog.set_visible(False)
+            self._refresh_proton_local()
+            self.show_toast(msg_in, "ok" if ok_in else "danger")
+            self.status_lbl.set_label(msg_in)
+            return False
+
+    app = BoruApplication("store")
+    app.connect("activate", lambda a: StoreWindow(a, tab=initial_tab).present())
+    return int(app.run([]))
+
+
+def run_self_check() -> int:
+    rates = {"USD": 38.5, "EUR": 41.8, "TRY": 1.0}
+    assert convert_to_try(10.0, "USD", rates) == 385.0
+    assert format_try(385.0) == "₺385,00"
+    assert format_try(0.0) == "Ücretsiz"
+
+    consolidated = consolidate_game_offers(
+        [
+            {
+                "title": "Cyberpunk 2077",
+                "steam_app_id": "1091500",
+                "store": "Steam TR",
+                "price_try": 899.0,
+                "normal_price_try": 1798.0,
+                "discount_pct": 50,
+                "url": "https://store.steampowered.com/app/1091500/",
+            },
+            {
+                "title": "Cyberpunk 2077",
+                "steam_app_id": None,
+                "store": "Epic Games Store",
+                "price_try": 599.0,
+                "normal_price_try": 1798.0,
+                "discount_pct": 67,
+                "url": "https://www.cheapshark.com/redirect?dealID=epic1",
+            },
+            {
+                "title": "Cyberpunk 2077",
+                "steam_app_id": "1091500",
+                "store": "GOG",
+                "price_try": 749.0,
+                "normal_price_try": 1798.0,
+                "discount_pct": 58,
+                "url": "https://www.cheapshark.com/redirect?dealID=gog1",
+            },
+        ]
+    )
+    assert len(consolidated) == 1
+    assert consolidated[0]["best_store"] == "Epic Games Store TR"
+    assert consolidated[0]["best_price_try"] == 599.0
+    assert len(consolidated[0]["other_offers"]) == 2
+
+    with tempfile.TemporaryDirectory() as td:
+        tpath = Path(td)
+        wl_file = tpath / "watchlist.json"
+        items, entry = add_watchlist_item(consolidated[0], 650.0, path=wl_file)
+        assert len(items) == 1
+        alerts = evaluate_watchlist_alerts(items, {consolidated[0]["game_id"]: consolidated[0]}, notify=False, watchlist_file=wl_file)
+        assert len(alerts) == 1 and alerts[0]["store"] == "Epic Games Store TR"
+
+        pac = parse_pacman_search("extra/steam 1.0.0.81-1 [installed]\n    Digital distribution client\n")
+        assert len(pac) == 1 and pac[0]["id"] == "steam" and pac[0]["installed"] is True
+        fp = parse_flatpak_search("Heroic\tEpic Launcher\tcom.heroicgameslauncher.hgl\t2.15\tflathub\n")
+        assert len(fp) == 1 and fp[0]["id"] == "com.heroicgameslauncher.hgl"
+        wd = parse_waydroid_apps("Name: F-Droid\npackageName: org.fdroid.fdroid\n\n")
+        assert len(wd) == 1 and wd[0]["id"] == "org.fdroid.fdroid"
+
+        rels = parse_proton_ge_releases(
+            [
+                {
+                    "tag_name": "GE-Proton9-25",
+                    "published_at": "2026-01-10T00:00:00Z",
+                    "assets": [
+                        {"name": "GE-Proton9-25.tar.gz", "size": 410000000, "browser_download_url": "https://example.com/GE.tar.gz"},
+                        {"name": "GE-Proton9-25.sha512sum", "size": 128, "browser_download_url": "https://example.com/GE.sha512sum"},
+                    ],
+                }
+            ]
+        )
+        assert len(rels) == 1 and rels[0]["tag_name"] == "GE-Proton9-25"
+
+        tools = tpath / "compatibilitytools.d"
+        fake_proton = tools / "GE-Proton9-25"
+        fake_proton.mkdir(parents=True)
+        (fake_proton / "proton").write_text("#!/bin/sh\n", encoding="utf-8")
+        set_default_proton("GE-Proton9-25", fake_proton, config_path=tpath / "proton-default.json", env_dropin_path=tpath / "60.conf")
+        inst = list_installed_protons(tools_dir=tools, config_path=tpath / "proton-default.json")
+        assert len(inst) == 1 and inst[0]["is_default"] is True
+        assert "PROTONPATH=" in (tpath / "60.conf").read_text(encoding="utf-8")
+
+    print("[boru-store] self-check OK")
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(
+        prog="boru-store",
+        description="BörüStore: Tek Kartta En Düşük TL Fiyat Karşılaştırıcı, Uygulama Merkezi & Proton-GE Yöneticisi",
+    )
+    p.add_argument("--check", action="store_true", help="GTK4 başlatmadan duman testi çalıştır")
+    p.add_argument("--tab", choices=["games", "watchlist", "apps", "proton"], default="games", help="Başlangıç sekmesi")
+    sub = p.add_subparsers(dest="command")
+
+    p_s = sub.add_parser("search", help="Oyun fiyatlarını çoklu mağazada arayıp tek kartta göster")
+    p_s.add_argument("query", nargs="*", help="Oyun adı")
+    p_s.add_argument("--json", action="store_true", help="JSON çıktı ver")
+
+    p_ca = sub.add_parser("check-alerts", help="Fiyat takip listesini kontrol et ve hedefe düşenleri bildir")
+    p_ca.add_argument("--json", action="store_true", help="JSON çıktı ver")
+
+    p_pr = sub.add_parser("proton", help="Kurulu Proton-GE sürümlerini yönet")
+    pr_sub = p_pr.add_subparsers(dest="proton_cmd")
+    p_pl = pr_sub.add_parser("list", help="Kurulu Proton-GE sürümlerini listele")
+    p_pl.add_argument("--json", action="store_true", help="JSON çıktı ver")
+    p_ps = pr_sub.add_parser("set-default", help="Varsayılan umu-run GE-Proton sürümünü seç")
+    p_ps.add_argument("name", help="GE-Proton klasör adı")
+
+    return p
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv if argv is not None else sys.argv[1:])
+    if args.check:
+        return run_self_check()
+    if args.command == "search":
+        res = search_game_deals(" ".join(args.query))
+        if args.json:
+            print(json.dumps(res, indent=2, ensure_ascii=False))
+            return 0
+        for c in res["cards"][:20]:
+            print(f"{c['title']} | {c['best_store']} | {format_try(c['best_price_try'])} (-%{c['discount_pct']})")
+        return 0
+    if args.command == "check-alerts":
+        alerts = check_watchlist_live(notify=True)
+        if args.json:
+            print(json.dumps({"alerts": alerts}, indent=2, ensure_ascii=False))
+        else:
+            print(f"[boru-store] {len(alerts)} fiyat düşüşü bildirildi.")
+        return 0
+    if args.command == "proton":
+        if args.proton_cmd == "set-default":
+            target = proton_tools_dir() / args.name
+            if not target.is_dir():
+                print(f"[boru-store] Hata: Proton dizini bulunamadı: {target}", file=sys.stderr)
+                return 1
+            set_default_proton(args.name, target)
+            print(f"[boru-store] Varsayılan GE-Proton ayarlandı: {args.name} ({target})")
+            return 0
+        items = list_installed_protons()
+        if getattr(args, "json", False):
+            print(json.dumps({"protons": items}, indent=2, ensure_ascii=False))
+        else:
+            for p in items:
+                mark = " *" if p["is_default"] else ""
+                print(f"{p['name']}{mark} -> {p['path']}")
+        return 0
+    return launch_gui(initial_tab=args.tab)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

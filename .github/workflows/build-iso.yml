@@ -189,7 +189,7 @@ jobs:
             echo "[build-iso] umu-launcher resmi Arch multilib deposunda dogrulandi."
           fi
 
-          for p3_pkg in hyprland xdg-desktop-portal-hyprland firefox greetd seatd gtk4 python-cairo mpv 7zip unrar mangohud nftables arp-scan vte4 bluez gst-libav wf-recorder ffmpeg zbar gtk4-layer-shell python-websockets python-aiohttp python-qrcode python-pillow python-evdev avahi nss-mdns openssh; do
+          for p3_pkg in hyprland xdg-desktop-portal-hyprland firefox greetd seatd gtk4 python-cairo mpv 7zip unrar mangohud nftables arp-scan vte4 bluez gst-libav wf-recorder ffmpeg zbar gtk4-layer-shell python-websockets python-aiohttp python-qrcode python-pillow python-evdev avahi nss-mdns openssh python-requests; do
             pacman --config "${PROFILE_DIR}/pacman.conf" --dbpath "${UMU_CHECK_DB}" -Si "${p3_pkg}" >/dev/null 2>&1
           done
 
@@ -276,9 +276,10 @@ jobs:
             done
           fi
 
-          # Run Phase 3C-1 & 3C-2 syntax, smoke, .desktop, Android structural, and anti-pattern checks before mkarchiso
+          # Run Phase 3C-1, 3C-2 & 3D syntax, smoke, .desktop, Android structural, and anti-pattern checks before mkarchiso
           python3 "${GITHUB_WORKSPACE}/scripts/verify-phase3c1.py"
           python3 "${GITHUB_WORKSPACE}/scripts/verify-phase3c2.py"
+          python3 "${GITHUB_WORKSPACE}/scripts/verify-phase3d.py"
 
       - name: Build ISO with mkarchiso
         run: |
