@@ -78,7 +78,7 @@ ANDROID_REQUIRED_FILES = [
     "app/src/main/java/com/boruos/kopru/ThemePalette.kt",
     "app/src/main/java/com/boruos/kopru/KopruClient.kt",
     "app/src/main/java/com/boruos/kopru/StylusTouchpadView.kt",
-    "app/src/main/java/com/boruos/kopru/GamepadGyroView.kt",
+    "app/src/main/java/com/boruos/kopru/ClipboardSyncService.kt",
     "app/src/main/java/com/boruos/kopru/PortraitCaptureActivity.kt",
     "app/src/main/java/com/boruos/kopru/MainActivity.kt",
 ]
@@ -216,13 +216,13 @@ def check_android_project() -> None:
     main_txt = (ANDROID_DIR / "app/src/main/java/com/boruos/kopru/MainActivity.kt").read_text(encoding="utf-8")
     assert "setOrientationLocked(true)" in main_txt and "PortraitCaptureActivity::class.java" in main_txt, "MainActivity must launch portrait-locked QR scanner"
 
-    gyro_txt = (ANDROID_DIR / "app/src/main/java/com/boruos/kopru/GamepadGyroView.kt").read_text(encoding="utf-8")
-    assert "TYPE_ROTATION_VECTOR" in gyro_txt and "onTabActivated" in gyro_txt and "calibrateCenter" in gyro_txt, "Missing gyro rotation sensor & auto-center calibration"
+    clip_txt = (ANDROID_DIR / "app/src/main/java/com/boruos/kopru/ClipboardSyncService.kt").read_text(encoding="utf-8")
+    assert "OnPrimaryClipChangedListener" in clip_txt and "sha256Hex" in clip_txt, "ClipboardSyncService.kt missing SHA-256 live clipboard listener"
 
     strings_txt = (ANDROID_DIR / "app/src/main/res/values/strings.xml").read_text(encoding="utf-8")
     assert "BörüKöprü" in strings_txt, "strings.xml missing BörüKöprü app name"
 
-    print(f"[verify-3c2] Android 0px borderless UI, portrait lock, S Pen, Gyro 0.00 calibration & palette OK ({len(ANDROID_REQUIRED_FILES)} files)")
+    print(f"[verify-3c2] Android 0px borderless UI, portrait lock, S Pen, Auto-Clipboard & palette OK ({len(ANDROID_REQUIRED_FILES)} files)")
 
 
 def check_anti_patterns() -> None:

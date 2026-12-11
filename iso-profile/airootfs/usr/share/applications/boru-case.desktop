@@ -2,7 +2,7 @@
 Name=BörüCase
 Comment=Çoklu Hesap Kasaları (Steam, Epic, GOG, Riot, Tarayıcı) ve Sanal C:\ Yöneticisi
 Exec=/usr/local/bin/boru-case
-Icon=folder-locked
+Icon=boru-case
 Terminal=false
 Type=Application
 Categories=System;Utility;

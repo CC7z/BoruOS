@@ -1,5 +1,7 @@
 package com.boruos.kopru
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.ContentResolver
 import android.content.Context
 import android.net.Uri
@@ -23,6 +25,7 @@ import org.json.JSONObject
 import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.InetAddress
+import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
 
 data class ArchiveItem(
@@ -33,11 +36,56 @@ data class ArchiveItem(
     val direction: String,
 )
 
+object KopruSession {
+    private const val PREFS_NAME = "boru_kopru_prefs"
+    private const val KEY_AUTO_CLIPBOARD = "auto_clipboard_sync"
+
+    @Volatile var client: KopruClient? = null
+    @Volatile var lastClipboardHash: String = ""
+    @Volatile var lastClipboardText: String = ""
+
+    fun getOrCreateClient(context: Context): KopruClient {
+        val existing = client
+        if (existing != null) return existing
+        return synchronized(this) {
+            client ?: KopruClient(context.applicationContext).also { client = it }
+        }
+    }
+
+    fun isAutoClipboardEnabled(context: Context): Boolean {
+        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        return prefs.getBoolean(KEY_AUTO_CLIPBOARD, true)
+    }
+
+    fun setAutoClipboardEnabled(context: Context, enabled: Boolean) {
+        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        prefs.edit().putBoolean(KEY_AUTO_CLIPBOARD, enabled).apply()
+    }
+
+    fun sha256Hex(text: String): String {
+        val md = MessageDigest.getInstance("SHA-256")
+        val bytes = md.digest(text.toByteArray(Charsets.UTF_8))
+        return bytes.joinToString("") { "%02x".format(it) }
+    }
+
+    fun applyRemoteClipboard(context: Context, text: String, incomingHash: String = ""): Boolean {
+        if (text.isEmpty() || !isAutoClipboardEnabled(context)) return false
+        val digest = if (incomingHash.isNotBlank()) incomingHash else sha256Hex(text)
+        if (digest == lastClipboardHash) return false
+        lastClipboardHash = digest
+        lastClipboardText = text
+        val cm = context.applicationContext.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+        cm?.setPrimaryClip(ClipData.newPlainText("BörüKöprü", text))
+        return true
+    }
+}
+
 class KopruClient(private val context: Context) {
 
     interface Listener {
         fun onConnectionChanged(connected: Boolean, statusMessage: String)
         fun onClipboardReceived(text: String)
+        fun onClipboardSyncStateChanged(enabled: Boolean)
         fun onArchiveUpdated(items: List<ArchiveItem>)
         fun onRemoteDrawEvent(msg: JSONObject)
         fun onMdnsFound(host: String, port: Int, udpPort: Int)
@@ -101,12 +149,25 @@ class KopruClient(private val context: Context) {
                         "paired" -> {
                             connected = obj.optBoolean("ok", true)
                             listener?.onConnectionChanged(connected, "Eşleşti ($host)")
+                            if (obj.has("auto_clipboard")) {
+                                val remoteAuto = obj.optBoolean("auto_clipboard", true)
+                                KopruSession.setAutoClipboardEnabled(context, remoteAuto)
+                                listener?.onClipboardSyncStateChanged(remoteAuto)
+                            }
                             val arr = obj.optJSONArray("archive")
                             if (arr != null) listener?.onArchiveUpdated(parseArchive(arr))
                         }
                         "clipboard" -> {
                             val clip = obj.optString("text", "")
-                            if (clip.isNotEmpty()) listener?.onClipboardReceived(clip)
+                            val digest = obj.optString("sha256", "")
+                            if (clip.isNotEmpty() && KopruSession.applyRemoteClipboard(context, clip, digest)) {
+                                listener?.onClipboardReceived(clip)
+                            }
+                        }
+                        "clipboard_sync_state" -> {
+                            val remoteAuto = obj.optBoolean("enabled", true)
+                            KopruSession.setAutoClipboardEnabled(context, remoteAuto)
+                            listener?.onClipboardSyncStateChanged(remoteAuto)
                         }
                         "archive_update" -> fetchArchive()
                         "stroke_start", "stroke_point", "stroke_end", "hover", "clear", "undo" -> {
@@ -174,13 +235,17 @@ class KopruClient(private val context: Context) {
         }
     }
 
-    fun sendClipboard(text: String) {
-        val obj = JSONObject().put("type", "clipboard_set").put("text", text)
+    fun sendClipboard(text: String, sha256: String = KopruSession.sha256Hex(text)) {
+        if (!KopruSession.isAutoClipboardEnabled(context) || text.isEmpty()) return
+        val obj = JSONObject()
+            .put("type", "clipboard_set")
+            .put("text", text)
+            .put("sha256", sha256)
         sendWsJson(obj)
     }
 
-    fun requestClipboard() {
-        sendWsJson(JSONObject().put("type", "clipboard_get"))
+    fun sendClipboardSyncToggle(enabled: Boolean) {
+        sendWsJson(JSONObject().put("type", "clipboard_sync_toggle").put("enabled", enabled))
     }
 
     fun fetchArchive() {

@@ -1,11 +1,12 @@
 package com.boruos.kopru
 
-import android.content.ClipData
-import android.content.ClipboardManager
-import android.content.Context
+import android.Manifest
+import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.Typeface
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.text.InputType
 import android.view.Gravity
@@ -19,6 +20,7 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.content.ContextCompat
 import com.journeyapps.barcodescanner.ScanContract
 import com.journeyapps.barcodescanner.ScanOptions
 import org.json.JSONObject
@@ -28,6 +30,7 @@ class MainActivity : AppCompatActivity(), KopruClient.Listener {
     private lateinit var client: KopruClient
     private var palette: BoruPalette = ThemePalette.Light
     private var isConnected: Boolean = false
+    private var autoClipboardEnabled: Boolean = true
 
     private lateinit var rootLayout: LinearLayout
     private lateinit var statusBar: LinearLayout
@@ -40,21 +43,18 @@ class MainActivity : AppCompatActivity(), KopruClient.Listener {
     private lateinit var hostInput: EditText
     private lateinit var portInput: EditText
     private lateinit var pinInput: EditText
-    private lateinit var clipInput: EditText
     private lateinit var archiveContainer: LinearLayout
 
     private lateinit var pairCard: LinearLayout
     private lateinit var clipCard: LinearLayout
     private lateinit var stylusToolCard: LinearLayout
-    private lateinit var gamepadBarCard: LinearLayout
     private lateinit var drawToolsRow: LinearLayout
     private lateinit var touchpadToolsRow: LinearLayout
 
     private lateinit var btnQr: Button
     private lateinit var btnMdns: Button
     private lateinit var btnConn: Button
-    private lateinit var btnSendClip: Button
-    private lateinit var btnPullClip: Button
+    private lateinit var btnAutoClipboardToggle: Button
     private lateinit var btnSendFiles: Button
     private lateinit var btnStylusMode: Button
     private lateinit var btnTouchpadMode: Button
@@ -64,8 +64,9 @@ class MainActivity : AppCompatActivity(), KopruClient.Listener {
     private lateinit var btnClr: Button
     private lateinit var btnLeftClick: Button
     private lateinit var btnRightClick: Button
-    private lateinit var btnGamepadMode: Button
-    private lateinit var btnCalibrate: Button
+
+    private lateinit var autoClipStatusTv: TextView
+    private lateinit var lastClipPreviewTv: TextView
 
     private val themedCards = mutableListOf<LinearLayout>()
     private val themedHeaders = mutableListOf<TextView>()
@@ -74,7 +75,6 @@ class MainActivity : AppCompatActivity(), KopruClient.Listener {
     private val colorDotViews = mutableListOf<Pair<View, String>>()
 
     private lateinit var stylusView: StylusTouchpadView
-    private lateinit var gamepadView: GamepadGyroView
 
     private val tabButtons = mutableListOf<Button>()
     private val tabContainers = mutableListOf<View>()
@@ -86,6 +86,10 @@ class MainActivity : AppCompatActivity(), KopruClient.Listener {
     private val qrLauncher = registerForActivityResult(ScanContract()) { result ->
         val raw = result.contents ?: return@registerForActivityResult
         applyPairingUri(raw)
+    }
+
+    private val notifPermLauncher = registerForActivityResult(ActivityResultContracts.RequestPermission()) { _ ->
+        syncClipboardServiceState()
     }
 
     private val filePickerLauncher = registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
@@ -100,28 +104,20 @@ class MainActivity : AppCompatActivity(), KopruClient.Listener {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        client = KopruClient(applicationContext).apply { listener = this@MainActivity }
+        autoClipboardEnabled = KopruSession.isAutoClipboardEnabled(this)
+        client = KopruSession.getOrCreateClient(applicationContext).apply { listener = this@MainActivity }
+        isConnected = client.connected
         buildUi()
         intent?.data?.toString()?.let { applyPairingUri(it) }
-    }
-
-    override fun onResume() {
-        super.onResume()
-        gamepadView.startSensors()
-        if (activeTab == 3) {
-            gamepadView.onTabActivated()
-        }
-    }
-
-    override fun onPause() {
-        super.onPause()
-        gamepadView.stopSensors()
+        ensureClipboardServiceIfEnabled()
     }
 
     override fun onDestroy() {
         super.onDestroy()
         client.stopMdnsDiscovery()
-        client.disconnect()
+        if (client.listener === this) {
+            client.listener = null
+        }
     }
 
     private fun dp(v: Int): Int = ThemePalette.dp(this, v)
@@ -149,7 +145,7 @@ class MainActivity : AppCompatActivity(), KopruClient.Listener {
             setBackgroundColor(palette.canvas)
         }
 
-        // Boru OS flat borderless header strip + top-right circular control dots
+        // Boru OS flat header strip + top-right circular control dots
         statusBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -164,9 +160,9 @@ class MainActivity : AppCompatActivity(), KopruClient.Listener {
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
         statusLabel = TextView(this).apply {
-            text = "Bağlı değil"
+            text = if (isConnected) "Bağlı" else "Bağlı değil"
             textSize = 12f
-            setTextColor(palette.muted)
+            setTextColor(if (isConnected) palette.ok else palette.muted)
             setPadding(0, 0, dp(10), 0)
         }
         themeBtn = Button(this).apply {
@@ -198,14 +194,14 @@ class MainActivity : AppCompatActivity(), KopruClient.Listener {
         statusBar.addView(dots)
         rootLayout.addView(statusBar)
 
-        // 4 Module Navigation Tabs (0px borderless tonal pills)
+        // 3 Clean Module Tabs (Eşleştir, Pano & Arşiv, Çizim & Touchpad)
         tabBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             setPadding(dp(10), dp(8), dp(10), dp(8))
             setBackgroundColor(palette.canvas)
         }
         tabButtons.clear()
-        val titles = listOf("Eşleştir", "Pano", "Çizim", "Direksiyon")
+        val titles = listOf("Eşleştir", "Pano & Arşiv", "Çizim & İmleç")
         for ((idx, t) in titles.withIndex()) {
             val b = Button(this).apply {
                 text = t
@@ -227,7 +223,6 @@ class MainActivity : AppCompatActivity(), KopruClient.Listener {
         tabContainers.add(buildPairTab())
         tabContainers.add(buildSyncTab())
         tabContainers.add(buildStylusTab())
-        tabContainers.add(buildGamepadTab())
         for (v in tabContainers) contentFrame.addView(v)
         rootLayout.addView(contentFrame)
 
@@ -334,46 +329,46 @@ class MainActivity : AppCompatActivity(), KopruClient.Listener {
             setPadding(p, dp(4), p, p)
         }
         clipCard = ThemePalette.makeCard(this, palette).also { themedCards.add(it) }
-        clipCard.addView(makeSectionHeader("ORTAK PANO & HIZLI AKTARIM"))
+        clipCard.addView(makeSectionHeader("OTOMATİK PANO SENKRONİZASYONU & AKTARIM ARŞİVİ"))
 
-        clipInput = EditText(this).apply {
-            hint = "PC panosuna gönderilecek metin..."
-            minLines = 3
-            gravity = Gravity.TOP or Gravity.START
+        btnAutoClipboardToggle = Button(this).apply {
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = dp(10) }
-        }.also { themedInputs.add(it) }
-
-        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        btnSendClip = Button(this).apply {
-            text = "Gönder"
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                marginEnd = dp(6)
-            }
+            ).apply { bottomMargin = dp(8) }
             setOnClickListener {
-                val t = clipInput.text.toString()
-                if (t.isNotEmpty()) client.sendClipboard(t)
+                setAutoClipboardMode(!autoClipboardEnabled, notifyRemote = true)
             }
         }
-        btnPullClip = Button(this).apply {
-            text = "Pano Al"
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                marginEnd = dp(6)
+
+        autoClipStatusTv = TextView(this).apply {
+            textSize = 12f
+            setPadding(0, 0, 0, dp(8))
+        }.also { themedHints.add(it) }
+
+        lastClipPreviewTv = TextView(this).apply {
+            text = if (KopruSession.lastClipboardText.isNotEmpty()) {
+                "Son Pano: ${KopruSession.lastClipboardText.take(120)}"
+            } else {
+                "Son Pano: Henüz eşitleme yapılmadı"
             }
-            setOnClickListener { client.requestClipboard() }
-        }
+            textSize = 12f
+            setPadding(0, 0, 0, dp(10))
+        }.also { themedHints.add(it) }
+
         btnSendFiles = Button(this).apply {
-            text = "Dosya Seç"
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            text = "PC'ye Dosya Gönder"
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
             setOnClickListener { filePickerLauncher.launch(arrayOf("*/*")) }
         }
-        row.addView(btnSendClip)
-        row.addView(btnPullClip)
-        row.addView(btnSendFiles)
-        clipCard.addView(clipInput)
-        clipCard.addView(row)
+
+        clipCard.addView(btnAutoClipboardToggle)
+        clipCard.addView(autoClipStatusTv)
+        clipCard.addView(lastClipPreviewTv)
+        clipCard.addView(btnSendFiles)
         col.addView(clipCard)
 
         archiveContainer = LinearLayout(this).apply {
@@ -382,6 +377,7 @@ class MainActivity : AppCompatActivity(), KopruClient.Listener {
         }
         col.addView(archiveContainer)
         sc.addView(col)
+        updateAutoClipUi()
         return sc
     }
 
@@ -394,7 +390,6 @@ class MainActivity : AppCompatActivity(), KopruClient.Listener {
         }
         stylusToolCard = ThemePalette.makeCard(this, palette).also { themedCards.add(it) }
 
-        // Mode toggle row: S Pen Live Draw <-> Touchpad Cursor
         val modeRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             layoutParams = LinearLayout.LayoutParams(
@@ -418,7 +413,6 @@ class MainActivity : AppCompatActivity(), KopruClient.Listener {
         modeRow.addView(btnTouchpadMode)
         stylusToolCard.addView(modeRow)
 
-        // Drawing tools: color dots + brush size + Silgi + Geri Al + Temizle
         drawToolsRow = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
         }
@@ -497,7 +491,6 @@ class MainActivity : AppCompatActivity(), KopruClient.Listener {
         drawToolsRow.addView(actionRow)
         stylusToolCard.addView(drawToolsRow)
 
-        // Touchpad quick actions row
         touchpadToolsRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             visibility = View.GONE
@@ -553,46 +546,51 @@ class MainActivity : AppCompatActivity(), KopruClient.Listener {
         rebuildButtonStyles()
     }
 
-    private fun buildGamepadTab(): View {
-        val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        val topWrap = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(10), dp(4), dp(10), dp(8))
+    private fun setAutoClipboardMode(enabled: Boolean, notifyRemote: Boolean) {
+        autoClipboardEnabled = enabled
+        KopruSession.setAutoClipboardEnabled(this, enabled)
+        updateAutoClipUi()
+        if (notifyRemote && client.connected) {
+            client.sendClipboardSyncToggle(enabled)
         }
-        gamepadBarCard = ThemePalette.makeCard(this, palette).also { themedCards.add(it) }
-        val bar = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        btnGamepadMode = Button(this).apply {
-            text = "Yarış Direksiyonu"
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                marginEnd = dp(6)
-            }
-            setOnClickListener {
-                gamepadView.racingWheelMode = !gamepadView.racingWheelMode
-                text = if (gamepadView.racingWheelMode) "Yarış Direksiyonu" else "Gamepad Modu"
-                if (gamepadView.racingWheelMode) {
-                    gamepadView.onTabActivated()
-                }
-            }
-        }
-        btnCalibrate = Button(this).apply {
-            text = "Merkezi Sıfırla"
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-            setOnClickListener {
-                gamepadView.calibrateCenter()
-                Toast.makeText(this@MainActivity, "Direksiyon merkezi 0.00 olarak ayarlandı", Toast.LENGTH_SHORT).show()
-            }
-        }
-        bar.addView(btnGamepadMode)
-        bar.addView(btnCalibrate)
-        gamepadBarCard.addView(bar)
-        topWrap.addView(gamepadBarCard)
+        ensureClipboardServiceIfEnabled()
+    }
 
-        gamepadView = GamepadGyroView(this, client).apply {
-            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f)
+    private fun ensureClipboardServiceIfEnabled() {
+        if (autoClipboardEnabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val granted = ContextCompat.checkSelfPermission(
+                this,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!granted) {
+                notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                return
+            }
         }
-        col.addView(topWrap)
-        col.addView(gamepadView)
-        return col
+        syncClipboardServiceState()
+    }
+
+    private fun syncClipboardServiceState() {
+        val intent = Intent(this, ClipboardSyncService::class.java)
+        if (autoClipboardEnabled) {
+            ContextCompat.startForegroundService(this, intent)
+        } else {
+            stopService(intent)
+        }
+    }
+
+    private fun updateAutoClipUi() {
+        btnAutoClipboardToggle.text = if (autoClipboardEnabled) {
+            "Otomatik Pano: AÇIK"
+        } else {
+            "Otomatik Pano: KAPALI"
+        }
+        autoClipStatusTv.text = if (autoClipboardEnabled) {
+            "Kopyalanan her metin SHA-256 döngü korumasıyla gerçek zamanlı PC'ye aktarılır ve BörüDrop rafına düşer."
+        } else {
+            "Kapalı: hiçbir pano verisi cihazlar arasında gönderilmez veya alınmaz."
+        }
+        rebuildButtonStyles()
     }
 
     private fun selectTab(idx: Int) {
@@ -603,9 +601,6 @@ class MainActivity : AppCompatActivity(), KopruClient.Listener {
         for ((i, b) in tabButtons.withIndex()) {
             ThemePalette.styleFlatButton(b, this, palette, if (i == idx) "primary" else "surface")
         }
-        if (idx == 3) {
-            gamepadView.onTabActivated()
-        }
     }
 
     private fun rebuildButtonStyles() {
@@ -614,9 +609,8 @@ class MainActivity : AppCompatActivity(), KopruClient.Listener {
         ThemePalette.styleFlatButton(btnMdns, this, palette, "ok")
         ThemePalette.styleFlatButton(btnConn, this, palette, "primary")
 
-        ThemePalette.styleFlatButton(btnSendClip, this, palette, "primary")
-        ThemePalette.styleFlatButton(btnPullClip, this, palette, "default")
-        ThemePalette.styleFlatButton(btnSendFiles, this, palette, "ok")
+        ThemePalette.styleFlatButton(btnAutoClipboardToggle, this, palette, if (autoClipboardEnabled) "ok" else "warn")
+        ThemePalette.styleFlatButton(btnSendFiles, this, palette, "primary")
 
         ThemePalette.styleFlatButton(btnStylusMode, this, palette, if (!stylusView.touchpadMode) "primary" else "default")
         ThemePalette.styleFlatButton(btnTouchpadMode, this, palette, if (stylusView.touchpadMode) "primary" else "default")
@@ -626,9 +620,6 @@ class MainActivity : AppCompatActivity(), KopruClient.Listener {
         ThemePalette.styleFlatButton(btnClr, this, palette, "danger")
         ThemePalette.styleFlatButton(btnLeftClick, this, palette, "primary")
         ThemePalette.styleFlatButton(btnRightClick, this, palette, "default")
-
-        ThemePalette.styleFlatButton(btnGamepadMode, this, palette, "primary")
-        ThemePalette.styleFlatButton(btnCalibrate, this, palette, "ok")
     }
 
     private fun rebuildColors() {
@@ -652,7 +643,6 @@ class MainActivity : AppCompatActivity(), KopruClient.Listener {
         }
 
         stylusView.palette = palette
-        gamepadView.palette = palette
         updateSwatchIndicators()
         rebuildButtonStyles()
         selectTab(activeTab)
@@ -705,10 +695,14 @@ class MainActivity : AppCompatActivity(), KopruClient.Listener {
 
     override fun onClipboardReceived(text: String) {
         runOnUiThread {
-            clipInput.setText(text)
-            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-            cm?.setPrimaryClip(ClipData.newPlainText("BörüKöprü", text))
-            Toast.makeText(this, "PC panosu alındı", Toast.LENGTH_SHORT).show()
+            lastClipPreviewTv.text = "Son Pano: ${text.take(120)}"
+            Toast.makeText(this, "PC panosu otomatik alındı", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    override fun onClipboardSyncStateChanged(enabled: Boolean) {
+        runOnUiThread {
+            setAutoClipboardMode(enabled, notifyRemote = false)
         }
     }
 

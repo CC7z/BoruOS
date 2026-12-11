@@ -5,12 +5,14 @@ from __future__ import annotations
 
 import argparse
 import configparser
+import getpass
 import json
 import os
 import re
 import shutil
 import sys
 import tempfile
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -75,6 +77,7 @@ def update_gtk_font_size(size_pt: int, cfg_home: Path | None = None) -> None:
         if not cp.has_section("Settings"):
             cp.add_section("Settings")
         cp.set("Settings", "gtk-font-name", f"IBM Plex Sans {pt}")
+        cp.set("Settings", "gtk-icon-theme-name", "BoruOS")
         cp.set("Settings", "gtk-decoration-layout", ":minimize,maximize,close")
         with open(ini, "w", encoding="utf-8") as fh:
             cp.write(fh, space_around_delimiters=False)
@@ -106,7 +109,7 @@ def launch_gui(start_tab: str = "appearance") -> int:
     import gi  # type: ignore
 
     gi.require_version("Gtk", "4.0")
-    from gi.repository import Gtk, Pango  # type: ignore
+    from gi.repository import GLib, Gtk, Pango  # type: ignore
     from boru_ui.widgets import (  # noqa: E402
         clear_container,
         make_badge,
@@ -124,6 +127,8 @@ def launch_gui(start_tab: str = "appearance") -> int:
         def __init__(self, app: Gtk.Application, initial_tab: str) -> None:
             super().__init__(app, title="Ayarlar", subtitle="Börü OS Kontrol Merkezi", width=1120, height=720)
             self.nav_btns: dict[str, Gtk.Button] = {}
+            self.face_preview_running = False
+            self.face_devices_list: list[dict[str, Any]] = []
             self._build_ui()
             self.select_tab(initial_tab)
 
@@ -137,6 +142,7 @@ def launch_gui(start_tab: str = "appearance") -> int:
 
             tabs = [
                 ("appearance", "Görünüm & Tema"),
+                ("face", "Yüz Tanıma (BörüYüz)"),
                 ("display", "Ekran & Monitör"),
                 ("power", "Güç & Batarya"),
                 ("network", "Ağ & Bluetooth"),
@@ -151,6 +157,7 @@ def launch_gui(start_tab: str = "appearance") -> int:
 
             builders = {
                 "appearance": self._build_appearance_tab,
+                "face": self._build_face_tab,
                 "display": self._build_display_tab,
                 "power": self._build_power_tab,
                 "network": self._build_network_tab,
@@ -232,6 +239,201 @@ def launch_gui(start_tab: str = "appearance") -> int:
             sz = int(self.font_spin.get_value())
             update_gtk_font_size(sz)
             self.show_toast(f"IBM Plex Sans {sz}pt olarak kaydedildi.", "ok")
+
+        def _build_face_tab(self) -> Gtk.Widget:
+            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+            box.append(make_heading("Yüz Tanıma Kimlik Doğrulama (BörüYüz)"))
+
+            ccard, cin = make_card("Kamera & Canlı Önizleme (RGB / IR)")
+            crow = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+            crow.append(Gtk.Label(label="Kamera Aygıtı:"))
+            self.face_cam_dd = Gtk.DropDown.new_from_strings(["Otomatik (IR Öncelikli)"])
+            self.face_cam_dd.set_hexpand(True)
+            crow.append(self.face_cam_dd)
+            crow.append(make_button("Kameraları Tara", "default", lambda _b: self._refresh_face_state()))
+            self.face_prev_btn = make_button("Canlı Önizlemeyi Aç", "primary", lambda _b: self._toggle_face_preview())
+            crow.append(self.face_prev_btn)
+            cin.append(crow)
+
+            self.face_preview_pic = Gtk.Picture()
+            self.face_preview_pic.set_size_request(420, 240)
+            self.face_preview_pic.set_can_shrink(True)
+            self.face_preview_pic.set_visible(False)
+            cin.append(self.face_preview_pic)
+
+            self.face_preview_status = make_muted_label("Önizleme kapalı. Kayıt öncesi yüz hizasını kontrol etmek için açabilirsiniz.")
+            cin.append(self.face_preview_status)
+
+            act = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+            act.append(make_button("Yüz Ekle (Kameradan Kaydet)", "primary", lambda _b: self._run_face_action("enroll")))
+            act.append(make_button("Tanımayı Test Et", "ok", lambda _b: self._run_face_action("test")))
+            act.append(make_button("Kayıtlı Yüzü Sil", "danger", lambda _b: self._run_face_action("clear")))
+            cin.append(act)
+            box.append(ccard)
+
+            mcard, self.face_models_box = make_card("Kayıtlı Yüz Modelleri (/var/lib/boru-face)")
+            box.append(mcard)
+
+            pcard, pin = make_card("PAM Kimlik Doğrulama Politikası (En Fazla 2.5sn • Hata Durumunda Şifreye Düşer)")
+            self.face_sw_hyprlock = Gtk.Switch()
+            self.face_sw_greetd = Gtk.Switch()
+            self.face_sw_sudo = Gtk.Switch()
+            for lbl_txt, sw in (
+                ("Kilit Ekranı (BörüKilit / hyprlock):", self.face_sw_hyprlock),
+                ("Oturum Açma Ekranı (greetd):", self.face_sw_greetd),
+                ("Yönetici & Sudo Yetkilendirme (sudo / polkit-1):", self.face_sw_sudo),
+            ):
+                r = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+                l = Gtk.Label(label=lbl_txt)
+                l.set_xalign(0.0)
+                l.set_hexpand(True)
+                r.append(l)
+                r.append(sw)
+                pin.append(r)
+
+            pin.append(make_button("BörüYüz Ayarlarını Kaydet", "primary", lambda _b: self._save_face_config()))
+            box.append(pcard)
+
+            self._refresh_face_state()
+            return box
+
+        def _selected_face_device(self) -> str:
+            idx = self.face_cam_dd.get_selected()
+            if idx == 0 or (idx - 1) >= len(self.face_devices_list):
+                return "auto"
+            return str(self.face_devices_list[idx - 1].get("device") or "auto")
+
+        def _refresh_face_state(self) -> None:
+            dev_res = run_json_cmd(["boru-face", "devices", "--json"], timeout=4.0) or {}
+            self.face_devices_list = list(dev_res.get("devices") or [])
+            labels = ["Otomatik (IR Öncelikli)"] + [
+                f"{d.get('device')} • {d.get('kind')} ({d.get('name')})" for d in self.face_devices_list
+            ]
+            self.face_cam_dd.set_model(Gtk.StringList.new(labels))
+
+            cfg = run_json_cmd(["boru-face", "config", "--json"], timeout=4.0) or {}
+            svcs = cfg.get("pam_services") or {}
+            self.face_sw_hyprlock.set_active(bool(svcs.get("hyprlock", True)))
+            self.face_sw_greetd.set_active(bool(svcs.get("greetd", True)))
+            self.face_sw_sudo.set_active(bool(svcs.get("sudo", True) or svcs.get("polkit", True)))
+
+            sel_dev = str(cfg.get("device") or "auto")
+            for idx, d in enumerate(self.face_devices_list, start=1):
+                if d.get("device") == sel_dev:
+                    self.face_cam_dd.set_selected(idx)
+                    break
+
+            clear_container(self.face_models_box)
+            mdata = run_json_cmd(["boru-face", "list", "--json"], timeout=4.0) or {}
+            models = mdata.get("models") or []
+            if not models:
+                self.face_models_box.append(
+                    make_muted_label("Henüz kayıtlı yüz modeli yok. 'Yüz Ekle' ile örnek toplayabilirsiniz.")
+                )
+            else:
+                for m in models:
+                    row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+                    row.append(make_badge("HAZIR", "ok"))
+                    row.append(
+                        make_kv_row(
+                            str(m.get("username") or "boru"),
+                            f"{m.get('samples', 0)} örnek • {m.get('device', 'auto')}",
+                        )
+                    )
+                    self.face_models_box.append(row)
+
+        def _toggle_face_preview(self) -> None:
+            self.face_preview_running = not self.face_preview_running
+            if self.face_preview_running:
+                self.face_prev_btn.set_label("Önizlemeyi Durdur")
+                self.face_preview_pic.set_visible(True)
+                self.face_preview_status.set_label("Kamera karesi alınıyor...")
+                GLib.timeout_add(350, self._tick_face_preview)
+            else:
+                self.face_prev_btn.set_label("Canlı Önizlemeyi Aç")
+                self.face_preview_pic.set_visible(False)
+                self.face_preview_status.set_label("Önizleme kapalı.")
+
+        def _tick_face_preview(self) -> bool:
+            if not self.face_preview_running:
+                return False
+            out_png = str(Path(tempfile.gettempdir()) / "boru-face-preview.png")
+            dev = self._selected_face_device()
+
+            def _worker() -> None:
+                res = run_json_cmd(["boru-face", "preview-frame", out_png, "--device", dev, "--json"], timeout=3.0) or {}
+                GLib.idle_add(self._on_face_preview_frame, out_png, res)
+
+            threading.Thread(target=_worker, daemon=True).start()
+            return True
+
+        def _on_face_preview_frame(self, png_path: str, res: dict[str, Any]) -> bool:
+            if not self.face_preview_running:
+                return False
+            if res.get("ok") and Path(png_path).is_file():
+                self.face_preview_pic.set_filename(png_path)
+                faces = int(res.get("faces") or 0)
+                self.face_preview_status.set_label(
+                    f"Canlı önizleme ({res.get('detail', '')}) • Tespit edilen yüz: {faces}"
+                )
+            else:
+                self.face_preview_status.set_label(f"Kamera önizlemesi alınamadı: {res.get('detail') or 'Aygıt yok'}")
+            return False
+
+        def _run_face_action(self, action: str) -> None:
+            user = getpass.getuser()
+            dev = self._selected_face_device()
+            if action == "enroll":
+                cmd = ["boru-face", "enroll", user, "--device", dev, "--json"]
+            elif action == "test":
+                cmd = ["boru-face", "test", user, "--device", dev, "--json"]
+            else:
+                cmd = ["boru-face", "clear", user, "--json"]
+
+            self.show_toast(f"BörüYüz işlemi yürütülüyor ({action})...", "info")
+
+            def _worker() -> None:
+                res = run_json_cmd(cmd, timeout=20.0) or {}
+                GLib.idle_add(self._on_face_action_done, action, res)
+
+            threading.Thread(target=_worker, daemon=True).start()
+
+        def _on_face_action_done(self, action: str, res: dict[str, Any]) -> bool:
+            self._refresh_face_state()
+            if res.get("ok"):
+                if action == "enroll":
+                    self.show_toast(f"Yüz kaydedildi ({res.get('samples', 0)} örnek).", "ok")
+                elif action == "test":
+                    self.show_toast(str(res.get("message") or "Yüz doğrulandı!"), "ok")
+                else:
+                    self.show_toast("Kayıtlı yüz modeli temizlendi.", "info")
+            else:
+                err = str(res.get("error") or res.get("message") or "İşlem başarısız.")
+                self.show_toast(err, "warn")
+            return False
+
+        def _save_face_config(self) -> None:
+            dev = self._selected_face_device()
+            argv = [
+                "boru-face",
+                "config",
+                "--device",
+                dev,
+                "--hyprlock",
+                "on" if self.face_sw_hyprlock.get_active() else "off",
+                "--greetd",
+                "on" if self.face_sw_greetd.get_active() else "off",
+                "--sudo",
+                "on" if self.face_sw_sudo.get_active() else "off",
+                "--polkit",
+                "on" if self.face_sw_sudo.get_active() else "off",
+                "--json",
+            ]
+            res = run_json_cmd(argv, timeout=5.0)
+            if isinstance(res, dict):
+                self.show_toast("BörüYüz PAM & kamera politikası kaydedildi.", "ok")
+            else:
+                self.show_toast("BörüYüz ayarları kaydedilemedi (yetki gerekebilir).", "danger")
 
         def _build_display_tab(self) -> Gtk.Widget:
             box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
@@ -680,7 +882,8 @@ def run_self_check() -> int:
         binds = parse_hypr_keybindings(conf)
         assert len(binds) == 1 and binds[0]["combo"] == "SUPER + Return"
         update_gtk_font_size(11, d)
-        assert "IBM Plex Sans 11" in (d / "gtk-4.0" / "settings.ini").read_text(encoding="utf-8")
+        gtk4_ini = (d / "gtk-4.0" / "settings.ini").read_text(encoding="utf-8")
+        assert "IBM Plex Sans 11" in gtk4_ini and "gtk-icon-theme-name=BoruOS" in gtk4_ini
     assert format_monitor_rule("eDP-1", 1920, 1080, 144, 0, 0, 1.0) == "eDP-1,1920x1080@144.00,0x0,1.00"
     print("[boru-ayar] self-check OK")
     return 0
@@ -688,7 +891,7 @@ def run_self_check() -> int:
 
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="boru-ayar", description="Börü OS Merkezi Sistem Ayarları")
-    p.add_argument("--tab", default="appearance", help="Açılış sekmesi (appearance|display|power|network|audio|keyboard|storage|system)")
+    p.add_argument("--tab", default="appearance", help="Açılış sekmesi (appearance|face|display|power|network|audio|keyboard|storage|system)")
     p.add_argument("--check", action="store_true", help="GTK4 başlatmadan duman testi çalıştır")
     return p
 

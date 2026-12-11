@@ -113,6 +113,7 @@ mkdir -p \
   /var/lib/boru-vaults \
   /var/lib/boru-nodes \
   /var/lib/boru-win/prefixes \
+  /var/lib/boru-face \
   /opt/artcraft/bin \
   /var/cache/boru-artcraft \
   /srv/boru-shared/SteamLibrary
@@ -121,6 +122,7 @@ chmod 1777 \
   /var/lib/boru-nodes \
   /var/lib/boru-win \
   /var/lib/boru-win/prefixes \
+  /var/lib/boru-face \
   /var/cache/boru-artcraft \
   /srv/boru-shared/SteamLibrary
 
@@ -356,6 +358,48 @@ python3 -m py_compile \
   /usr/local/bin/boru-store \
   /usr/local/bin/boru-apps
 
+echo "[customize_airootfs] Verifying Phase 4 (BoruOS v1.0 — BörüYüz, BörüKur, BörüHoşgeldin, BörüKilit, 26 SVG Icons):"
+for pkg in hyprlock hypridle python-opencv v4l-utils parted dosfstools e2fsprogs arch-install-scripts; do
+  pacman -Q "${pkg}"
+done
+
+for req_4 in \
+  /etc/boru-os/release \
+  /etc/boru-os/face.json \
+  /etc/boru-os/hypr/hyprlock.conf \
+  /etc/boru-os/hypr/hypridle.conf \
+  /etc/boru-os/quickshell/NotificationStore.qml \
+  /etc/boru-os/quickshell/NotificationPopup.qml \
+  /etc/boru-os/quickshell/components/NotificationDrawer.qml \
+  /etc/pam.d/hyprlock \
+  /etc/pam.d/greetd \
+  /etc/pam.d/sudo \
+  /etc/pam.d/polkit-1 \
+  /usr/share/icons/BoruOS/index.theme \
+  /usr/local/bin/boru-face \
+  /usr/local/bin/boru-face-auth \
+  /usr/local/bin/boru-kur \
+  /usr/local/bin/boru-hosgeldin \
+  /usr/share/applications/boru-kur.desktop \
+  /usr/share/applications/boru-hosgeldin.desktop; do
+  if [[ ! -f "${req_4}" ]]; then
+    echo "[customize_airootfs] ERROR: Missing Phase 4 file: ${req_4}" >&2
+    exit 1
+  fi
+done
+
+svg_cnt=$(find /usr/share/icons/BoruOS/scalable/apps -maxdepth 1 -name '*.svg' | wc -l)
+if (( svg_cnt < 26 )); then
+  echo "[customize_airootfs] ERROR: Expected at least 26 BoruOS SVG icons, found ${svg_cnt}" >&2
+  exit 1
+fi
+
+python3 -m py_compile \
+  /usr/local/bin/boru-face \
+  /usr/local/bin/boru-face-auth \
+  /usr/local/bin/boru-kur \
+  /usr/local/bin/boru-hosgeldin
+
 echo "[customize_airootfs] Enabled system services:"
 systemctl is-enabled greetd.service seatd.service NetworkManager.service avahi-daemon.service boru-powerd.service boru-battery-limit.service || true
 
@@ -364,8 +408,9 @@ ldconfig 2>/dev/null || true
 if command -v fc-cache >/dev/null 2>&1; then
   fc-cache -f || true
 fi
-if command -v gtk-update-icon-cache >/dev/null 2>&1 && [[ -d /usr/share/icons/hicolor ]]; then
-  gtk-update-icon-cache -f -t /usr/share/icons/hicolor || true
+if command -v gtk-update-icon-cache >/dev/null 2>&1; then
+  [[ -d /usr/share/icons/hicolor ]] && gtk-update-icon-cache -f -t /usr/share/icons/hicolor || true
+  [[ -d /usr/share/icons/BoruOS ]] && gtk-update-icon-cache -f -t /usr/share/icons/BoruOS || true
 fi
 if command -v update-desktop-database >/dev/null 2>&1; then
   update-desktop-database /usr/share/applications || true
@@ -410,5 +455,5 @@ if command -v mkinitcpio >/dev/null 2>&1; then
 fi
 
 # 10. Record Boru OS release identifier
-printf 'BoruOS-Phase3D-%s\n' "$(date +%Y.%m.%d)" > /etc/boru-release
+printf 'BoruOS v1.0 (%s)\n' "$(date +%Y.%m.%d)" > /etc/boru-release
 

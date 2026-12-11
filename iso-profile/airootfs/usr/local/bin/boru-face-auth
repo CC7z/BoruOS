@@ -1,0 +1,102 @@
+#!/usr/bin/env python3
+"""boru-face-auth - PAM (pam_exec.so) için maks 2.5sn hızlı BörüYüz doğrulayıcısı."""
+
+from __future__ import annotations
+
+import argparse
+import importlib.machinery
+import importlib.util
+import os
+import sys
+import tempfile
+from pathlib import Path
+from typing import Any
+
+
+def _load_face_module() -> Any:
+    for cand in (
+        Path(__file__).resolve().with_name("boru-face"),
+        Path("/usr/local/bin/boru-face"),
+    ):
+        if cand.is_file():
+            loader = importlib.machinery.SourceFileLoader("boru_face_mod", str(cand))
+            spec = importlib.util.spec_from_loader(loader.name, loader)
+            if spec and spec.loader:
+                mod = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(mod)
+                return mod
+    raise RuntimeError("boru-face modülü bulunamadı")
+
+
+def authenticate_pam(
+    username: str | None = None,
+    service: str | None = None,
+    root: Path | None = None,
+    config_path: Path | None = None,
+) -> int:
+    user = (username or os.environ.get("PAM_USER") or os.environ.get("USER") or "").strip()
+    svc = (service or os.environ.get("PAM_SERVICE") or "").strip()
+    if not user:
+        return 1
+
+    try:
+        bf = _load_face_module()
+    except Exception:
+        return 1
+
+    cfg = bf.load_face_config(user, config_path=config_path)
+    if not bf.is_service_allowed(cfg, svc):
+        return 1
+
+    if bf.load_user_model(user, root=root) is None:
+        return 1
+
+    timeout_sec = min(2.5, float(cfg.get("timeout_sec") or 2.5))
+    threshold = float(cfg.get("threshold") or 0.72)
+    device = str(cfg.get("device") or "auto")
+    ok, _, _ = bf.verify_face_live(
+        user,
+        device=device,
+        timeout_sec=timeout_sec,
+        threshold=threshold,
+        root=root,
+    )
+    return 0 if ok else 1
+
+
+def run_self_check() -> int:
+    bf = _load_face_module()
+    with tempfile.TemporaryDirectory() as td:
+        tdir = Path(td)
+        cfg_p = tdir / "face.json"
+        cfg = bf.default_config()
+        cfg["pam_services"]["sudo"] = False
+        bf.save_face_config(cfg, cfg_p)
+
+        # Missing model -> must fail fast with 1 (fallback to password)
+        assert authenticate_pam("boru", "hyprlock", root=tdir, config_path=cfg_p) == 1
+        # Disabled service -> must return 1 immediately
+        bf.save_user_model("boru", [[0.1] * 288], root=tdir)
+        assert authenticate_pam("boru", "sudo", root=tdir, config_path=cfg_p) == 1
+        assert min(2.5, float(cfg.get("timeout_sec") or 2.5)) <= 2.5
+    print("[boru-face-auth] self-check OK")
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(prog="boru-face-auth", description="PAM pam_exec.so BörüYüz doğrulama kapısı")
+    p.add_argument("--check", action="store_true", help="PAM geri dönüş güvenliği duman testi")
+    p.add_argument("--user", default=None, help="Doğrulanacak kullanıcı (varsayılan: PAM_USER)")
+    p.add_argument("--service", default=None, help="PAM servisi (varsayılan: PAM_SERVICE)")
+    return p
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv if argv is not None else sys.argv[1:])
+    if args.check:
+        return run_self_check()
+    return authenticate_pam(args.user, args.service)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

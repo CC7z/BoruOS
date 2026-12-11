@@ -1,0 +1,251 @@
+#!/usr/bin/env python3
+"""boru-hosgeldin - BörüHoşgeldin: Kurulum Sonrası İlk Açılış Sihirbazı."""
+
+from __future__ import annotations
+
+import argparse
+import getpass
+import os
+import shutil
+import sys
+import threading
+from pathlib import Path
+from typing import Any
+
+_LIB_CANDIDATES = [
+    str(Path(__file__).resolve().parent.parent.parent / "lib" / "boru-os"),
+    "/usr/lib/boru-os",
+]
+for _cand in _LIB_CANDIDATES:
+    if Path(_cand).is_dir() and _cand not in sys.path:
+        sys.path.insert(0, _cand)
+
+from boru_ui.helpers import (  # noqa: E402
+    check_gtk4_available,
+    run_cmd,
+    run_json_cmd,
+    set_active_theme,
+    spawn_detached,
+)
+from boru_ui.tokens import get_active_theme  # noqa: E402
+
+
+def first_boot_marker_path() -> Path:
+    cfg_home = Path(os.environ.get("XDG_CONFIG_HOME") or (Path.home() / ".config"))
+    return cfg_home / "boru-os" / "first-boot-pending"
+
+
+def collect_onboarding_telemetry() -> dict[str, Any]:
+    drm_line = ""
+    if shutil.which("boru-session"):
+        rc, out, _ = run_cmd(["boru-session", "--detect-drm-only"], timeout=3.0)
+        if rc == 0:
+            drm_line = out.strip()
+    power = run_json_cmd(["boru-power", "status", "--json"], timeout=3.0) or {}
+    faces = run_json_cmd(["boru-face", "devices", "--json"], timeout=3.0) or {}
+    apps = run_json_cmd(["boru-apps", "list", "--json"], timeout=4.0) or {}
+    return {
+        "drm": drm_line or "AQ_DRM_DEVICES=auto",
+        "power": power,
+        "face_devices": faces.get("devices") or [],
+        "apps_count": int(apps.get("count") or 0),
+        "waydroid_ready": Path("/var/lib/waydroid/images").is_dir(),
+        "theme": get_active_theme(),
+    }
+
+
+def launch_gui() -> int:
+    ok, msg = check_gtk4_available()
+    if not ok:
+        print(f"[boru-hosgeldin] Hata: {msg}", file=sys.stderr)
+        return 1
+
+    import gi  # type: ignore
+
+    gi.require_version("Gtk", "4.0")
+    from gi.repository import GLib, Gtk  # type: ignore
+    from boru_ui.widgets import (  # noqa: E402
+        make_badge,
+        make_button,
+        make_card,
+        make_heading,
+        make_kv_row,
+        make_metric_card,
+        make_muted_label,
+    )
+    from boru_ui.window import BoruApplication, BoruWindow  # noqa: E402
+
+    class HosgeldinWindow(BoruWindow):
+        def __init__(self, app: Gtk.Application) -> None:
+            super().__init__(
+                app,
+                title="BörüHoşgeldin",
+                subtitle="BoruOS v1.0 • İlk Açılış & Donanım Hazırlık Sihirbazı",
+                width=1080,
+                height=720,
+            )
+            self.telemetry = collect_onboarding_telemetry()
+            self._build_ui()
+
+        def _build_ui(self) -> None:
+            sc = Gtk.ScrolledWindow()
+            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+            box.set_margin_start(16)
+            box.set_margin_end(16)
+            box.set_margin_top(14)
+            box.set_margin_bottom(14)
+
+            box.append(make_heading("BoruOS v1.0'a Hoş Geldiniz"))
+            box.append(
+                make_muted_label(
+                    "Sisteminizi günlük kullanıma hazırlamak için aşağıdaki donanım, yüz tanıma, Android ve oyun kütüphanesi adımlarını dilediğiniz gibi yapılandırabilirsiniz."
+                )
+            )
+
+            mgrid = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+            c1, m_gpu, _ = make_metric_card("HİBRİT GPU SIRASI", self.telemetry["drm"].replace("AQ_DRM_DEVICES=", "") or "Oto")
+            pwr_prof = str((self.telemetry.get("power") or {}).get("profile") or "balanced").upper()
+            c2, m_pwr, _ = make_metric_card("GÜÇ PROFİLİ", pwr_prof)
+            c3, m_apps, _ = make_metric_card("BİRLEŞİK KÜTÜPHANE", f"{self.telemetry['apps_count']} Başlık")
+            mgrid.append(c1)
+            mgrid.append(c2)
+            mgrid.append(c3)
+            box.append(mgrid)
+
+            # 1. GPU, Power & Theme
+            tcard, tin = make_card("1. Hibrit GPU (iGPU-First), Güç & Tema", tight=True)
+            tin.append(make_kv_row("DRM Önceliği", self.telemetry["drm"]))
+            trow = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+            trow.append(make_button("Kum Beji (Aydınlık)", "default", lambda _b: self._set_theme("light")))
+            trow.append(make_button("RAL 7016 (Karanlık)", "primary", lambda _b: self._set_theme("dark")))
+            trow.append(make_button("Güç: Balanced", "default", lambda _b: self._set_power("balanced", m_pwr)))
+            trow.append(make_button("Güç: Turbo", "warn", lambda _b: self._set_power("turbo", m_pwr)))
+            tin.append(trow)
+            box.append(tcard)
+
+            # 2. BörüYüz Quick Setup
+            fcard, fin = make_card("2. BörüYüz (Yüz Tanıma ile Oturum & Kilit Açma)", tight=True)
+            cams = self.telemetry.get("face_devices") or []
+            fin.append(
+                make_kv_row(
+                    "Tespit Edilen Kameralar",
+                    ", ".join(f"{c['device']} ({c['kind']})" for c in cams) if cams else "Kamera bulunamadı (şifre varsayılan)",
+                )
+            )
+            frow = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+            frow.append(make_button("Yüzümü Hemen Kaydet", "primary", lambda _b: self._enroll_face()))
+            frow.append(make_button("Yüz Ayarlarını Aç (Ayarlar)", "default", lambda _b: spawn_detached(["boru-ayar", "--tab", "face"])))
+            fin.append(frow)
+            box.append(fcard)
+
+            # 3. Waydroid & BörüKöprü
+            wcard, win_box = make_card("3. Waydroid Android & BörüKöprü Telefon Eşleştirme", tight=True)
+            win_box.append(
+                make_kv_row(
+                    "Waydroid İmaj Durumu",
+                    "Kurulu ve Hazır" if self.telemetry["waydroid_ready"] else "Henüz İndirilmedi (Tek tıkla kurulabilir)",
+                )
+            )
+            wrow = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+            wrow.append(make_button("Waydroid Kur (pkexec waydroid init)", "primary", lambda _b: self._init_waydroid()))
+            wrow.append(make_button("BörüKöprü Eşleştirme Aç", "ok", lambda _b: spawn_detached(["boru-kopru"])))
+            win_box.append(wrow)
+            box.append(wcard)
+
+            # 4. BörüApps & Complete
+            acard, ain = make_card("4. BörüApps Çoklu Hesap Kütüphanesi & BörüStore", tight=True)
+            arow = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+            arow.append(make_button("BörüApps Aç", "primary", lambda _b: spawn_detached(["boru-apps"])))
+            arow.append(make_button("BörüStore Aç", "default", lambda _b: spawn_detached(["boru-store"])))
+            sp = Gtk.Box()
+            sp.set_hexpand(True)
+            arow.append(sp)
+            arow.append(make_button("İlk Kurulumu Tamamla ve Kapat", "ok", lambda _b: self._finish()))
+            ain.append(arow)
+            box.append(acard)
+
+            sc.set_child(box)
+            self.set_body(sc)
+
+        def _set_theme(self, mode: str) -> None:
+            set_active_theme(mode)
+            self.theme_manager.force_reload(mode)
+            self.show_toast(f"Tema uygulandı: {mode}", "ok")
+
+        def _set_power(self, prof: str, lbl: Gtk.Label) -> None:
+            rc, _, err = run_cmd(["boru-power", "set", prof], timeout=5.0)
+            if rc == 0:
+                lbl.set_label(prof.upper())
+                self.show_toast(f"Güç profili: {prof.upper()}", "ok")
+            else:
+                self.show_toast(err.strip() or "Güç profili değiştirilemedi.", "warn")
+
+        def _enroll_face(self) -> None:
+            self.show_toast("Kameradan yüz kaydı alınıyor...", "info")
+
+            def _worker() -> None:
+                res = run_json_cmd(["boru-face", "enroll", getpass.getuser(), "--json"], timeout=20.0) or {}
+                GLib.idle_add(
+                    lambda: (
+                        self.show_toast(
+                            f"Yüz kaydedildi ({res.get('samples', 0)} örnek)." if res.get("ok") else str(res.get("error") or "Kayıt başarısız"),
+                            "ok" if res.get("ok") else "warn",
+                        ),
+                        False,
+                    )[1]
+                )
+
+            threading.Thread(target=_worker, daemon=True).start()
+
+        def _init_waydroid(self) -> None:
+            self.show_toast("Waydroid imaj kurulumu başlatılıyor...", "info")
+
+            def _worker() -> None:
+                rc, _, err = run_cmd(["pkexec", "waydroid", "init", "-s", "GAPPS"], timeout=600.0)
+                GLib.idle_add(
+                    lambda: (
+                        self.show_toast("Waydroid kurulumu tamamlandı!" if rc == 0 else (err.strip() or "Waydroid kurulamadı"), "ok" if rc == 0 else "danger"),
+                        False,
+                    )[1]
+                )
+
+            threading.Thread(target=_worker, daemon=True).start()
+
+        def _finish(self) -> None:
+            mp = first_boot_marker_path()
+            if mp.is_file():
+                try:
+                    mp.unlink()
+                except OSError:
+                    pass
+            self.close()
+
+    app = BoruApplication("hosgeldin")
+    app.connect("activate", lambda a: HosgeldinWindow(a).present())
+    return int(app.run([]))
+
+
+def run_self_check() -> int:
+    _ = first_boot_marker_path()
+    print("[boru-hosgeldin] self-check OK")
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(prog="boru-hosgeldin", description="BörüHoşgeldin: BoruOS v1.0 İlk Açılış Sihirbazı")
+    p.add_argument("--if-first-boot", action="store_true", help="Yalnızca ilk kurulum sonrası açılışta başlat")
+    p.add_argument("--check", action="store_true", help="GTK4 başlatmadan duman testi çalıştır")
+    return p
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv if argv is not None else sys.argv[1:])
+    if args.check:
+        return run_self_check()
+    if args.if_first_boot and not first_boot_marker_path().is_file():
+        return 0
+    return launch_gui()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

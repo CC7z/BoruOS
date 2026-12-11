@@ -2,7 +2,7 @@
 Name=Klasörler
 Comment=Sekmeli Dosya Yöneticisi, Space Hızlı Önizleme ve Sanal C:\ Erişimi
 Exec=/usr/local/bin/boru-files %U
-Icon=system-file-manager
+Icon=boru-files
 Terminal=false
 Type=Application
 Categories=System;FileTools;FileManager;

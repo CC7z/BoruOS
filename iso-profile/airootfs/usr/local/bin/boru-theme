@@ -78,6 +78,7 @@ sync_gtk_settings() {
     cat > "${tmp}" <<EOF
 [Settings]
 gtk-font-name=IBM Plex Sans 10
+gtk-icon-theme-name=BoruOS
 gtk-decoration-layout=:minimize,maximize,close
 gtk-application-prefer-dark-theme=${prefer_dark}
 EOF

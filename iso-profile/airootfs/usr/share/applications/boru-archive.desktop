@@ -2,7 +2,7 @@
 Name=Arşiv Yöneticisi
 Comment=.zip, .7z, .tar.gz, .tar.zst ve .rar Arşiv Önizleme & Sıkıştırma Aracı
 Exec=/usr/local/bin/boru-archive %f
-Icon=package-x-generic
+Icon=boru-archive
 Terminal=false
 Type=Application
 Categories=Utility;Archiving;Compression;

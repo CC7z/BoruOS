@@ -2,7 +2,7 @@
 Name=Gölge
 Comment=Son 60 Saniye Donanım Hızlandırmalı Oyun & Geliştirici Klibi
 Exec=/usr/local/bin/boru-golge
-Icon=media-record
+Icon=boru-golge
 Terminal=false
 Type=Application
 Categories=AudioVideo;Recorder;Game;

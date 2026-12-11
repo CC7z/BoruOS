@@ -2,7 +2,7 @@
 Name=BörüServ
 Comment=BörüNode Sunucuları, Yerel Port Tüneli ve Canlı Webhook Yakalayıcı
 Exec=/usr/local/bin/boru-serv
-Icon=network-server
+Icon=boru-serv
 Terminal=false
 Type=Application
 Categories=Development;Network;System;

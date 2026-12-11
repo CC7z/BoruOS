@@ -1,0 +1,10 @@
+[Desktop Entry]
+Name=BörüKur
+Comment=Gerçek Donanım (Bare-Metal) ve Windows Yanı Dual-Boot Btrfs Kurucusu
+Exec=/usr/local/bin/boru-kur
+Icon=boru-kur
+Terminal=false
+Type=Application
+Categories=System;Utility;
+StartupWMClass=org.boruos.kur
+Keywords=kur;install;installer;dualboot;btrfs;disk;efi;

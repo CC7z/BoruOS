@@ -1,0 +1,10 @@
+[Desktop Entry]
+Name=BörüHoşgeldin
+Comment=Kurulum Sonrası İlk Açılış, Hibrit GPU, BörüYüz, Waydroid ve Kütüphane Sihirbazı
+Exec=/usr/local/bin/boru-hosgeldin
+Icon=boru-hosgeldin
+Terminal=false
+Type=Application
+Categories=System;Utility;
+StartupWMClass=org.boruos.hosgeldin
+Keywords=hosgeldin;welcome;baslangic;kurulum;waydroid;gpu;yuz;

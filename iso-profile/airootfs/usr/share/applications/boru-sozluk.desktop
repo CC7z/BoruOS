@@ -2,7 +2,7 @@
 Name=BörüSözlük
 Comment=Hızlı EN-TR Sözlük ve Seçili Metin Çeviri Kapsülü (Super+T)
 Exec=/usr/local/bin/boru-sozluk
-Icon=accessories-dictionary
+Icon=boru-sozluk
 Terminal=false
 Type=Application
 Categories=Utility;Dictionary;

@@ -27,6 +27,10 @@ ShellRoot {
             BoruDrop {
                 modelData: screenScope.modelData
             }
+
+            NotificationPopup {
+                modelData: screenScope.modelData
+            }
         }
     }
 }

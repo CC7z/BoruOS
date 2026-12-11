@@ -2,7 +2,7 @@
 Name=BörüApps
 Comment=Çoklu Hesap Şifresiz Birleşik Oyun ve Uygulama Kütüphanesi (BörüVault, BörüWin, Native, Waydroid)
 Exec=/usr/local/bin/boru-apps
-Icon=applications-games
+Icon=boru-apps
 Terminal=false
 Type=Application
 Categories=Game;Utility;

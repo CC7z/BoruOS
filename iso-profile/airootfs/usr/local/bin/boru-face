@@ -1,0 +1,709 @@
+#!/usr/bin/env python3
+"""boru-face - BörüYüz: OpenCV + V4L2 RGB/IR Yüz Tanıma Motoru & Yönetim CLI."""
+
+from __future__ import annotations
+
+import argparse
+import getpass
+import json
+import math
+import os
+import pwd
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+try:
+    import cv2  # type: ignore
+    import numpy as np  # type: ignore
+except ImportError:
+    cv2 = None  # type: ignore
+    np = None  # type: ignore
+
+DEFAULT_FACE_DIR = Path("/var/lib/boru-face")
+DEFAULT_FACE_CONFIG = Path("/etc/boru-os/face.json")
+IR_KEYWORDS = ("ir", "infrared", "hello", "depth", "biometric", "grey", "y800")
+
+
+def now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def face_root_dir() -> Path:
+    env = os.environ.get("BORU_FACE_DIR", "").strip()
+    return Path(env) if env else DEFAULT_FACE_DIR
+
+
+def face_config_path() -> Path:
+    env = os.environ.get("BORU_FACE_CONFIG", "").strip()
+    return Path(env) if env else DEFAULT_FACE_CONFIG
+
+
+def user_face_config_path(username: str | None = None) -> Path:
+    if username:
+        try:
+            home = Path(pwd.getpwnam(username).pw_dir)
+            return home / ".config" / "boru-os" / "face.json"
+        except KeyError:
+            pass
+    cfg_home = Path(os.environ.get("XDG_CONFIG_HOME") or (Path.home() / ".config"))
+    return cfg_home / "boru-os" / "face.json"
+
+
+def default_config() -> dict[str, Any]:
+    return {
+        "enabled": True,
+        "device": "auto",
+        "timeout_sec": 2.5,
+        "threshold": 0.72,
+        "pam_services": {
+            "hyprlock": True,
+            "greetd": True,
+            "sudo": True,
+            "polkit": True,
+        },
+    }
+
+
+def load_face_config(username: str | None = None, config_path: Path | None = None) -> dict[str, Any]:
+    cfg = default_config()
+    candidates = [config_path] if config_path else [face_config_path(), user_face_config_path(username)]
+    for path in candidates:
+        if path and path.is_file():
+            try:
+                raw = json.loads(path.read_text(encoding="utf-8"))
+                if isinstance(raw, dict):
+                    for k in ("enabled", "device", "timeout_sec", "threshold"):
+                        if k in raw:
+                            cfg[k] = raw[k]
+                    if isinstance(raw.get("pam_services"), dict):
+                        cfg["pam_services"].update(raw["pam_services"])
+            except (OSError, json.JSONDecodeError):
+                pass
+    return cfg
+
+
+def save_face_config(cfg: dict[str, Any], config_path: Path | None = None) -> Path:
+    targets = [config_path] if config_path else [face_config_path(), user_face_config_path()]
+    last_err: Exception | None = None
+    for target in targets:
+        if target is None:
+            continue
+        try:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(json.dumps(cfg, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+            return target
+        except OSError as exc:
+            last_err = exc
+    raise RuntimeError(f"BörüYüz yapılandırması yazılamadı: {last_err}")
+
+
+def normalize_pam_service(service_name: str | None) -> str:
+    raw = str(service_name or "").strip().lower()
+    if raw in ("polkit-1", "polkit", "pkexec"):
+        return "polkit"
+    if raw in ("hyprlock", "greetd", "sudo"):
+        return raw
+    return raw or "hyprlock"
+
+
+def is_service_allowed(cfg: dict[str, Any], service_name: str | None) -> bool:
+    if not bool(cfg.get("enabled", True)):
+        return False
+    svc = normalize_pam_service(service_name)
+    services = cfg.get("pam_services") or {}
+    if svc in services:
+        return bool(services[svc])
+    return True
+
+
+def _run_v4l2_formats(dev_path: str) -> str:
+    if not shutil.which("v4l2-ctl"):
+        return ""
+    try:
+        proc = subprocess.run(
+            ["v4l2-ctl", "-d", dev_path, "--list-formats-ext"],
+            capture_output=True,
+            text=True,
+            timeout=2.0,
+            check=False,
+        )
+        return (proc.stdout or "") + "\n" + (proc.stderr or "")
+    except Exception:
+        return ""
+
+
+def detect_v4l_devices() -> list[dict[str, Any]]:
+    devices: list[dict[str, Any]] = []
+    sys_v4l = Path("/sys/class/video4linux")
+    nodes: list[Path] = []
+    if sys_v4l.is_dir():
+        nodes = sorted(sys_v4l.glob("video*"), key=lambda p: p.name)
+    else:
+        nodes = sorted(Path("/dev").glob("video*"), key=lambda p: p.name)
+
+    for node in nodes:
+        name_txt = node.name
+        dev_path = f"/dev/{node.name}"
+        if not Path(dev_path).exists():
+            continue
+        if (node / "name").is_file():
+            try:
+                name_txt = (node / "name").read_text(encoding="utf-8", errors="replace").strip()
+            except OSError:
+                pass
+        idx_match = re.search(r"video(\d+)$", node.name)
+        idx = int(idx_match.group(1)) if idx_match else 0
+        fmt_txt = _run_v4l2_formats(dev_path)
+        combined = f"{name_txt} {fmt_txt}".lower()
+        is_ir = any(kw in combined for kw in IR_KEYWORDS)
+        # Skip metadata-only nodes when v4l2-ctl explicitly says no video capture
+        if fmt_txt and "video capture" not in fmt_txt.lower() and "ioctl" not in fmt_txt.lower() and "[" in fmt_txt:
+            continue
+        devices.append(
+            {
+                "device": dev_path,
+                "index": idx,
+                "name": name_txt or node.name,
+                "kind": "IR" if is_ir else "RGB",
+                "is_ir": is_ir,
+            }
+        )
+
+    devices.sort(key=lambda d: (0 if d["is_ir"] else 1, d["index"]))
+    return devices
+
+
+def resolve_camera_device(pref: str | None) -> str | None:
+    choice = str(pref or "auto").strip()
+    if choice and choice != "auto":
+        return choice if Path(choice).exists() else None
+    devs = detect_v4l_devices()
+    if devs:
+        return str(devs[0]["device"])
+    if Path("/dev/video0").exists():
+        return "/dev/video0"
+    return None
+
+
+def _compute_lbp_and_grad_pure(grid: list[list[float]]) -> list[float]:
+    """Pure-Python 48x48 spatial 3x3 LBP + normalized intensity vector (zero external dependency)."""
+    h = len(grid)
+    w = len(grid[0]) if h else 0
+    if h < 12 or w < 12:
+        return []
+    # Resample to 48x48 using nearest neighbor
+    size = 48
+    img = [
+        [float(grid[min(h - 1, int(r * h / size))][min(w - 1, int(c * w / size))]) for c in range(size)]
+        for r in range(size)
+    ]
+    # Normalize intensities zero-mean unit-variance
+    flat = [v for row in img for v in row]
+    mean = sum(flat) / len(flat)
+    var = sum((v - mean) ** 2 for v in flat) / len(flat)
+    std = math.sqrt(var) if var > 1e-6 else 1.0
+    norm = [[(v - mean) / std for v in row] for row in img]
+
+    # 3x3 spatial cells of 16-bin quantized LBP histograms (3 * 3 * 16 = 144 dims)
+    lbp_hist: list[float] = []
+    offsets = [(-1, -1), (-1, 0), (-1, 1), (0, 1), (1, 1), (1, 0), (1, -1), (0, -1)]
+    for cy in range(3):
+        for cx in range(3):
+            bins = [0.0] * 16
+            r0, r1 = cy * 16 + 1, min(size - 1, (cy + 1) * 16 - 1)
+            c0, c1 = cx * 16 + 1, min(size - 1, (cx + 1) * 16 - 1)
+            total = 0
+            for r in range(r0, r1):
+                for c in range(c0, c1):
+                    center = img[r][c]
+                    code = 0
+                    for bit_i, (dr, dc) in enumerate(offsets):
+                        if img[r + dr][c + dc] >= center:
+                            code |= 1 << bit_i
+                    bins[code >> 4] += 1.0
+                    total += 1
+            if total > 0:
+                bins = [b / total for b in bins]
+            lbp_hist.extend(bins)
+
+    # Coarse 12x12 downsampled normalized gradient/intensity patch (144 dims)
+    patch: list[float] = []
+    for pr in range(12):
+        for pc in range(12):
+            acc = 0.0
+            for dr in range(4):
+                for dc in range(4):
+                    acc += norm[pr * 4 + dr][pc * 4 + dc]
+            patch.append(acc / 16.0)
+    pnorm = math.sqrt(sum(v * v for v in patch)) or 1.0
+    patch = [v / pnorm for v in patch]
+    return [*lbp_hist, *patch]
+
+
+def extract_face_descriptor(gray_patch: Any) -> list[float]:
+    """Extract normalized 288-dim LBP+patch descriptor from a 2D face patch (numpy ndarray or nested list)."""
+    if np is not None and cv2 is not None and not isinstance(gray_patch, list):
+        resized = cv2.resize(gray_patch, (48, 48), interpolation=cv2.INTER_AREA)
+        clahe = cv2.createCLAHE(clipLimit=2.2, tileGridSize=(6, 6))
+        eq = clahe.apply(resized.astype(np.uint8))
+        grid = eq.astype(float).tolist()
+        return _compute_lbp_and_grad_pure(grid)
+    if isinstance(gray_patch, list):
+        return _compute_lbp_and_grad_pure(gray_patch)
+    return _compute_lbp_and_grad_pure(gray_patch.tolist())
+
+
+def compare_descriptors(desc_a: list[float], desc_b: list[float]) -> float:
+    """Return similarity score in [0.0, 1.0] combining LBP histogram intersection and cosine patch match."""
+    if not desc_a or not desc_b or len(desc_a) != len(desc_b):
+        return 0.0
+    split = 144
+    lbp_a, lbp_b = desc_a[:split], desc_b[:split]
+    # Sum across 9 cells = 9.0 maximum intersection
+    hist_inter = sum(min(a, b) for a, b in zip(lbp_a, lbp_b)) / 9.0
+
+    p_a, p_b = desc_a[split:], desc_b[split:]
+    dot = sum(a * b for a, b in zip(p_a, p_b))
+    na = math.sqrt(sum(a * a for a in p_a)) or 1.0
+    nb = math.sqrt(sum(b * b for b in p_b)) or 1.0
+    cos = max(0.0, (dot / (na * nb) + 1.0) * 0.5)
+    return round(0.45 * hist_inter + 0.55 * cos, 4)
+
+
+def _find_haar_cascade() -> Any:
+    if cv2 is None:
+        return None
+    candidates: list[Path] = []
+    if hasattr(cv2, "data") and hasattr(cv2.data, "haarcascades"):
+        base = Path(cv2.data.haarcascades)
+        candidates.extend([base / "haarcascade_frontalface_default.xml", base / "haarcascade_frontalface_alt2.xml"])
+    for sys_dir in (Path("/usr/share/opencv4/haarcascades"), Path("/usr/share/opencv/haarcascades")):
+        candidates.extend([sys_dir / "haarcascade_frontalface_default.xml", sys_dir / "haarcascade_frontalface_alt2.xml"])
+    for cand in candidates:
+        if cand.is_file():
+            clf = cv2.CascadeClassifier(str(cand))
+            if not clf.empty():
+                return clf
+    return None
+
+
+def detect_largest_face(frame: Any, cascade: Any | None = None) -> tuple[Any | None, tuple[int, int, int, int] | None]:
+    if cv2 is None or frame is None:
+        return None, None
+    gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY) if len(frame.shape) == 3 else frame
+    clf = cascade or _find_haar_cascade()
+    if clf is not None:
+        faces = clf.detectMultiScale(gray, scaleFactor=1.12, minNeighbors=4, minSize=(48, 48))
+        if len(faces) > 0:
+            x, y, w, h = max(faces, key=lambda f: int(f[2]) * int(f[3]))
+            crop = gray[int(y) : int(y + h), int(x) : int(x + w)]
+            return crop, (int(x), int(y), int(w), int(h))
+    return None, None
+
+
+def user_model_dir(username: str, root: Path | None = None) -> Path:
+    clean = re.sub(r"[^a-zA-Z0-9._-]", "_", username.strip()) or "boru"
+    return (root or face_root_dir()) / clean
+
+
+def user_model_path(username: str, root: Path | None = None) -> Path:
+    return user_model_dir(username, root) / "model.json"
+
+
+def load_user_model(username: str, root: Path | None = None) -> dict[str, Any] | None:
+    mp = user_model_path(username, root)
+    if not mp.is_file():
+        return None
+    try:
+        data = json.loads(mp.read_text(encoding="utf-8"))
+        if isinstance(data, dict) and isinstance(data.get("descriptors"), list):
+            return data
+    except (OSError, json.JSONDecodeError):
+        pass
+    return None
+
+
+def save_user_model(
+    username: str,
+    descriptors: list[list[float]],
+    device_used: str = "auto",
+    root: Path | None = None,
+) -> Path:
+    mp = user_model_path(username, root)
+    mp.parent.mkdir(parents=True, exist_ok=True)
+    payload = {
+        "username": username,
+        "device": device_used,
+        "samples": len(descriptors),
+        "updated_at": now_iso(),
+        "descriptors": descriptors,
+    }
+    mp.write_text(json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    return mp
+
+
+def match_against_model(
+    descriptor: list[float],
+    model: dict[str, Any],
+    threshold: float = 0.72,
+) -> tuple[bool, float]:
+    best = 0.0
+    for stored in model.get("descriptors") or []:
+        if isinstance(stored, list):
+            sc = compare_descriptors(descriptor, stored)
+            if sc > best:
+                best = sc
+    return best >= float(threshold), best
+
+
+def _open_camera(device: str) -> Any | None:
+    if cv2 is None:
+        return None
+    idx_m = re.search(r"(\d+)$", device)
+    cap = cv2.VideoCapture(device, cv2.CAP_V4L2)
+    if not cap.isOpened() and idx_m:
+        cap = cv2.VideoCapture(int(idx_m.group(1)))
+    if not cap.isOpened():
+        return None
+    cap.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
+    cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
+    return cap
+
+
+def cmd_enroll(username: str, device: str, samples: int, timeout_sec: float, as_json: bool) -> int:
+    if cv2 is None:
+        msg = "python-opencv (cv2) kurulu değil; gerçek kamera kaydı canlı sistemde çalışır."
+        if as_json:
+            print(json.dumps({"ok": False, "error": msg}, ensure_ascii=False))
+        else:
+            print(f"[boru-face] Hata: {msg}", file=sys.stderr)
+        return 1
+
+    dev = resolve_camera_device(device)
+    if not dev:
+        msg = "Kullanılabilir V4L2 kamera (/dev/video*) bulunamadı."
+        if as_json:
+            print(json.dumps({"ok": False, "error": msg}, ensure_ascii=False))
+        else:
+            print(f"[boru-face] Hata: {msg}", file=sys.stderr)
+        return 1
+
+    cap = _open_camera(dev)
+    if cap is None:
+        msg = f"Kamera açılamadı: {dev}"
+        if as_json:
+            print(json.dumps({"ok": False, "error": msg}, ensure_ascii=False))
+        else:
+            print(f"[boru-face] Hata: {msg}", file=sys.stderr)
+        return 1
+
+    cascade = _find_haar_cascade()
+    collected: list[list[float]] = []
+    deadline = time.monotonic() + max(3.0, float(timeout_sec))
+    try:
+        while len(collected) < max(3, samples) and time.monotonic() < deadline:
+            ok, frame = cap.read()
+            if not ok or frame is None:
+                time.sleep(0.05)
+                continue
+            crop, _ = detect_largest_face(frame, cascade)
+            if crop is not None:
+                desc = extract_face_descriptor(crop)
+                if desc:
+                    collected.append(desc)
+                    time.sleep(0.12)
+            else:
+                time.sleep(0.05)
+    finally:
+        cap.release()
+
+    if len(collected) < 3:
+        msg = f"Yeterli yüz örneği yakalanamadı ({len(collected)})."
+        if as_json:
+            print(json.dumps({"ok": False, "error": msg, "samples": len(collected)}, ensure_ascii=False))
+        else:
+            print(f"[boru-face] Hata: {msg}", file=sys.stderr)
+        return 1
+
+    mp = save_user_model(username, collected, device_used=dev)
+    if as_json:
+        print(json.dumps({"ok": True, "username": username, "device": dev, "samples": len(collected), "model": str(mp)}, indent=2, ensure_ascii=False))
+    else:
+        print(f"[boru-face] Yüz modeli kaydedildi: {username} ({len(collected)} örnek, {dev}) -> {mp}")
+    return 0
+
+
+def verify_face_live(
+    username: str,
+    device: str = "auto",
+    timeout_sec: float = 2.5,
+    threshold: float = 0.72,
+    root: Path | None = None,
+) -> tuple[bool, float, str]:
+    model = load_user_model(username, root)
+    if not model:
+        return False, 0.0, "Kayıtlı yüz modeli bulunamadı."
+    if cv2 is None:
+        return False, 0.0, "python-opencv (cv2) kurulu değil."
+
+    dev = resolve_camera_device(device)
+    if not dev:
+        return False, 0.0, "Kamera bulunamadı."
+    cap = _open_camera(dev)
+    if cap is None:
+        return False, 0.0, f"Kamera açılamadı: {dev}"
+
+    cascade = _find_haar_cascade()
+    deadline = time.monotonic() + min(2.5, max(0.5, float(timeout_sec)))
+    best_score = 0.0
+    matched = False
+    try:
+        while time.monotonic() < deadline:
+            ok, frame = cap.read()
+            if not ok or frame is None:
+                time.sleep(0.03)
+                continue
+            crop, _ = detect_largest_face(frame, cascade)
+            if crop is not None:
+                desc = extract_face_descriptor(crop)
+                is_hit, score = match_against_model(desc, model, threshold=threshold)
+                if score > best_score:
+                    best_score = score
+                if is_hit:
+                    matched = True
+                    break
+    finally:
+        cap.release()
+
+    if matched:
+        return True, best_score, f"Yüz doğrulandı ({dev}, skor={best_score:.2f})"
+    return False, best_score, f"Yüz eşleşmedi ({dev}, en yüksek skor={best_score:.2f})"
+
+
+def capture_preview_png(device: str, out_png: Path) -> tuple[bool, int, str]:
+    """Capture a single annotated frame as PNG for BörüAyar live preview."""
+    if cv2 is None:
+        return False, 0, "python-opencv (cv2) kurulu değil."
+    dev = resolve_camera_device(device)
+    if not dev:
+        return False, 0, "Kamera bulunamadı."
+    cap = _open_camera(dev)
+    if cap is None:
+        return False, 0, f"Kamera açılamadı: {dev}"
+    try:
+        ok, frame = cap.read()
+        if not ok or frame is None:
+            return False, 0, "Kare okunamadı."
+        cascade = _find_haar_cascade()
+        _, box = detect_largest_face(frame, cascade)
+        face_count = 0
+        if box is not None:
+            x, y, w, h = box
+            face_count = 1
+            cv2.rectangle(frame, (x, y), (x + w, y + h), (126, 139, 94), 2)
+        out_png.parent.mkdir(parents=True, exist_ok=True)
+        cv2.imwrite(str(out_png), frame)
+        return True, face_count, dev
+    finally:
+        cap.release()
+
+
+def cmd_list(username: str | None, as_json: bool) -> int:
+    root = face_root_dir()
+    items: list[dict[str, Any]] = []
+    if root.is_dir():
+        for d in sorted(root.iterdir()):
+            if not d.is_dir():
+                continue
+            if username and d.name != username:
+                continue
+            mp = d / "model.json"
+            if mp.is_file():
+                m = load_user_model(d.name, root)
+                if m:
+                    items.append(
+                        {
+                            "username": m.get("username") or d.name,
+                            "samples": m.get("samples") or len(m.get("descriptors") or []),
+                            "device": m.get("device") or "auto",
+                            "updated_at": m.get("updated_at") or "",
+                            "model_path": str(mp),
+                        }
+                    )
+    if as_json:
+        print(json.dumps({"models": items, "count": len(items)}, indent=2, ensure_ascii=False))
+        return 0
+    if not items:
+        print("[boru-face] Henüz kayıtlı yüz modeli yok.")
+        return 0
+    for it in items:
+        print(f"{it['username']:<16} | {it['samples']} örnek | {it['device']} | {it['updated_at']}")
+    return 0
+
+
+def cmd_clear(username: str, as_json: bool) -> int:
+    mdir = user_model_dir(username)
+    existed = mdir.exists()
+    if existed:
+        shutil.rmtree(mdir)
+    if as_json:
+        print(json.dumps({"ok": True, "username": username, "removed": existed}, ensure_ascii=False))
+    else:
+        print(f"[boru-face] Yüz modeli temizlendi: {username}" if existed else f"[boru-face] Kayıt bulunamadı: {username}")
+    return 0
+
+
+def run_self_check() -> int:
+    # Synthetic face A (bright eyes + nose/mouth gradient) vs synthetic face B (inverted pattern)
+    face_a = [[((r - 24) ** 2 + (c - 24) ** 2) % 200 + (40 if (12 <= r <= 18 and (12 <= c <= 18 or 30 <= c <= 36)) else 0) for c in range(48)] for r in range(48)]
+    face_a_shift = [[face_a[max(0, min(47, r + 1))][c] + 3.0 for c in range(48)] for r in range(48)]
+    face_b = [[255.0 - face_a[47 - r][47 - c] for c in range(48)] for r in range(48)]
+
+    d_a = extract_face_descriptor(face_a)
+    d_a2 = extract_face_descriptor(face_a_shift)
+    d_b = extract_face_descriptor(face_b)
+    assert len(d_a) == 288
+    sim_same = compare_descriptors(d_a, d_a2)
+    sim_diff = compare_descriptors(d_a, d_b)
+    assert sim_same > 0.72 and sim_same > sim_diff, f"Unexpected similarity scores: same={sim_same}, diff={sim_diff}"
+
+    with tempfile.TemporaryDirectory() as td:
+        tdir = Path(td)
+        mp = save_user_model("boru", [d_a], device_used="/dev/video0", root=tdir)
+        assert mp.is_file()
+        loaded = load_user_model("boru", root=tdir)
+        assert loaded is not None
+        ok_hit, _ = match_against_model(d_a2, loaded, threshold=0.72)
+        ok_miss, _ = match_against_model(d_b, loaded, threshold=0.72)
+        assert ok_hit and not ok_miss
+
+        cfg_p = tdir / "face.json"
+        cfg = default_config()
+        cfg["pam_services"]["sudo"] = False
+        save_face_config(cfg, cfg_p)
+        loaded_cfg = load_face_config("boru", cfg_p)
+        assert is_service_allowed(loaded_cfg, "hyprlock") is True
+        assert is_service_allowed(loaded_cfg, "sudo") is False
+
+    print("[boru-face] self-check OK")
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(prog="boru-face", description="BörüYüz: RGB/IR Yüz Tanıma Kimlik Doğrulama Motoru")
+    p.add_argument("--check", action="store_true", help="Kamera gerektirmeyen sentetik duman testi çalıştır")
+    sub = p.add_subparsers(dest="command")
+
+    p_en = sub.add_parser("enroll", help="Kullanıcı yüzünü kameradan kaydet")
+    p_en.add_argument("user", nargs="?", default=getpass.getuser(), help="Kullanıcı adı")
+    p_en.add_argument("--device", default="auto", help="Kamera aygıtı (auto veya /dev/videoX)")
+    p_en.add_argument("--samples", type=int, default=12, help="Toplanacak örnek kare sayısı")
+    p_en.add_argument("--timeout", type=float, default=15.0, help="Kayıt zaman aşımı (sn)")
+    p_en.add_argument("--json", action="store_true")
+
+    p_ts = sub.add_parser("test", help="Kayıtlı yüz modelini kamerada test et")
+    p_ts.add_argument("user", nargs="?", default=getpass.getuser(), help="Kullanıcı adı")
+    p_ts.add_argument("--device", default="auto", help="Kamera aygıtı")
+    p_ts.add_argument("--timeout", type=float, default=2.5, help="Tarama süresi (sn, maks 2.5)")
+    p_ts.add_argument("--json", action="store_true")
+
+    p_ls = sub.add_parser("list", help="Kayıtlı yüz modellerini listele")
+    p_ls.add_argument("user", nargs="?", default=None)
+    p_ls.add_argument("--json", action="store_true")
+
+    p_cl = sub.add_parser("clear", help="Kullanıcının kayıtlı yüz modelini sil")
+    p_cl.add_argument("user", nargs="?", default=getpass.getuser())
+    p_cl.add_argument("--json", action="store_true")
+
+    p_dv = sub.add_parser("devices", help="V4L2 RGB/IR kameraları listele")
+    p_dv.add_argument("--json", action="store_true")
+
+    p_pv = sub.add_parser("preview-frame", help="Tek önizleme karesini PNG olarak kaydet")
+    p_pv.add_argument("out", help="Hedef PNG yolu")
+    p_pv.add_argument("--device", default="auto")
+    p_pv.add_argument("--json", action="store_true")
+
+    p_cf = sub.add_parser("config", help="BörüYüz PAM ve kamera ayarlarını oku/güncelle")
+    p_cf.add_argument("--device", default=None)
+    p_cf.add_argument("--enabled", choices=["on", "off"], default=None)
+    p_cf.add_argument("--hyprlock", choices=["on", "off"], default=None)
+    p_cf.add_argument("--greetd", choices=["on", "off"], default=None)
+    p_cf.add_argument("--sudo", choices=["on", "off"], default=None)
+    p_cf.add_argument("--polkit", choices=["on", "off"], default=None)
+    p_cf.add_argument("--json", action="store_true")
+    return p
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv if argv is not None else sys.argv[1:])
+    if args.check:
+        return run_self_check()
+
+    if args.command == "enroll":
+        return cmd_enroll(args.user, args.device, args.samples, args.timeout, args.json)
+    if args.command == "test":
+        cfg = load_face_config(args.user)
+        dev = args.device if args.device != "auto" else str(cfg.get("device") or "auto")
+        ok, score, msg = verify_face_live(
+            args.user,
+            device=dev,
+            timeout_sec=min(2.5, float(args.timeout)),
+            threshold=float(cfg.get("threshold") or 0.72),
+        )
+        if args.json:
+            print(json.dumps({"ok": ok, "score": score, "message": msg}, ensure_ascii=False))
+        else:
+            print(f"[boru-face] {msg}", file=(sys.stdout if ok else sys.stderr))
+        return 0 if ok else 1
+    if args.command == "list":
+        return cmd_list(args.user, args.json)
+    if args.command == "clear":
+        return cmd_clear(args.user, args.json)
+    if args.command == "devices":
+        devs = detect_v4l_devices()
+        if args.json:
+            print(json.dumps({"devices": devs, "cv2_available": cv2 is not None}, indent=2, ensure_ascii=False))
+        else:
+            for d in devs:
+                print(f"{d['device']:<14} | {d['kind']:<3} | {d['name']}")
+        return 0
+    if args.command == "preview-frame":
+        ok_p, faces, msg_p = capture_preview_png(args.device, Path(args.out))
+        if args.json:
+            print(json.dumps({"ok": ok_p, "faces": faces, "detail": msg_p}, ensure_ascii=False))
+        return 0 if ok_p else 1
+    if args.command == "config":
+        cfg = load_face_config()
+        changed = False
+        if args.device is not None:
+            cfg["device"] = args.device
+            changed = True
+        if args.enabled is not None:
+            cfg["enabled"] = args.enabled == "on"
+            changed = True
+        for svc in ("hyprlock", "greetd", "sudo", "polkit"):
+            val = getattr(args, svc)
+            if val is not None:
+                cfg.setdefault("pam_services", {})[svc] = val == "on"
+                changed = True
+        if changed:
+            save_face_config(cfg)
+        if args.json or not changed:
+            print(json.dumps(cfg, indent=2, ensure_ascii=False))
+        else:
+            print("[boru-face] Yapılandırma güncellendi.")
+        return 0
+
+    build_parser().print_help()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

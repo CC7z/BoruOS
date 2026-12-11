@@ -2,7 +2,7 @@
 Name=BörüKalem
 Comment=Hafif Çizim, Diyagram ve Ekran Kesiti İşaretleme Aracı
 Exec=/usr/local/bin/boru-kalem %f
-Icon=applications-graphics
+Icon=boru-kalem
 Terminal=false
 Type=Application
 Categories=Graphics;2DGraphics;Utility;

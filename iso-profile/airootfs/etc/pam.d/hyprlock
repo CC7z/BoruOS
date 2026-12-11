@@ -1,0 +1,4 @@
+#%PAM-1.0
+auth        sufficient  pam_exec.so quiet /usr/local/bin/boru-face-auth
+auth        include     system-auth
+account     include     system-auth

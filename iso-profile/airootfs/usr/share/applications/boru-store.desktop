@@ -2,7 +2,7 @@
 Name=BörüStore
 Comment=Tek Kartta En Düşük TL Oyun Fiyat Karşılaştırıcı, Uygulama Merkezi ve Proton-GE Yöneticisi
 Exec=/usr/local/bin/boru-store
-Icon=system-software-install
+Icon=boru-store
 Terminal=false
 Type=Application
 Categories=System;Utility;Game;

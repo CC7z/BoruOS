@@ -2,7 +2,7 @@
 Name=Kesit
 Comment=Bölgesel Ekran Yakalama, Canlı HEX/RGB Renk Seçici ve BörüDrop
 Exec=/usr/local/bin/boru-kesit
-Icon=applets-screenshooter
+Icon=boru-kesit
 Terminal=false
 Type=Application
 Categories=Graphics;Utility;

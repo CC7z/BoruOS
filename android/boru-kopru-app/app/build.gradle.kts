@@ -11,8 +11,8 @@ android {
         applicationId = "com.boruos.kopru"
         minSdk = 29
         targetSdk = 34
-        versionCode = 1
-        versionName = "3C.2"
+        versionCode = 2
+        versionName = "1.0"
     }
 
     signingConfigs {

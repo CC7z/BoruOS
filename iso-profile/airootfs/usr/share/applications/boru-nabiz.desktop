@@ -2,7 +2,7 @@
 Name=Sistem Nabız
 Comment=Canlı CPU/GPU/Güç İzleme, Süreçler, Port Röntgeni ve Yerel Ağ Kontrolü
 Exec=/usr/local/bin/boru-nabiz
-Icon=utilities-system-monitor
+Icon=boru-nabiz
 Terminal=false
 Type=Application
 Categories=System;Monitor;Network;

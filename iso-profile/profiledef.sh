@@ -73,6 +73,10 @@ file_permissions=(
   ["/usr/local/bin/boru-kopru-overlay"]="0:0:755"
   ["/usr/local/bin/boru-store"]="0:0:755"
   ["/usr/local/bin/boru-apps"]="0:0:755"
+  ["/usr/local/bin/boru-face"]="0:0:755"
+  ["/usr/local/bin/boru-face-auth"]="0:0:755"
+  ["/usr/local/bin/boru-kur"]="0:0:755"
+  ["/usr/local/bin/boru-hosgeldin"]="0:0:755"
   ["/usr/local/bin/ryzenadj"]="0:0:755"
   ["/opt/microsoft/powershell/7/pwsh"]="0:0:755"
 )

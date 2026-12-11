@@ -2,7 +2,7 @@
 Name=Terminal
 Comment=RAL 7016 Temalı, JetBrains Mono Fontlu Sekmeli GPU Terminal
 Exec=/usr/local/bin/boru-terminal
-Icon=utilities-terminal
+Icon=boru-terminal
 Terminal=false
 Type=Application
 Categories=System;TerminalEmulator;

@@ -1,0 +1,12 @@
+[Icon Theme]
+Name=BoruOS
+Comment=Börü OS Geometrik Mat SVG İkon Teması (Kum Beji / RAL 7016)
+Inherits=hicolor,Adwaita
+Directories=scalable/apps
+
+[scalable/apps]
+Size=128
+Context=Applications
+Type=Scalable
+MinSize=16
+MaxSize=512

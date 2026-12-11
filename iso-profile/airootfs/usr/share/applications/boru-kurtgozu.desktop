@@ -2,7 +2,7 @@
 Name=KurtGözü
 Comment=Fotoğraf ve Video Medya Görüntüleyici / Oynatıcı
 Exec=/usr/local/bin/boru-kurtgozu %f
-Icon=image-x-generic
+Icon=boru-kurtgozu
 Terminal=false
 Type=Application
 Categories=Graphics;AudioVideo;Viewer;Player;

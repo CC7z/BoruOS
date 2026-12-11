@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""boru-koprud - BörüKöprü PC Motoru: WebSocket/HTTP, mDNS, Ortak Pano/Arşiv, S Pen Çizim Köprüsü & uinput Oyun/Direksiyon."""
+"""boru-koprud - BörüKöprü PC Motoru: WebSocket/HTTP, mDNS, Daima Açık/Kapalı SHA-256 Otomatik Pano, Dosya Arşivi & S Pen Çizim Köprüsü."""
 
 from __future__ import annotations
 
 import argparse
 import asyncio
+import hashlib
 import json
 import os
 import secrets
@@ -44,6 +45,13 @@ def config_dir() -> Path:
     return Path(os.environ.get("XDG_CONFIG_HOME") or (Path.home() / ".config")) / "boru-os"
 
 
+def kopru_config_path() -> Path:
+    env = os.environ.get("BORU_KOPRU_CONFIG", "").strip()
+    if env:
+        return Path(env)
+    return config_dir() / "kopru-config.json"
+
+
 def runtime_dir() -> Path:
     base = Path(os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}")
     return base / "boru-kopru"
@@ -51,10 +59,6 @@ def runtime_dir() -> Path:
 
 def overlay_sock_path() -> Path:
     return runtime_dir() / "overlay.sock"
-
-
-def controller_state_path() -> Path:
-    return runtime_dir() / "controller.json"
 
 
 def archive_file_path() -> Path:
@@ -67,6 +71,53 @@ def receive_dir() -> Path:
 
 def pin_file_path() -> Path:
     return config_dir() / "kopru-pin"
+
+
+def load_kopru_config(path: Path | None = None) -> dict[str, Any]:
+    fp = path or kopru_config_path()
+    cfg: dict[str, Any] = {"auto_clipboard": True}
+    if fp.is_file():
+        try:
+            raw = json.loads(fp.read_text(encoding="utf-8"))
+            if isinstance(raw, dict):
+                cfg.update(raw)
+        except (OSError, json.JSONDecodeError):
+            pass
+    return cfg
+
+
+def is_auto_clipboard_enabled(path: Path | None = None) -> bool:
+    return bool(load_kopru_config(path).get("auto_clipboard", True))
+
+
+def set_auto_clipboard_enabled(enabled: bool, path: Path | None = None) -> bool:
+    fp = path or kopru_config_path()
+    cfg = load_kopru_config(fp)
+    cfg["auto_clipboard"] = bool(enabled)
+    cfg["updated_at"] = datetime.now(timezone.utc).isoformat()
+    fp.parent.mkdir(parents=True, exist_ok=True)
+    fp.write_text(json.dumps(cfg, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    return bool(cfg["auto_clipboard"])
+
+
+def sha256_text(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+class ClipboardLoopGuard:
+    """Prevent echo loops between PC and Android using SHA-256 content hashes."""
+
+    def __init__(self) -> None:
+        self.last_hash: str = ""
+
+    def should_accept(self, text: str, incoming_hash: str | None = None) -> tuple[bool, str]:
+        if not text:
+            return False, ""
+        digest = incoming_hash.strip() if (incoming_hash and incoming_hash.strip()) else sha256_text(text)
+        if digest == self.last_hash:
+            return False, digest
+        self.last_hash = digest
+        return True, digest
 
 
 def get_or_create_pin(path: Path | None = None) -> str:
@@ -141,18 +192,6 @@ def append_archive_record(
     return rec
 
 
-def map_steer_axis(norm_val: float) -> int:
-    """Map normalized steering value (-1.0..+1.0) to Linux evdev ABS_X (-32768..32767)."""
-    clamped = max(-1.0, min(1.0, float(norm_val)))
-    return int(round(clamped * 32767))
-
-
-def map_pedal_axis(norm_val: float) -> int:
-    """Map normalized pedal value (0.0..1.0) to Linux evdev ABS_Z/ABS_RZ (0..255)."""
-    clamped = max(0.0, min(1.0, float(norm_val)))
-    return int(round(clamped * 255))
-
-
 def parse_kopru_message(raw_text: str) -> dict[str, Any] | None:
     try:
         obj = json.loads(raw_text)
@@ -163,41 +202,20 @@ def parse_kopru_message(raw_text: str) -> dict[str, Any] | None:
     return None
 
 
-class VirtualInputBridge:
-    """Lazy /dev/uinput virtual Gamepad + Racing Wheel + Touchpad injector."""
+class VirtualTouchpadBridge:
+    """Lazy /dev/uinput virtual Touchpad injector (mouse pointer + scroll only)."""
 
     def __init__(self) -> None:
-        self.gamepad_dev = None
         self.mouse_dev = None
         self.uinput_error = ""
         self._init_attempted = False
-        self.last_state: dict[str, Any] = {"steer": 0.0, "throttle": 0.0, "brake": 0.0, "buttons": {}}
 
-    def ensure_devices(self) -> bool:
+    def ensure_device(self) -> bool:
         if self._init_attempted:
-            return self.gamepad_dev is not None
+            return self.mouse_dev is not None
         self._init_attempted = True
         try:
-            from evdev import AbsInfo, UInput, ecodes as e  # type: ignore
-
-            gp_caps = {
-                e.EV_KEY: [
-                    e.BTN_SOUTH, e.BTN_EAST, e.BTN_NORTH, e.BTN_WEST,
-                    e.BTN_TL, e.BTN_TR, e.BTN_SELECT, e.BTN_START,
-                    e.BTN_THUMBL, e.BTN_THUMBR,
-                ],
-                e.EV_ABS: [
-                    (e.ABS_X, AbsInfo(value=0, min=-32768, max=32767, fuzz=16, flat=128, resolution=0)),
-                    (e.ABS_Y, AbsInfo(value=0, min=-32768, max=32767, fuzz=16, flat=128, resolution=0)),
-                    (e.ABS_RX, AbsInfo(value=0, min=-32768, max=32767, fuzz=16, flat=128, resolution=0)),
-                    (e.ABS_RY, AbsInfo(value=0, min=-32768, max=32767, fuzz=16, flat=128, resolution=0)),
-                    (e.ABS_Z, AbsInfo(value=0, min=0, max=255, fuzz=0, flat=0, resolution=0)),
-                    (e.ABS_RZ, AbsInfo(value=0, min=0, max=255, fuzz=0, flat=0, resolution=0)),
-                    (e.ABS_HAT0X, AbsInfo(value=0, min=-1, max=1, fuzz=0, flat=0, resolution=0)),
-                    (e.ABS_HAT0Y, AbsInfo(value=0, min=-1, max=1, fuzz=0, flat=0, resolution=0)),
-                ],
-            }
-            self.gamepad_dev = UInput(gp_caps, name="BörüKöprü Sanal Direksiyon & Gamepad", vendor=0x1209, product=0xB020)
+            from evdev import UInput, ecodes as e  # type: ignore
 
             mouse_caps = {
                 e.EV_KEY: [e.BTN_LEFT, e.BTN_RIGHT, e.BTN_MIDDLE],
@@ -209,55 +227,8 @@ class VirtualInputBridge:
             self.uinput_error = str(exc)
             return False
 
-    def handle_gamepad(self, msg: dict[str, Any]) -> None:
-        steer = float(msg.get("steer", msg.get("lx", 0.0)))
-        ly = float(msg.get("ly", 0.0))
-        rx = float(msg.get("rx", 0.0))
-        ry = float(msg.get("ry", 0.0))
-        throttle = float(msg.get("throttle", msg.get("rt", 0.0)))
-        brake = float(msg.get("brake", msg.get("lt", 0.0)))
-        buttons = msg.get("buttons") or {}
-
-        self.last_state = {
-            "steer": round(steer, 3),
-            "throttle": round(throttle, 3),
-            "brake": round(brake, 3),
-            "buttons": buttons,
-            "uinput_ready": self.gamepad_dev is not None,
-            "uinput_error": self.uinput_error,
-        }
-        try:
-            runtime_dir().mkdir(parents=True, exist_ok=True)
-            controller_state_path().write_text(json.dumps(self.last_state), encoding="utf-8")
-        except OSError:
-            pass
-
-        if not self.ensure_devices() or self.gamepad_dev is None:
-            return
-        try:
-            from evdev import ecodes as e  # type: ignore
-
-            self.gamepad_dev.write(e.EV_ABS, e.ABS_X, map_steer_axis(steer))
-            self.gamepad_dev.write(e.EV_ABS, e.ABS_Y, map_steer_axis(ly))
-            self.gamepad_dev.write(e.EV_ABS, e.ABS_RX, map_steer_axis(rx))
-            self.gamepad_dev.write(e.EV_ABS, e.ABS_RY, map_steer_axis(ry))
-            self.gamepad_dev.write(e.EV_ABS, e.ABS_Z, map_pedal_axis(brake))
-            self.gamepad_dev.write(e.EV_ABS, e.ABS_RZ, map_pedal_axis(throttle))
-            self.gamepad_dev.write(e.EV_ABS, e.ABS_HAT0X, int(msg.get("hat_x", 0)))
-            self.gamepad_dev.write(e.EV_ABS, e.ABS_HAT0Y, int(msg.get("hat_y", 0)))
-            btn_map = {
-                "a": e.BTN_SOUTH, "b": e.BTN_EAST, "x": e.BTN_NORTH, "y": e.BTN_WEST,
-                "lb": e.BTN_TL, "rb": e.BTN_TR, "select": e.BTN_SELECT, "start": e.BTN_START,
-            }
-            for k, code in btn_map.items():
-                if k in buttons:
-                    self.gamepad_dev.write(e.EV_KEY, code, 1 if buttons[k] else 0)
-            self.gamepad_dev.syn()
-        except Exception:
-            pass
-
     def handle_touchpad(self, msg: dict[str, Any]) -> None:
-        if not self.ensure_devices() or self.mouse_dev is None:
+        if not self.ensure_device() or self.mouse_dev is None:
             return
         try:
             from evdev import ecodes as e  # type: ignore
@@ -285,12 +256,11 @@ class VirtualInputBridge:
             pass
 
     def close(self) -> None:
-        for d in (self.gamepad_dev, self.mouse_dev):
-            if d is not None:
-                try:
-                    d.close()
-                except Exception:
-                    pass
+        if self.mouse_dev is not None:
+            try:
+                self.mouse_dev.close()
+            except Exception:
+                pass
 
 
 def forward_to_overlay(msg: dict[str, Any]) -> None:
@@ -309,9 +279,9 @@ async def serve_daemon(http_port: int, udp_port: int) -> int:
     from aiohttp import web  # type: ignore
 
     pin = get_or_create_pin()
-    uinput_bridge = VirtualInputBridge()
+    touchpad_bridge = VirtualTouchpadBridge()
+    clip_guard = ClipboardLoopGuard()
     ws_clients: set[web.WebSocketResponse] = set()
-    last_clip = ""
     mdns_proc: subprocess.Popen[bytes] | None = None
 
     if shutil.which("avahi-publish-service"):
@@ -344,6 +314,7 @@ async def serve_daemon(http_port: int, udp_port: int) -> int:
                 "udp_port": udp_port,
                 "pin": pin,
                 "paired_clients": len(ws_clients),
+                "auto_clipboard": is_auto_clipboard_enabled(),
                 "apk_available": apk_ok,
                 "apk_size": APK_SYSTEM_PATH.stat().st_size if apk_ok else 0,
                 "pairing_uri": build_pairing_uri(ip, http_port, udp_port, pin),
@@ -403,32 +374,51 @@ async def serve_daemon(http_port: int, udp_port: int) -> int:
                 return web.FileResponse(Path(it["path"]))
         return web.Response(status=404, text="Dosya bulunamadı")
 
+    async def apply_incoming_clipboard(txt: str, digest: str | None, exclude: web.WebSocketResponse | None = None) -> bool:
+        if not is_auto_clipboard_enabled():
+            return False
+        accept, final_hash = clip_guard.should_accept(txt, digest)
+        if not accept:
+            return False
+        copy_to_clipboard(txt)
+        send_to_borudrop(text=txt, source="boru-kopru")
+        append_archive_record(txt[:48], "clipboard", len(txt.encode("utf-8")), "", "phone->pc")
+        await broadcast_ws({"type": "clipboard", "text": txt, "sha256": final_hash}, exclude=exclude)
+        await broadcast_ws({"type": "archive_update"})
+        return True
+
     async def handle_clipboard_post(req: web.Request) -> web.Response:
-        nonlocal last_clip
         if req.headers.get("X-Boru-Pin", "") != pin and req.query.get("pin", "") != pin:
             return web.json_response({"ok": False, "error": "Geçersiz PIN"}, status=401)
         data = await req.json()
         txt = str(data.get("text") or "")
-        if txt:
-            last_clip = txt
-            copy_to_clipboard(txt)
-            send_to_borudrop(text=txt, source="boru-kopru")
-            append_archive_record(txt[:48], "clipboard", len(txt.encode("utf-8")), "", "phone->pc")
-            await broadcast_ws({"type": "clipboard", "text": txt})
-        return web.json_response({"ok": True})
+        digest = str(data.get("sha256") or "") or None
+        applied = await apply_incoming_clipboard(txt, digest)
+        return web.json_response({"ok": True, "applied": applied, "auto_clipboard": is_auto_clipboard_enabled()})
 
-    async def handle_clipboard_get(_req: web.Request) -> web.Response:
-        rc, out, _ = run_cmd(["wl-paste", "--no-newline"], timeout=2.0)
-        return web.json_response({"text": out if rc == 0 else last_clip})
+    async def handle_clipboard_sync_get(_req: web.Request) -> web.Response:
+        return web.json_response({"enabled": is_auto_clipboard_enabled()})
+
+    async def handle_clipboard_sync_post(req: web.Request) -> web.Response:
+        data = await req.json()
+        enabled = set_auto_clipboard_enabled(bool(data.get("enabled", True)))
+        await broadcast_ws({"type": "clipboard_sync_state", "enabled": enabled})
+        return web.json_response({"ok": True, "enabled": enabled})
 
     async def handle_ws(req: web.Request) -> web.WebSocketResponse:
-        nonlocal last_clip
         ws = web.WebSocketResponse(heartbeat=20.0)
         await ws.prepare(req)
         authed = req.query.get("pin", "") == pin
         if authed:
             ws_clients.add(ws)
-            await ws.send_json({"type": "paired", "ok": True, "archive": load_archive()[:30]})
+            await ws.send_json(
+                {
+                    "type": "paired",
+                    "ok": True,
+                    "auto_clipboard": is_auto_clipboard_enabled(),
+                    "archive": load_archive()[:30],
+                }
+            )
 
         try:
             async for ws_msg in ws:
@@ -442,29 +432,30 @@ async def serve_daemon(http_port: int, udp_port: int) -> int:
                     if mtype == "pair" and str(msg.get("pin") or "") == pin:
                         authed = True
                         ws_clients.add(ws)
-                        await ws.send_json({"type": "paired", "ok": True, "archive": load_archive()[:30]})
+                        await ws.send_json(
+                            {
+                                "type": "paired",
+                                "ok": True,
+                                "auto_clipboard": is_auto_clipboard_enabled(),
+                                "archive": load_archive()[:30],
+                            }
+                        )
                     else:
                         await ws.send_json({"type": "error", "error": "Geçersiz PIN"})
                     continue
 
                 if mtype == "clipboard_set":
                     txt = str(msg.get("text") or "")
-                    if txt:
-                        last_clip = txt
-                        copy_to_clipboard(txt)
-                        send_to_borudrop(text=txt, source="boru-kopru")
-                        append_archive_record(txt[:48], "clipboard", len(txt.encode("utf-8")), "", "phone->pc")
-                        await broadcast_ws({"type": "clipboard", "text": txt}, exclude=ws)
-                elif mtype == "clipboard_get":
-                    rc, out, _ = run_cmd(["wl-paste", "--no-newline"], timeout=2.0)
-                    await ws.send_json({"type": "clipboard", "text": out if rc == 0 else last_clip})
+                    digest = str(msg.get("sha256") or "") or None
+                    await apply_incoming_clipboard(txt, digest, exclude=ws)
+                elif mtype == "clipboard_sync_toggle":
+                    enabled = set_auto_clipboard_enabled(bool(msg.get("enabled", True)))
+                    await broadcast_ws({"type": "clipboard_sync_state", "enabled": enabled})
                 elif mtype in ("stroke_start", "stroke_point", "stroke_end", "hover", "clear", "undo", "set_mode", "set_scroll_sync"):
                     forward_to_overlay(msg)
                     await broadcast_ws(msg, exclude=ws)
                 elif mtype in ("touchpad_move", "touchpad_click", "touchpad_scroll"):
-                    uinput_bridge.handle_touchpad(msg)
-                elif mtype in ("gamepad", "gyro"):
-                    uinput_bridge.handle_gamepad(msg)
+                    touchpad_bridge.handle_touchpad(msg)
         finally:
             ws_clients.discard(ws)
         return ws
@@ -475,22 +466,57 @@ async def serve_daemon(http_port: int, udp_port: int) -> int:
             if not msg or str(msg.get("pin") or "") != pin:
                 return
             mtype = msg["type"]
-            if mtype in ("gamepad", "gyro"):
-                uinput_bridge.handle_gamepad(msg)
-            elif mtype in ("touchpad_move", "touchpad_click", "touchpad_scroll"):
-                uinput_bridge.handle_touchpad(msg)
+            if mtype in ("touchpad_move", "touchpad_click", "touchpad_scroll"):
+                touchpad_bridge.handle_touchpad(msg)
             elif mtype in ("stroke_start", "stroke_point", "stroke_end", "hover", "clear", "undo"):
                 forward_to_overlay(msg)
 
+    async def process_pc_clipboard() -> None:
+        if not is_auto_clipboard_enabled() or not ws_clients:
+            return
+        if not shutil.which("wl-paste"):
+            return
+        rc, out, _ = run_cmd(["wl-paste", "--no-newline"], timeout=1.5)
+        if rc != 0 or not out:
+            return
+        accept, digest = clip_guard.should_accept(out)
+        if not accept:
+            return
+        send_to_borudrop(text=out, source="boru-kopru")
+        append_archive_record(out[:48], "clipboard", len(out.encode("utf-8")), "", "pc->phone")
+        await broadcast_ws({"type": "clipboard", "text": out, "sha256": digest})
+        await broadcast_ws({"type": "archive_update"})
+
     async def clipboard_watcher() -> None:
-        nonlocal last_clip
         while True:
-            await asyncio.sleep(2.0)
-            if ws_clients and shutil.which("wl-paste"):
-                rc, out, _ = run_cmd(["wl-paste", "--no-newline"], timeout=1.5)
-                if rc == 0 and out and out != last_clip:
-                    last_clip = out
-                    await broadcast_ws({"type": "clipboard", "text": out})
+            if shutil.which("wl-paste") and os.environ.get("WAYLAND_DISPLAY"):
+                proc: asyncio.subprocess.Process | None = None
+                try:
+                    proc = await asyncio.create_subprocess_exec(
+                        "wl-paste",
+                        "--type",
+                        "text",
+                        "--watch",
+                        "echo",
+                        "BORU_CLIP_CHANGED",
+                        stdout=asyncio.subprocess.PIPE,
+                        stderr=asyncio.subprocess.DEVNULL,
+                    )
+                    assert proc.stdout is not None
+                    while True:
+                        line = await proc.stdout.readline()
+                        if not line:
+                            break
+                        await process_pc_clipboard()
+                except asyncio.CancelledError:
+                    if proc and proc.returncode is None:
+                        proc.terminate()
+                    raise
+                except Exception:
+                    if proc and proc.returncode is None:
+                        proc.terminate()
+            await asyncio.sleep(2.5)
+            await process_pc_clipboard()
 
     app = web.Application(client_max_size=256 * 1024 * 1024)
     app.router.add_get("/api/info", handle_info)
@@ -499,7 +525,8 @@ async def serve_daemon(http_port: int, udp_port: int) -> int:
     app.router.add_post("/api/upload", handle_upload)
     app.router.add_get("/api/files/{file_id}", handle_file_download)
     app.router.add_post("/api/clipboard", handle_clipboard_post)
-    app.router.add_get("/api/clipboard", handle_clipboard_get)
+    app.router.add_get("/api/clipboard-sync", handle_clipboard_sync_get)
+    app.router.add_post("/api/clipboard-sync", handle_clipboard_sync_post)
     app.router.add_get("/ws", handle_ws)
 
     runner = web.AppRunner(app)
@@ -520,22 +547,29 @@ async def serve_daemon(http_port: int, udp_port: int) -> int:
         watch_task.cancel()
         udp_transport.close()
         await runner.cleanup()
-        uinput_bridge.close()
+        touchpad_bridge.close()
         if mdns_proc and mdns_proc.poll() is None:
             mdns_proc.terminate()
     return 0
 
 
 def run_self_check() -> int:
-    assert map_steer_axis(-1.0) == -32767
-    assert map_steer_axis(0.0) == 0
-    assert map_steer_axis(1.5) == 32767
-    assert map_pedal_axis(0.5) == 128
-    assert parse_kopru_message('{"type":"gyro","steer":0.25}')["steer"] == 0.25
+    guard = ClipboardLoopGuard()
+    ok1, h1 = guard.should_accept("Merhaba BoruOS")
+    ok2, h2 = guard.should_accept("Merhaba BoruOS")
+    ok3, h3 = guard.should_accept("Yeni Metin")
+    assert ok1 is True and ok2 is False and h1 == h2 and ok3 is True and h3 != h1
+    assert parse_kopru_message('{"type":"clipboard_sync_toggle","enabled":false}')["enabled"] is False
     assert parse_kopru_message("invalid") is None
     assert "borukopru://10.0.0.2:8765?pin=123456&udp=8766" == build_pairing_uri("10.0.0.2", 8765, 8766, "123456")
+
     with tempfile.TemporaryDirectory() as td:
-        ap = Path(td) / "archive.json"
+        tdir = Path(td)
+        cfg_p = tdir / "kopru-config.json"
+        assert is_auto_clipboard_enabled(cfg_p) is True
+        set_auto_clipboard_enabled(False, cfg_p)
+        assert is_auto_clipboard_enabled(cfg_p) is False
+        ap = tdir / "archive.json"
         rec = append_archive_record("foto.jpg", "file", 1024, "/tmp/foto.jpg", "phone->pc", ap)
         assert rec["name"] == "foto.jpg" and len(load_archive(ap)) == 1
     print("[boru-koprud] self-check OK")
@@ -546,7 +580,7 @@ def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="boru-koprud", description="BörüKöprü Arka Plan PC Motoru")
     p.add_argument("--port", type=int, default=DEFAULT_HTTP_PORT, help="HTTP/WebSocket portu")
     p.add_argument("--udp-port", type=int, default=DEFAULT_UDP_PORT, help="Düşük gecikmeli UDP portu")
-    p.add_argument("--check", action="store_true", help="Protokol ve uinput eksen duman testi çalıştır")
+    p.add_argument("--check", action="store_true", help="Otomatik pano SHA-256 ve protokol duman testi çalıştır")
     return p
 
 

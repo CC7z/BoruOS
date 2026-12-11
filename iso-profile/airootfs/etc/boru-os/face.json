@@ -1,0 +1,12 @@
+{
+  "enabled": true,
+  "device": "auto",
+  "timeout_sec": 2.5,
+  "threshold": 0.72,
+  "pam_services": {
+    "hyprlock": true,
+    "greetd": true,
+    "sudo": true,
+    "polkit": true
+  }
+}

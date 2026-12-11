@@ -141,3 +141,12 @@ openssh
 # Phase 3D: BoruStore & BoruApps
 python-requests
 
+# Phase 4: BoruOS v1.0 (BoruYuz, Lock/Idle & Bare-Metal Installer)
+hyprlock
+hypridle
+python-opencv
+v4l-utils
+parted
+dosfstools
+e2fsprogs
+arch-install-scripts

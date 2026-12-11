@@ -1,0 +1,682 @@
+#!/usr/bin/env python3
+"""boru-kur - BörüKur: Gerçek Donanım (Bare-Metal) & Dual-Boot Btrfs Disk Kurucusu."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+from pathlib import Path
+from typing import Any, Callable
+
+_LIB_CANDIDATES = [
+    str(Path(__file__).resolve().parent.parent.parent / "lib" / "boru-os"),
+    "/usr/lib/boru-os",
+]
+for _cand in _LIB_CANDIDATES:
+    if Path(_cand).is_dir() and _cand not in sys.path:
+        sys.path.insert(0, _cand)
+
+from boru_ui.helpers import check_gtk4_available, format_bytes, run_cmd  # noqa: E402
+
+USER_RE = re.compile(r"^[a-z_][a-z0-9_-]{0,31}$")
+HOST_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9-]{0,62}$")
+MOUNT_TARGET = Path("/mnt/boru-install")
+
+
+def discover_disks(lsblk_json: str | None = None) -> dict[str, Any]:
+    """Discover physical disks, existing EFI partitions, and Windows NTFS partitions."""
+    raw = lsblk_json
+    if raw is None and shutil.which("lsblk"):
+        rc, out, _ = run_cmd(
+            ["lsblk", "-J", "-b", "-o", "NAME,PATH,SIZE,TYPE,FSTYPE,MOUNTPOINT,MODEL,PARTTYPENAME,LABEL,RM"],
+            timeout=6.0,
+        )
+        if rc == 0:
+            raw = out
+    disks: list[dict[str, Any]] = []
+    partitions: list[dict[str, Any]] = []
+    efi_candidates: list[dict[str, Any]] = []
+    windows_parts: list[dict[str, Any]] = []
+
+    if not raw:
+        return {
+            "disks": disks,
+            "partitions": partitions,
+            "efi_candidates": efi_candidates,
+            "windows_partitions": windows_parts,
+        }
+
+    try:
+        tree = json.loads(raw)
+    except json.JSONDecodeError:
+        tree = {}
+
+    for dev in tree.get("blockdevices") or []:
+        if not isinstance(dev, dict):
+            continue
+        if dev.get("type") != "disk":
+            continue
+        dpath = str(dev.get("path") or f"/dev/{dev.get('name', '')}")
+        if dpath.startswith("/dev/loop") or dpath.startswith("/dev/zram") or dpath.startswith("/dev/sr"):
+            continue
+        size_b = int(dev.get("size") or 0)
+        dinfo = {
+            "name": str(dev.get("name") or ""),
+            "path": dpath,
+            "size": size_b,
+            "size_human": format_bytes(size_b),
+            "model": str(dev.get("model") or "Disk").strip(),
+            "removable": bool(dev.get("removable") or dev.get("rm")),
+        }
+        disks.append(dinfo)
+
+        stack = list(dev.get("children") or [])
+        while stack:
+            ch = stack.pop(0)
+            stack.extend(ch.get("children") or [])
+            if ch.get("type") not in ("part", "lvm", "crypt"):
+                continue
+            ppath = str(ch.get("path") or f"/dev/{ch.get('name', '')}")
+            fstype = str(ch.get("fstype") or "").lower()
+            ptname = str(ch.get("parttypename") or "").lower()
+            label = str(ch.get("label") or "").strip()
+            psize = int(ch.get("size") or 0)
+            pinfo = {
+                "disk": dpath,
+                "name": str(ch.get("name") or ""),
+                "path": ppath,
+                "size": psize,
+                "size_human": format_bytes(psize),
+                "fstype": fstype,
+                "label": label,
+                "mountpoint": str(ch.get("mountpoint") or ""),
+                "parttypename": str(ch.get("parttypename") or ""),
+            }
+            partitions.append(pinfo)
+            if fstype in ("vfat", "fat32") and ("efi" in ptname or psize <= 2 * 1024 * 1024 * 1024):
+                efi_candidates.append(pinfo)
+            if fstype in ("ntfs", "ntfs3"):
+                windows_parts.append(pinfo)
+
+    return {
+        "disks": disks,
+        "partitions": partitions,
+        "efi_candidates": efi_candidates,
+        "windows_partitions": windows_parts,
+    }
+
+
+def validate_install_spec(spec: dict[str, Any]) -> list[str]:
+    errors: list[str] = []
+    mode = str(spec.get("mode") or "")
+    if mode not in ("full-btrfs", "dual-boot"):
+        errors.append("Kurulum modu 'full-btrfs' veya 'dual-boot' olmalıdır.")
+
+    username = str(spec.get("username") or "").strip()
+    if not USER_RE.match(username) or username in ("root", "greeter", "boru"):
+        errors.append("Kullanıcı adı küçük harfle başlamalı ve 'root'/'boru'/'greeter' olmamalıdır.")
+
+    password = str(spec.get("password") or "")
+    if len(password) < 4:
+        errors.append("Kullanıcı parolası en az 4 karakter olmalıdır.")
+
+    hostname = str(spec.get("hostname") or "").strip()
+    if not HOST_RE.match(hostname):
+        errors.append("Geçersiz bilgisayar adı (hostname).")
+
+    if mode == "full-btrfs":
+        if not str(spec.get("disk") or "").startswith("/dev/"):
+            errors.append("Tam disk kurulumu için hedef disk (/dev/...) seçilmelidir.")
+    else:
+        if not str(spec.get("efi_part") or "").startswith("/dev/"):
+            errors.append("Dual-Boot için mevcut Windows EFI bölümü (/dev/...) seçilmelidir.")
+        if not str(spec.get("root_part") or "").startswith("/dev/"):
+            errors.append("Dual-Boot için Börü OS hedef bölümü (/dev/...) seçilmelidir.")
+        if spec.get("efi_part") == spec.get("root_part"):
+            errors.append("EFI bölümü ile Börü OS kök bölümü aynı olamaz.")
+
+    return errors
+
+
+def _guess_partition_paths(disk_path: str) -> tuple[str, str]:
+    if disk_path[-1].isdigit():
+        return f"{disk_path}p1", f"{disk_path}p2"
+    return f"{disk_path}1", f"{disk_path}2"
+
+
+def build_target_setup_script(spec: dict[str, Any]) -> str:
+    username = shlex.quote(str(spec["username"]))
+    password = str(spec["password"]).replace("'", "'\"'\"'")
+    hostname = str(spec["hostname"]).strip()
+    timezone_name = str(spec.get("timezone") or "Europe/Istanbul").strip()
+    keymap = str(spec.get("keymap") or "tr").strip()
+    locale_name = str(spec.get("locale") or "tr_TR.UTF-8").strip()
+
+    return f"""#!/usr/bin/env bash
+set -euo pipefail
+
+ln -sf /usr/share/zoneinfo/{shlex.quote(timezone_name)} /etc/localtime
+hwclock --systohc || true
+
+printf '%s\\n' {shlex.quote(hostname)} > /etc/hostname
+printf 'KEYMAP=%s\\n' {shlex.quote(keymap)} > /etc/vconsole.conf
+printf 'LANG=%s\\n' {shlex.quote(locale_name)} > /etc/locale.conf
+
+if [[ -f /etc/locale.gen ]]; then
+  sed -i 's/^#tr_TR.UTF-8 UTF-8/tr_TR.UTF-8 UTF-8/' /etc/locale.gen
+  sed -i 's/^#en_US.UTF-8 UTF-8/en_US.UTF-8 UTF-8/' /etc/locale.gen
+  locale-gen || true
+fi
+
+# Strip live archiso user & autologin so installed hardware prompts cleanly via greetd / BörüYüz
+if id -u boru >/dev/null 2>&1 && [[ {username} != "boru" ]]; then
+  userdel -r boru 2>/dev/null || true
+fi
+if [[ -f /etc/greetd/config.toml ]]; then
+  sed -i '/^\\[initial_session\\]/,$d' /etc/greetd/config.toml
+fi
+rm -f /etc/systemd/system/getty@tty1.service.d/autologin.conf
+rm -rf /etc/systemd/system/getty@tty1.service.d
+
+for grp in wheel seat video audio input render; do
+  getent group "${{grp}}" >/dev/null 2>&1 || groupadd -r "${{grp}}"
+done
+
+if ! id -u {username} >/dev/null 2>&1; then
+  useradd -m -G wheel,seat,video,audio,input,render -s /bin/bash {username}
+else
+  usermod -aG wheel,seat,video,audio,input,render {username}
+fi
+printf '%s:%s\\n' {username} '{password}' | chpasswd
+
+USER_HOME="$(getent passwd {username} | cut -d: -f6)"
+mkdir -p "${{USER_HOME}}/.config/boru-os" "${{USER_HOME}}/.config/gtk-3.0" "${{USER_HOME}}/.config/gtk-4.0" "${{USER_HOME}}/.config/foot" "${{USER_HOME}}/.config/MangoHud" "${{USER_HOME}}/.local/share/Steam/compatibilitytools.d" "${{USER_HOME}}/BoruDrop/BoruKopru" "${{USER_HOME}}/Pictures/Screenshots"
+cp -f /etc/boru-os/theme/default-theme "${{USER_HOME}}/.config/boru-os/theme" 2>/dev/null || true
+cp -f /etc/gtk-3.0/settings.ini "${{USER_HOME}}/.config/gtk-3.0/settings.ini" 2>/dev/null || true
+cp -f /etc/gtk-4.0/settings.ini "${{USER_HOME}}/.config/gtk-4.0/settings.ini" 2>/dev/null || true
+cp -f /etc/boru-os/theme/boru-gtk3.css "${{USER_HOME}}/.config/gtk-3.0/gtk.css" 2>/dev/null || true
+cp -f /etc/xdg/foot/foot.ini "${{USER_HOME}}/.config/foot/foot.ini" 2>/dev/null || true
+cp -f /etc/boru-os/mangohud/MangoHud.conf "${{USER_HOME}}/.config/MangoHud/MangoHud.conf" 2>/dev/null || true
+touch "${{USER_HOME}}/.config/boru-os/first-boot-pending"
+chown -R {username}:{username} "${{USER_HOME}}"
+
+# Strip archiso-specific hooks before rebuilding target initramfs
+if [[ -f /etc/mkinitcpio.conf ]]; then
+  sed -i -E 's/\\barchiso[^ )]*\\b//g; s/  +/ /g' /etc/mkinitcpio.conf
+fi
+rm -f /etc/mkinitcpio.conf.d/archiso*.conf
+mkinitcpio -P
+
+bootctl --esp-path=/boot install || true
+cat > /boot/loader/loader.conf <<'LOADER_EOF'
+default boruos.conf
+timeout 4
+console-mode max
+editor no
+LOADER_EOF
+
+ROOT_DEV="$(findmnt -n -o SOURCE / | sed 's/\\[.*\\]//')"
+ROOT_UUID="$(blkid -s UUID -o value "${{ROOT_DEV}}")"
+UCODE_LINES=""
+if [[ -f /boot/amd-ucode.img ]]; then
+  UCODE_LINES="${{UCODE_LINES}}initrd  /amd-ucode.img"$'\\n'
+fi
+if [[ -f /boot/intel-ucode.img ]]; then
+  UCODE_LINES="${{UCODE_LINES}}initrd  /intel-ucode.img"$'\\n'
+fi
+
+cat > /boot/loader/entries/boruos.conf <<ENTRY_EOF
+title   Börü OS (BoruOS v1.0)
+linux   /vmlinuz-linux
+${{UCODE_LINES}}initrd  /initramfs-linux.img
+options root=UUID=${{ROOT_UUID}} rootflags=subvol=@ rw quiet splash loglevel=3
+ENTRY_EOF
+"""
+
+
+def build_install_plan(spec: dict[str, Any]) -> dict[str, Any]:
+    """Build deterministic step-by-step bare-metal or Dual-Boot installation command plan."""
+    errs = validate_install_spec(spec)
+    if errs:
+        raise ValueError("; ".join(errs))
+
+    mode = str(spec["mode"])
+    mnt = str(spec.get("mountpoint") or MOUNT_TARGET)
+    use_pacstrap = bool(spec.get("use_pacstrap", False))
+    steps: list[dict[str, Any]] = []
+
+    if mode == "full-btrfs":
+        disk = str(spec["disk"])
+        efi_part, root_part = _guess_partition_paths(disk)
+        steps.append({"title": "Disk GPT Bölümleme (EFI + Btrfs)", "cmd": ["parted", "-s", disk, "mklabel", "gpt", "mkpart", "ESP", "fat32", "1MiB", "513MiB", "set", "1", "esp", "on", "mkpart", "BORU_ROOT", "btrfs", "513MiB", "100%"]})
+        steps.append({"title": "EFI Bölümü Biçimlendir (FAT32)", "cmd": ["mkfs.fat", "-F32", "-n", "BORU_EFI", efi_part]})
+        steps.append({"title": "Kök Bölümü Biçimlendir (Btrfs)", "cmd": ["mkfs.btrfs", "-f", "-L", "BORU_ROOT", root_part]})
+    else:
+        efi_part = str(spec["efi_part"])
+        root_part = str(spec["root_part"])
+        steps.append({"title": "Dual-Boot: Mevcut Windows EFI Korunuyor", "cmd": ["echo", f"Preserving existing EFI partition {efi_part}"]})
+        steps.append({"title": "Börü OS Hedef Bölümünü Biçimlendir (Btrfs)", "cmd": ["mkfs.btrfs", "-f", "-L", "BORU_ROOT", root_part]})
+
+    # Create Btrfs subvolumes (@, @home, @snapshots, @var_log) compatible with boru-ota
+    subvol_script = (
+        f"mkdir -p {shlex.quote(mnt)} && "
+        f"mount {shlex.quote(root_part)} {shlex.quote(mnt)} && "
+        f"btrfs subvolume create {shlex.quote(mnt)}/@ && "
+        f"btrfs subvolume create {shlex.quote(mnt)}/@home && "
+        f"btrfs subvolume create {shlex.quote(mnt)}/@snapshots && "
+        f"btrfs subvolume create {shlex.quote(mnt)}/@var_log && "
+        f"umount {shlex.quote(mnt)} && "
+        f"mount -o compress=zstd:3,noatime,subvol=@ {shlex.quote(root_part)} {shlex.quote(mnt)} && "
+        f"mkdir -p {shlex.quote(mnt)}/home {shlex.quote(mnt)}/.snapshots {shlex.quote(mnt)}/var/log {shlex.quote(mnt)}/boot && "
+        f"mount -o compress=zstd:3,noatime,subvol=@home {shlex.quote(root_part)} {shlex.quote(mnt)}/home && "
+        f"mount -o compress=zstd:3,noatime,subvol=@snapshots {shlex.quote(root_part)} {shlex.quote(mnt)}/.snapshots && "
+        f"mount -o compress=zstd:3,noatime,subvol=@var_log {shlex.quote(root_part)} {shlex.quote(mnt)}/var/log && "
+        f"mount {shlex.quote(efi_part)} {shlex.quote(mnt)}/boot"
+    )
+    steps.append({"title": "Btrfs Alt Birimlerini (@, @home, @snapshots) Bağla", "cmd": ["bash", "-c", subvol_script]})
+
+    if use_pacstrap:
+        steps.append({"title": "Sistem Paketlerini Kur (pacstrap)", "cmd": ["pacstrap", "-K", mnt, "base", "linux", "linux-firmware", "btrfs-progs", "networkmanager", "hyprland", "greetd"]})
+    else:
+        src_root = "/run/archiso/airootfs" if Path("/run/archiso/airootfs/usr").is_dir() else "/"
+        rsync_cmd = [
+            "rsync",
+            "-aAXH",
+            "--info=progress2",
+            "--exclude=/dev/*",
+            "--exclude=/proc/*",
+            "--exclude=/sys/*",
+            "--exclude=/tmp/*",
+            "--exclude=/run/*",
+            "--exclude=/mnt/*",
+            "--exclude=/media/*",
+            "--exclude=/lost+found",
+            "--exclude=/home/boru/*",
+            src_root.rstrip("/") + "/",
+            mnt.rstrip("/") + "/",
+        ]
+        steps.append({"title": "Börü OS Kök Sistemini Hedefe Aktar (rsync)", "cmd": rsync_cmd})
+
+    steps.append({"title": "fstab Oluştur (genfstab -U)", "cmd": ["bash", "-c", f"genfstab -U {shlex.quote(mnt)} > {shlex.quote(mnt)}/etc/fstab"]})
+
+    setup_sh = build_target_setup_script(spec)
+    steps.append(
+        {
+            "title": "Kullanıcı, Klavye (tr), Saat (Europe/Istanbul), Initramfs & systemd-boot Kurulumu",
+            "cmd": ["arch-chroot", mnt, "bash", "-c", setup_sh],
+        }
+    )
+
+    return {
+        "mode": mode,
+        "efi_part": efi_part,
+        "root_part": root_part,
+        "mountpoint": mnt,
+        "username": spec["username"],
+        "hostname": spec["hostname"],
+        "timezone": spec.get("timezone") or "Europe/Istanbul",
+        "keymap": spec.get("keymap") or "tr",
+        "subvolumes": ["@", "@home", "@snapshots", "@var_log"],
+        "steps": steps,
+    }
+
+
+def execute_install_plan(
+    plan: dict[str, Any],
+    dry_run: bool = False,
+    on_log: Callable[[str, float], None] | None = None,
+) -> tuple[bool, str]:
+    steps = plan.get("steps") or []
+    total = max(1, len(steps))
+    for idx, step in enumerate(steps, start=1):
+        title = str(step.get("title") or f"Adım {idx}")
+        cmd = [str(c) for c in (step.get("cmd") or [])]
+        if on_log:
+            on_log(f"[{idx}/{total}] {title}", (idx - 1) / total)
+        if dry_run:
+            if on_log:
+                on_log(f"  [DRY-RUN] {shlex.join(cmd[:6])}{' ...' if len(cmd) > 6 else ''}", idx / total)
+            continue
+        if os.geteuid() != 0 and shutil.which("pkexec") and cmd[0] != "echo":
+            cmd = ["pkexec", *cmd]
+        proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
+        if proc.returncode != 0:
+            err = (proc.stderr or proc.stdout or f"Hata kodu {proc.returncode}").strip()
+            return False, f"{title} başarısız: {err}"
+    if on_log:
+        on_log("Kurulum tamamlandı! Sistemi yeniden başlatabilirsiniz.", 1.0)
+    return True, "Börü OS disk kurulumu başarıyla tamamlandı."
+
+
+def launch_gui() -> int:
+    ok, msg = check_gtk4_available()
+    if not ok:
+        print(f"[boru-kur] Hata: {msg}", file=sys.stderr)
+        return 1
+
+    import gi  # type: ignore
+
+    gi.require_version("Gtk", "4.0")
+    from gi.repository import GLib, Gtk  # type: ignore
+    from boru_ui.widgets import (  # noqa: E402
+        clear_container,
+        make_badge,
+        make_button,
+        make_card,
+        make_heading,
+        make_kv_row,
+        make_muted_label,
+    )
+    from boru_ui.window import BoruApplication, BoruWindow  # noqa: E402
+
+    class KurWindow(BoruWindow):
+        def __init__(self, app: Gtk.Application) -> None:
+            super().__init__(
+                app,
+                title="BörüKur",
+                subtitle="Gerçek Donanım & Dual-Boot Btrfs Kurucusu",
+                width=1140,
+                height=740,
+            )
+            self.disk_info: dict[str, Any] = discover_disks()
+            self._build_ui()
+            self._populate_disk_widgets()
+
+        def _build_ui(self) -> None:
+            sc = Gtk.ScrolledWindow()
+            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+            box.set_margin_start(14)
+            box.set_margin_end(14)
+            box.set_margin_top(12)
+            box.set_margin_bottom(12)
+
+            # Step 1: Disk & Dual-Boot Mode
+            dcard, din = make_card("1. Kurulum Modu & Hedef Disk / Dual-Boot Bölümleri", tight=True)
+            mrow = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+            mrow.append(Gtk.Label(label="Kurulum Modu:"))
+            self.mode_dd = Gtk.DropDown.new_from_strings(
+                ["Tam Disk (Btrfs @, @home, @snapshots)", "Dual-Boot (Windows EFI/NTFS Koruyarak)"]
+            )
+            self.mode_dd.connect("notify::selected", lambda _dd, _p: self._sync_mode_visibility())
+            mrow.append(self.mode_dd)
+            sp = Gtk.Box()
+            sp.set_hexpand(True)
+            mrow.append(sp)
+            mrow.append(make_button("Diskleri Yenile", "default", lambda _b: self._refresh_disks()))
+            din.append(mrow)
+
+            self.full_disk_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+            self.full_disk_row.append(Gtk.Label(label="Hedef Disk:"))
+            self.disk_dd = Gtk.DropDown.new_from_strings(["Disk Taranıyor..."])
+            self.disk_dd.set_hexpand(True)
+            self.full_disk_row.append(self.disk_dd)
+            din.append(self.full_disk_row)
+
+            self.dual_boot_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+            r1 = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+            r1.append(Gtk.Label(label="Mevcut Windows EFI Bölümü:"))
+            self.efi_dd = Gtk.DropDown.new_from_strings(["EFI Taranıyor..."])
+            self.efi_dd.set_hexpand(True)
+            r1.append(self.efi_dd)
+            r2 = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+            r2.append(Gtk.Label(label="Börü OS Kök Bölümü (Btrfs):"))
+            self.root_dd = Gtk.DropDown.new_from_strings(["Bölüm Taranıyor..."])
+            self.root_dd.set_hexpand(True)
+            r2.append(self.root_dd)
+            self.win_badge_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+            self.dual_boot_box.append(r1)
+            self.dual_boot_box.append(r2)
+            self.dual_boot_box.append(self.win_badge_row)
+            din.append(self.dual_boot_box)
+            box.append(dcard)
+
+            # Step 2: Account & Localization
+            ucard, uin = make_card("2. Kullanıcı Hesabı, Parola ve Bölge (Europe/Istanbul • tr)", tight=True)
+            g = Gtk.Grid()
+            g.set_row_spacing(8)
+            g.set_column_spacing(10)
+
+            self.e_user = Gtk.Entry()
+            self.e_user.set_placeholder_text("Kullanıcı adı (örn: kaan)")
+            self.e_user.set_hexpand(True)
+            self.e_pass = Gtk.PasswordEntry()
+            self.e_pass.set_show_peek_icon(True)
+            self.e_pass.set_hexpand(True)
+            self.e_host = Gtk.Entry()
+            self.e_host.set_text("boruos-pc")
+            self.e_host.set_hexpand(True)
+            self.e_tz = Gtk.Entry()
+            self.e_tz.set_text("Europe/Istanbul")
+            self.e_keymap = Gtk.Entry()
+            self.e_keymap.set_text("tr")
+
+            g.attach(Gtk.Label(label="Kullanıcı Adı:"), 0, 0, 1, 1)
+            g.attach(self.e_user, 1, 0, 1, 1)
+            g.attach(Gtk.Label(label="Parola:"), 2, 0, 1, 1)
+            g.attach(self.e_pass, 3, 0, 1, 1)
+            g.attach(Gtk.Label(label="Bilgisayar Adı:"), 0, 1, 1, 1)
+            g.attach(self.e_host, 1, 1, 1, 1)
+            g.attach(Gtk.Label(label="Saat Dilimi:"), 2, 1, 1, 1)
+            g.attach(self.e_tz, 3, 1, 1, 1)
+            g.attach(Gtk.Label(label="Klavye:"), 0, 2, 1, 1)
+            g.attach(self.e_keymap, 1, 2, 1, 1)
+            uin.append(g)
+            box.append(ucard)
+
+            # Step 3: Plan Preview & Execution
+            acard, ain = make_card("3. Kurulum Planı & Disk İşlemi", tight=True)
+            brow = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+            brow.append(make_button("Kurulum Planını Önizle (Güvenli Dry-Run)", "default", lambda _b: self._run_install(dry_run=True)))
+            brow.append(make_button("Börü OS'u Diske Kur", "primary", lambda _b: self._run_install(dry_run=False)))
+            ain.append(brow)
+
+            self.prog = Gtk.ProgressBar()
+            self.prog.set_show_text(True)
+            ain.append(self.prog)
+
+            self.log_tv = Gtk.TextView()
+            self.log_tv.set_editable(False)
+            self.log_tv.set_monospace(True)
+            self.log_tv.set_size_request(-1, 200)
+            self.log_tv.add_css_class("boru-terminal-surface")
+            ain.append(self.log_tv)
+            box.append(acard)
+
+            sc.set_child(box)
+            self.set_body(sc)
+            self._sync_mode_visibility()
+
+        def _sync_mode_visibility(self) -> None:
+            is_dual = self.mode_dd.get_selected() == 1
+            self.full_disk_row.set_visible(not is_dual)
+            self.dual_boot_box.set_visible(is_dual)
+
+        def _refresh_disks(self) -> None:
+            self.disk_info = discover_disks()
+            self._populate_disk_widgets()
+
+        def _populate_disk_widgets(self) -> None:
+            disks = self.disk_info.get("disks") or []
+            d_labels = [f"{d['path']} — {d['size_human']} ({d['model']})" for d in disks] or ["Disk bulunamadı"]
+            self.disk_dd.set_model(Gtk.StringList.new(d_labels))
+
+            efis = self.disk_info.get("efi_candidates") or []
+            e_labels = [f"{e['path']} — {e['size_human']} ({e.get('label') or 'EFI'})" for e in efis] or ["EFI bölümü bulunamadı"]
+            self.efi_dd.set_model(Gtk.StringList.new(e_labels))
+
+            parts = [p for p in (self.disk_info.get("partitions") or []) if p.get("fstype") not in ("ntfs", "vfat", "fat32")]
+            if not parts:
+                parts = list(self.disk_info.get("partitions") or [])
+            r_labels = [f"{p['path']} — {p['size_human']} ({p.get('fstype') or 'boş'})" for p in parts] or ["Uygun bölüm bulunamadı"]
+            self.root_dd.set_model(Gtk.StringList.new(r_labels))
+
+            clear_container(self.win_badge_row)
+            wins = self.disk_info.get("windows_partitions") or []
+            if wins:
+                self.win_badge_row.append(make_badge(f"Windows NTFS Korunacak ({len(wins)} bölüm)", "ok"))
+            else:
+                self.win_badge_row.append(make_muted_label("Windows NTFS bölümü tespit edilmedi."))
+
+        def _collect_spec(self) -> dict[str, Any]:
+            is_dual = self.mode_dd.get_selected() == 1
+            disks = self.disk_info.get("disks") or []
+            efis = self.disk_info.get("efi_candidates") or []
+            parts = [p for p in (self.disk_info.get("partitions") or []) if p.get("fstype") not in ("ntfs", "vfat", "fat32")]
+            if not parts:
+                parts = list(self.disk_info.get("partitions") or [])
+
+            d_idx = self.disk_dd.get_selected()
+            e_idx = self.efi_dd.get_selected()
+            r_idx = self.root_dd.get_selected()
+
+            return {
+                "mode": "dual-boot" if is_dual else "full-btrfs",
+                "disk": disks[d_idx]["path"] if d_idx < len(disks) else "",
+                "efi_part": efis[e_idx]["path"] if e_idx < len(efis) else "",
+                "root_part": parts[r_idx]["path"] if r_idx < len(parts) else "",
+                "username": self.e_user.get_text().strip(),
+                "password": self.e_pass.get_text(),
+                "hostname": self.e_host.get_text().strip() or "boruos-pc",
+                "timezone": self.e_tz.get_text().strip() or "Europe/Istanbul",
+                "keymap": self.e_keymap.get_text().strip() or "tr",
+            }
+
+        def _append_log(self, msg_line: str, frac: float) -> bool:
+            buf = self.log_tv.get_buffer()
+            buf.insert(buf.get_end_iter(), msg_line + "\n")
+            self.prog.set_fraction(max(0.0, min(1.0, frac)))
+            self.prog.set_text(msg_line)
+            return False
+
+        def _run_install(self, dry_run: bool) -> None:
+            spec = self._collect_spec()
+            try:
+                plan = build_install_plan(spec)
+            except ValueError as exc:
+                self.show_toast(str(exc), "warn")
+                return
+
+            self.log_tv.get_buffer().set_text("")
+
+            def _worker() -> None:
+                ok_inst, msg_inst = execute_install_plan(
+                    plan,
+                    dry_run=dry_run,
+                    on_log=lambda txt, fr: GLib.idle_add(self._append_log, txt, fr),
+                )
+                GLib.idle_add(lambda: (self.show_toast(msg_inst, "ok" if ok_inst else "danger"), False)[1])
+
+            threading.Thread(target=_worker, daemon=True).start()
+
+    app = BoruApplication("kur")
+    app.connect("activate", lambda a: KurWindow(a).present())
+    return int(app.run([]))
+
+
+def run_self_check() -> int:
+    sample_lsblk = json.dumps(
+        {
+            "blockdevices": [
+                {
+                    "name": "nvme0n1",
+                    "path": "/dev/nvme0n1",
+                    "size": 512110190592,
+                    "type": "disk",
+                    "model": "NVMe SSD",
+                    "rm": False,
+                    "children": [
+                        {"name": "nvme0n1p1", "path": "/dev/nvme0n1p1", "size": 268435456, "type": "part", "fstype": "vfat", "parttypename": "EFI System", "label": "SYSTEM"},
+                        {"name": "nvme0n1p3", "path": "/dev/nvme0n1p3", "size": 250000000000, "type": "part", "fstype": "ntfs", "label": "Windows"},
+                        {"name": "nvme0n1p4", "path": "/dev/nvme0n1p4", "size": 150000000000, "type": "part", "fstype": "ext4", "label": "FreeSpace"},
+                    ],
+                }
+            ]
+        }
+    )
+    info = discover_disks(sample_lsblk)
+    assert len(info["disks"]) == 1
+    assert len(info["efi_candidates"]) == 1 and info["efi_candidates"][0]["path"] == "/dev/nvme0n1p1"
+    assert len(info["windows_partitions"]) == 1
+
+    p_full = build_install_plan(
+        {
+            "mode": "full-btrfs",
+            "disk": "/dev/nvme0n1",
+            "username": "kaan",
+            "password": "secret",
+            "hostname": "boruos-pc",
+            "timezone": "Europe/Istanbul",
+            "keymap": "tr",
+        }
+    )
+    assert p_full["subvolumes"] == ["@", "@home", "@snapshots", "@var_log"]
+    assert p_full["efi_part"] == "/dev/nvme0n1p1" and p_full["root_part"] == "/dev/nvme0n1p2"
+
+    p_dual = build_install_plan(
+        {
+            "mode": "dual-boot",
+            "efi_part": "/dev/nvme0n1p1",
+            "root_part": "/dev/nvme0n1p4",
+            "username": "kaan",
+            "password": "secret",
+            "hostname": "boruos-dual",
+        }
+    )
+    assert any("Preserving existing EFI" in " ".join(s["cmd"]) for s in p_dual["steps"])
+    ok_dry, _ = execute_install_plan(p_dual, dry_run=True)
+    assert ok_dry is True
+    print("[boru-kur] self-check OK")
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(prog="boru-kur", description="BörüKur: Gerçek Donanım & Dual-Boot Kurucusu")
+    p.add_argument("--check", action="store_true", help="Disklere dokunmadan bölümleme & kurulum planı testi")
+    p.add_argument("--dry-run", action="store_true", help="CLI kurulum planını diske yazmadan yazdır")
+    p.add_argument("--mode", choices=["full-btrfs", "dual-boot"], default="full-btrfs")
+    p.add_argument("--disk", default="/dev/nvme0n1")
+    p.add_argument("--efi-part", default="/dev/nvme0n1p1")
+    p.add_argument("--root-part", default="/dev/nvme0n1p4")
+    p.add_argument("--user", default="kaan")
+    p.add_argument("--password", default="boruos123")
+    p.add_argument("--hostname", default="boruos-pc")
+    p.add_argument("--json", action="store_true")
+    return p
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv if argv is not None else sys.argv[1:])
+    if args.check:
+        return run_self_check()
+    if args.dry_run:
+        plan = build_install_plan(
+            {
+                "mode": args.mode,
+                "disk": args.disk,
+                "efi_part": args.efi_part,
+                "root_part": args.root_part,
+                "username": args.user,
+                "password": args.password,
+                "hostname": args.hostname,
+                "timezone": "Europe/Istanbul",
+                "keymap": "tr",
+            }
+        )
+        if args.json:
+            print(json.dumps(plan, indent=2, ensure_ascii=False))
+        else:
+            execute_install_plan(plan, dry_run=True, on_log=lambda m, _f: print(m))
+        return 0
+    return launch_gui()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -242,6 +242,7 @@ hl.bind("SUPER + W", hl.dsp.exec_cmd("boru-web"))
 hl.bind("SUPER + SHIFT + T", hl.dsp.exec_cmd("boru-theme toggle"))
 hl.bind("Print", hl.dsp.exec_cmd("boru-shot area"))
 hl.bind("SUPER + Print", hl.dsp.exec_cmd("boru-shot full"))
+hl.bind("SUPER + L", hl.dsp.exec_cmd("hyprlock -c /etc/boru-os/hypr/hyprlock.conf"))
 
 -- Window & Group (Unified Tabbing) Controls
 hl.bind("SUPER + Q", hl.dsp.window.close())
@@ -264,7 +265,6 @@ hl.bind("SUPER + CTRL + U", hl.dsp.window.move({ out_of_group = true }))
 
 -- Directional Focus
 hl.bind("SUPER + H", hl.dsp.focus({ direction = "l" }))
-hl.bind("SUPER + L", hl.dsp.focus({ direction = "r" }))
 hl.bind("SUPER + K", hl.dsp.focus({ direction = "u" }))
 hl.bind("SUPER + J", hl.dsp.focus({ direction = "d" }))
 hl.bind("SUPER + Left", hl.dsp.focus({ direction = "l" }))
@@ -302,5 +302,7 @@ hl.on("hyprland.start", function()
     hl.exec_cmd("boru-lofi-daemon")
     hl.exec_cmd("boru-kisad")
     hl.exec_cmd("boru-koprud")
+    hl.exec_cmd("hypridle -c /etc/boru-os/hypr/hypridle.conf")
     hl.exec_cmd("quickshell -p /etc/boru-os/quickshell/shell.qml")
+    hl.exec_cmd("boru-hosgeldin --if-first-boot")
 end)

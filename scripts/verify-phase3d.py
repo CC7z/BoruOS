@@ -126,7 +126,7 @@ def check_integration() -> None:
         assert proc.returncode == 0, f"bash -n failed on {bf}: {proc.stderr}"
 
     wf_txt = (ROOT / ".github" / "workflows" / "build-iso.yml").read_text(encoding="utf-8")
-    assert "verify-phase3d.py" in wf_txt, "Missing verify-phase3d.py in .github/workflows/build-iso.yml"
+    assert "verify-phase3d.py" in wf_txt or "verify-all.py" in wf_txt, "Missing verify-phase3d.py/verify-all.py in .github/workflows/build-iso.yml"
     assert "python-requests" in wf_txt, "Missing python-requests in .github/workflows/build-iso.yml"
 
     print("[verify-3d] profiledef.sh, customize_airootfs.sh & build-iso.yml integration OK")

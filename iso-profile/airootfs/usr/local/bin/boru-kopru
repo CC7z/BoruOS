@@ -1,12 +1,11 @@
 #!/usr/bin/env python3
-"""boru-kopru - BörüKöprü Kontrol Merkezi: QR Eşleştirme/APK, Ortak Pano/Arşiv, Ekran Çizimi & Direksiyon."""
+"""boru-kopru - BörüKöprü Kontrol Merkezi: QR Eşleştirme/APK, Otomatik Pano & Arşiv, S Pen Canlı Çizim."""
 
 from __future__ import annotations
 
 import argparse
 import importlib.machinery
 import importlib.util
-import json
 import os
 import sys
 import tempfile
@@ -21,7 +20,7 @@ for _cand in _LIB_CANDIDATES:
     if Path(_cand).is_dir() and _cand not in sys.path:
         sys.path.insert(0, _cand)
 
-from boru_ui.helpers import check_gtk4_available, copy_to_clipboard, run_cmd, run_json_cmd, spawn_detached  # noqa: E402
+from boru_ui.helpers import check_gtk4_available, copy_to_clipboard, run_cmd, spawn_detached  # noqa: E402
 
 
 def _load_koprud():
@@ -85,7 +84,6 @@ def launch_gui(pair_uri: str | None = None) -> int:
             self._refresh_all()
             if init_pair:
                 self.show_toast(f"Eşleştirme URI: {init_pair}", "info")
-            GLib.timeout_add(1500, self._tick)
 
         def _build_ui(self) -> None:
             root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
@@ -97,7 +95,6 @@ def launch_gui(pair_uri: str | None = None) -> int:
                 ("pair", "Eşleştirme & APK Kurulumu"),
                 ("sync", "Ortak Pano & Aktarım Arşivi"),
                 ("draw", "Canlı Ekran Çizimi & Kaydırma"),
-                ("ctrl", "Oyun Kontrolcüsü & Direksiyon"),
             ):
                 b = make_button(lbl, "default", lambda _b, key=k: self._switch(key))
                 b.add_css_class("boru-tab")
@@ -114,7 +111,6 @@ def launch_gui(pair_uri: str | None = None) -> int:
             self.stack.add_named(self._build_pair_tab(), "pair")
             self.stack.add_named(self._build_sync_tab(), "sync")
             self.stack.add_named(self._build_draw_tab(), "draw")
-            self.stack.add_named(self._build_ctrl_tab(), "ctrl")
             root.append(self.stack)
 
             self.set_body(root)
@@ -161,15 +157,34 @@ def launch_gui(pair_uri: str | None = None) -> int:
             box.set_margin_top(14)
             box.set_margin_bottom(14)
 
-            bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-            self.clip_entry = Gtk.Entry()
-            self.clip_entry.set_placeholder_text("Telefona pano metni gönder...")
-            self.clip_entry.set_hexpand(True)
-            bar.append(self.clip_entry)
-            bar.append(make_button("Panoya Gönder", "primary", lambda _b: self._send_clip()))
-            bar.append(make_button("Dosya Gönder...", "default", lambda _b: self._send_file()))
-            bar.append(make_button("Arşivi Yenile", "flat", lambda _b: self._refresh_archive()))
-            box.append(bar)
+            acard, ain = make_card("Daima Açık / Kapalı Otomatik Pano Senkronizasyonu (SHA-256 Döngü Korumalı)")
+            arow = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+            albl = Gtk.Label(label="Otomatik Pano Senkronizasyonu (PC ↔ Android):")
+            albl.set_xalign(0.0)
+            albl.set_hexpand(True)
+            arow.append(albl)
+
+            self.auto_clip_badge = make_badge("AÇIK", "ok")
+            arow.append(self.auto_clip_badge)
+
+            self.auto_clip_sw = Gtk.Switch()
+            enabled = kd.is_auto_clipboard_enabled()
+            self.auto_clip_sw.set_active(enabled)
+            self._update_auto_clip_badge(enabled)
+            self.auto_clip_sw.connect("state-set", self._on_auto_clip_toggle)
+            arow.append(self.auto_clip_sw)
+            ain.append(arow)
+
+            ain.append(
+                make_muted_label(
+                    "Açıkken PC'de (wl-paste --watch) veya Android'de kopyalanan metinler SHA-256 yankı korumasıyla gerçek zamanlı olarak karşı cihaza ve BörüDrop rafına aktarılır. Kapalıyken hiçbir pano verisi aktarılmaz."
+                )
+            )
+            fbar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+            fbar.append(make_button("Dosya Gönder...", "primary", lambda _b: self._send_file()))
+            fbar.append(make_button("Arşivi Yenile", "default", lambda _b: self._refresh_archive()))
+            ain.append(fbar)
+            box.append(acard)
 
             box.append(make_heading("Aktarım Arşivi (~/BoruDrop/BoruKopru)"))
             sc = Gtk.ScrolledWindow()
@@ -178,6 +193,38 @@ def launch_gui(pair_uri: str | None = None) -> int:
             sc.set_child(self.arch_box)
             box.append(sc)
             return box
+
+        def _update_auto_clip_badge(self, enabled: bool) -> None:
+            for cls in ("boru-badge-ok", "boru-badge-warn"):
+                self.auto_clip_badge.remove_css_class(cls)
+            if enabled:
+                self.auto_clip_badge.set_label("AÇIK • GERÇEK ZAMANLI")
+                self.auto_clip_badge.add_css_class("boru-badge-ok")
+            else:
+                self.auto_clip_badge.set_label("KAPALI")
+                self.auto_clip_badge.add_css_class("boru-badge-warn")
+
+        def _on_auto_clip_toggle(self, _sw, state: bool) -> bool:
+            enabled = kd.set_auto_clipboard_enabled(bool(state))
+            self._update_auto_clip_badge(enabled)
+            try:
+                import urllib.request
+                import json as _json
+
+                req = urllib.request.Request(
+                    f"http://127.0.0.1:{self.http_port}/api/clipboard-sync",
+                    data=_json.dumps({"enabled": enabled}).encode("utf-8"),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                urllib.request.urlopen(req, timeout=1.5).close()
+            except Exception:
+                pass
+            self.show_toast(
+                "Otomatik pano senkronizasyonu açıldı." if enabled else "Otomatik pano senkronizasyonu kapatıldı.",
+                "ok" if enabled else "info",
+            )
+            return False
 
         def _build_draw_tab(self) -> Gtk.Widget:
             box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
@@ -216,32 +263,6 @@ def launch_gui(pair_uri: str | None = None) -> int:
             box.append(card)
             return box
 
-        def _build_ctrl_tab(self) -> Gtk.Widget:
-            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
-            box.set_margin_start(14)
-            box.set_margin_end(14)
-            box.set_margin_top(14)
-            box.set_margin_bottom(14)
-
-            card, cin = make_card("Sanal Oyun Kontrolcüsü & Jiroskop Yarış Direksiyonu (/dev/uinput)")
-            self.uinput_badge = make_badge("uinput Kontrolü", "info")
-            cin.append(self.uinput_badge)
-
-            self.steer_bar = Gtk.ProgressBar()
-            self.steer_bar.set_show_text(True)
-            self.steer_bar.set_text("Direksiyon Açısı: 0.00")
-            self.throt_bar = Gtk.ProgressBar()
-            self.throt_bar.set_show_text(True)
-            self.throt_bar.set_text("Gaz: %0")
-            self.brake_bar = Gtk.ProgressBar()
-            self.brake_bar.set_show_text(True)
-            self.brake_bar.set_text("Fren: %0")
-            cin.append(self.steer_bar)
-            cin.append(self.throt_bar)
-            cin.append(self.brake_bar)
-            box.append(card)
-            return box
-
         def _start_daemon(self) -> None:
             run_cmd(["pkill", "-f", "boru-koprud"], timeout=2.0)
             ok_s, msg_s = spawn_detached(["boru-koprud", "--port", str(self.http_port), "--udp-port", str(self.udp_port)])
@@ -263,15 +284,6 @@ def launch_gui(pair_uri: str | None = None) -> int:
             self.scroll_sync = bool(state)
             kd.forward_to_overlay({"type": "set_scroll_sync", "enabled": self.scroll_sync})
             return False
-
-        def _send_clip(self) -> None:
-            txt = self.clip_entry.get_text().strip()
-            if not txt:
-                return
-            copy_to_clipboard(txt)
-            kd.append_archive_record(txt[:48], "clipboard", len(txt.encode("utf-8")), "", "pc->phone")
-            self._refresh_archive()
-            self.show_toast("Panoya yazıldı ve telefona aktarıldı.", "ok")
 
         def _send_file(self) -> None:
             if hasattr(Gtk, "FileDialog"):
@@ -351,25 +363,6 @@ def launch_gui(pair_uri: str | None = None) -> int:
         def _refresh_all(self) -> None:
             self._refresh_pair()
             self._refresh_archive()
-
-        def _tick(self) -> bool:
-            st_p = kd.controller_state_path()
-            if st_p.is_file():
-                try:
-                    st = json.loads(st_p.read_text(encoding="utf-8"))
-                    steer = float(st.get("steer", 0.0))
-                    throt = float(st.get("throttle", 0.0))
-                    brake = float(st.get("brake", 0.0))
-                    self.steer_bar.set_fraction(max(0.0, min(1.0, (steer + 1.0) / 2.0)))
-                    self.steer_bar.set_text(f"Direksiyon Ekseni: {steer:+.2f}")
-                    self.throt_bar.set_fraction(max(0.0, min(1.0, throt)))
-                    self.throt_bar.set_text(f"Gaz: %{int(throt * 100)}")
-                    self.brake_bar.set_fraction(max(0.0, min(1.0, brake)))
-                    self.brake_bar.set_text(f"Fren: %{int(brake * 100)}")
-                    self.uinput_badge.set_label("/dev/uinput Aktif" if st.get("uinput_ready") else f"uinput: {st.get('uinput_error') or 'hazır'}")
-                except Exception:
-                    pass
-            return True
 
     app = BoruApplication("kopru")
     app.connect("activate", lambda a: KopruWindow(a, pair_uri).present())

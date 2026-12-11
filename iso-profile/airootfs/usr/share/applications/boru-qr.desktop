@@ -2,7 +2,7 @@
 Name=BörüQR
 Comment=Ekran, Pano ve Görsellerden Anlık QR Okuyucu
 Exec=/usr/local/bin/boru-qr %f
-Icon=camera-photo
+Icon=boru-qr
 Terminal=false
 Type=Application
 Categories=Utility;Graphics;

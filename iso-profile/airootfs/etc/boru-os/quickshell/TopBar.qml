@@ -56,6 +56,13 @@ PanelWindow {
         anchorY: Theme.topBarHeight + 4
     }
 
+    NotificationDrawer {
+        id: notifDrawer
+        anchorWindow: root
+        anchorX: Math.max(6, Math.min(root.width - implicitWidth - 6, rightRow.x + notifBox.x))
+        anchorY: Theme.topBarHeight + 4
+    }
+
     Rectangle {
         anchors.fill: parent
         color: Theme.surface
@@ -667,6 +674,43 @@ PanelWindow {
                             return Theme.danger;
                         }
                         return SystemState.acOnline ? Theme.ok : Theme.textPrimary;
+                    }
+                }
+            }
+
+            // BörüBildirim Drawer Pill
+            Rectangle {
+                id: notifBox
+                height: 20
+                width: notifTxt.implicitWidth + 10
+                radius: 3
+                color: notifDrawer.visible ? Theme.accent : (notifMa.containsMouse ? Theme.surfaceSubtle : Theme.canvas)
+                border.width: 0
+
+                Text {
+                    id: notifTxt
+                    anchors.centerIn: parent
+                    text: NotificationStore.dndEnabled
+                        ? "DND"
+                        : (NotificationStore.unreadCount > 0 ? `BLD ${NotificationStore.unreadCount}` : "BLD")
+                    font.family: Theme.fontMono
+                    font.pixelSize: 10
+                    font.weight: Font.Bold
+                    color: notifDrawer.visible
+                        ? Theme.accentContrast
+                        : (NotificationStore.unreadCount > 0 ? Theme.ctrlClose : Theme.textPrimary)
+                }
+
+                MouseArea {
+                    id: notifMa
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: {
+                        appMenu.visible = false;
+                        powerMenu.visible = false;
+                        nodeMenu.visible = false;
+                        notifDrawer.visible = !notifDrawer.visible;
                     }
                 }
             }

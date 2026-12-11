@@ -2,7 +2,7 @@
 Name=BörüYedek
 Comment=Btrfs Sistem İmajı, Anlık Görüntü (Snapshot) ve Geri Dönüş Yöneticisi
 Exec=/usr/local/bin/boru-yedek
-Icon=drive-harddisk
+Icon=boru-yedek
 Terminal=false
 Type=Application
 Categories=System;Utility;

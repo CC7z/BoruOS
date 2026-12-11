@@ -2,7 +2,7 @@
 Name=BörüKısa
 Comment=Tam Yetkili Otomasyon, Tetikleyici ve Makro Stüdyosu
 Exec=/usr/local/bin/boru-kisa
-Icon=system-run
+Icon=boru-kisa
 Terminal=false
 Type=Application
 Categories=System;Utility;
