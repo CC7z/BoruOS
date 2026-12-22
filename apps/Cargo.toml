@@ -1,0 +1,8 @@
+[workspace]
+resolver = "2"
+members = ["boru-ui-rs", "boru-files", "boru-kurtgozu", "boru-pad", "boru-hesap", "boru-terminal", "boru-archive", "boru-kesit", "boru-ayar"]
+
+[workspace.package]
+version = "2.0.0"
+edition = "2021"
+license = "MIT"

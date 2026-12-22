@@ -1,10 +1,10 @@
 [Desktop Entry]
 Name=Kesit
-Comment=Bölgesel Ekran Yakalama, Canlı HEX/RGB Renk Seçici ve BörüDrop
+Comment=Börü OS v2.0 Ekran Yakalama, İşaretleme Editörü ve Büyüteçli Renk Seçici (Wayfire)
 Exec=/usr/local/bin/boru-kesit
 Icon=boru-kesit
 Terminal=false
 Type=Application
 Categories=Graphics;Utility;
 StartupWMClass=org.boruos.kesit
-Keywords=kesit;screenshot;ekran;renk;color;drop;
+Keywords=kesit;screenshot;ekran;renk;color;drop;wayfire;duzenle;kirp;sansur;

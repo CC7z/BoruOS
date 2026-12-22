@@ -1,7 +1,31 @@
 {
   "$schema": "https://boru-os.local/schemas/design-tokens.v1.json",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "system": "Boru OS Design System",
+  "references": [
+    "https://www.phoronix.net/image.php?id=2026&image=oxygen_labs_2",
+    "https://www.phoronix.net/image.php?id=2026&image=oxygen_labs_1"
+  ],
+  "translucency": {
+    "shellAlpha": 0.82,
+    "sheetAlpha": 0.96,
+    "compositorBlurPlanned": "wayfire"
+  },
+  "controls": {
+    "slider": {
+      "height": "12px",
+      "radius": "9999px",
+      "knobless": true
+    },
+    "switch": {
+      "radius": "9999px",
+      "fillOnlyState": true
+    },
+    "segmented": {
+      "radius": "9999px",
+      "fillOnlyState": true
+    }
+  },
   "themes": {
     "light": {
       "name": "Kum Beji",
@@ -11,9 +35,17 @@
           "hex": "#F2E6D8",
           "rgb": "rgb(242, 230, 216)"
         },
+        "shell": {
+          "hex": "#F2E6D8",
+          "rgba": "rgba(242, 230, 216, 0.82)"
+        },
         "surface": {
           "hex": "#FAF4EC",
           "rgb": "rgb(250, 244, 236)"
+        },
+        "sheet": {
+          "hex": "#FAF4EC",
+          "rgba": "rgba(250, 244, 236, 0.96)"
         },
         "input": {
           "hex": "#E8DAC9",
@@ -69,9 +101,17 @@
           "hex": "#2B3033",
           "rgb": "rgb(43, 48, 51)"
         },
+        "shell": {
+          "hex": "#2B3033",
+          "rgba": "rgba(43, 48, 51, 0.82)"
+        },
         "surface": {
           "hex": "#383E42",
           "rgb": "rgb(56, 62, 66)"
+        },
+        "sheet": {
+          "hex": "#383E42",
+          "rgba": "rgba(56, 62, 66, 0.96)"
         },
         "input": {
           "hex": "#31373B",
@@ -184,7 +224,11 @@
       "xs": "6px",
       "sm": "8px",
       "md": "10px",
-      "card": "10px"
+      "row": "12px",
+      "card": "16px",
+      "sheet": "20px",
+      "window": "20px",
+      "pill": "9999px"
     }
   },
   "motion": {

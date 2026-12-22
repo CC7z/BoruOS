@@ -198,7 +198,7 @@ for req_file in \
 done
 
 echo "[customize_airootfs] Verifying Phase 3C-1 GTK4 UI Library & 12 Native Apps:"
-for pkg in gtk4 python-cairo mpv 7zip unrar unzip zip tar mangohud iproute2 nftables nmap arp-scan bluez bluez-utils pipewire-alsa gstreamer gst-plugins-base gst-plugins-good gst-libav vte4 polkit python-gobject python-psutil wireplumber; do
+for pkg in gtk4 python-cairo mpv 7zip unrar unzip zip tar mangohud iproute2 nftables nmap arp-scan bluez bluez-utils pipewire-alsa gstreamer gst-plugins-base gst-plugins-good gst-plugins-bad gst-plugins-ugly gst-libav libheif libavif libjxl libraw vte4 cryptsetup polkit python-gobject python-psutil wireplumber; do
   pacman -Q "${pkg}"
 done
 
@@ -250,21 +250,22 @@ done
 # Compile-check boru_ui and all Phase 3C-1 Python tools inside target rootfs
 python3 -m py_compile \
   /usr/lib/boru-os/boru_ui/*.py \
-  /usr/local/bin/boru-files \
-  /usr/local/bin/boru-kurtgozu \
-  /usr/local/bin/boru-pad \
-  /usr/local/bin/boru-hesap \
   /usr/local/bin/boru-nabiz \
   /usr/local/bin/boru-netctl \
-  /usr/local/bin/boru-kesit \
-  /usr/local/bin/boru-terminal \
-  /usr/local/bin/boru-archive \
-  /usr/local/bin/boru-ayar \
   /usr/local/bin/boru-case \
   /usr/local/bin/boru-game \
   /usr/local/bin/boru-sounds \
   /usr/local/bin/boru-lofi-daemon \
   /usr/local/bin/boru-lofi-gen
+
+/usr/local/bin/boru-files --check
+/usr/local/bin/boru-kurtgozu --check
+/usr/local/bin/boru-pad --check
+/usr/local/bin/boru-hesap --check
+/usr/local/bin/boru-terminal --check
+/usr/local/bin/boru-archive --check
+/usr/local/bin/boru-kesit --check
+/usr/local/bin/boru-ayar --check
 
 # Generate 3 offline warm analog ambient/lofi .ogg tracks for BörüSounds
 echo "[customize_airootfs] Generating 3 offline ambient/lofi .ogg tracks..."
@@ -344,6 +345,11 @@ echo "[customize_airootfs] Verifying Phase 3D BörüStore & BörüApps:"
 pacman -Q python-requests
 
 for req_3d in \
+  /usr/lib/boru-os/boru_store/__init__.py \
+  /usr/lib/boru-os/boru_store/http_cache.py \
+  /usr/lib/boru-os/boru_store/games.py \
+  /usr/lib/boru-os/boru_store/catalog.py \
+  /usr/lib/boru-os/boru_store/maintainer.py \
   /usr/local/bin/boru-store \
   /usr/local/bin/boru-apps \
   /usr/share/applications/boru-store.desktop \
@@ -355,6 +361,7 @@ for req_3d in \
 done
 
 python3 -m py_compile \
+  /usr/lib/boru-os/boru_store/*.py \
   /usr/local/bin/boru-store \
   /usr/local/bin/boru-apps
 

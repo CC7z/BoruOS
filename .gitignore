@@ -7,3 +7,4 @@ android/boru-kopru-app/.gradle/
 android/boru-kopru-app/**/build/
 *.keystore
 *.jks
+apps/target/

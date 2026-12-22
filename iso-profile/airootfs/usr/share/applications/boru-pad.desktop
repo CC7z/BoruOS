@@ -1,11 +1,11 @@
 [Desktop Entry]
 Name=Pad
-Comment=Otomatik Kayıtlı, Sekmeli ve Markdown Önizlemeli Not Editörü
+Comment=Otomatik Kayıtlı, Türkçe Duyarsız Aramalı, Kod ve Markdown Editörü
 Exec=/usr/local/bin/boru-pad %F
 Icon=boru-pad
 Terminal=false
 Type=Application
 Categories=Utility;TextEditor;
-MimeType=text/plain;text/markdown;text/x-markdown;
+MimeType=text/plain;text/markdown;text/x-markdown;text/x-python;text/x-rust;text/javascript;text/css;text/html;text/xml;text/yaml;text/x-shellscript;text/x-c;text/x-c++;text/x-sql;application/json;application/toml;application/x-yaml;
 StartupWMClass=org.boruos.pad
-Keywords=not;pad;metin;markdown;editor;
+Keywords=not;pad;metin;markdown;editor;kod;turkce;arama;

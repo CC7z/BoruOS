@@ -1,0 +1,15 @@
+[package]
+name = "boru-files"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+boru-ui-rs = { path = "../boru-ui-rs" }
+gtk4 = { version = "0.9", features = ["v4_14"] }
+serde_json = "1"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+notify = "6"
+zip = { version = "2", default-features = false, features = ["deflate"] }
+flate2 = "1"
+tar = "0.4"

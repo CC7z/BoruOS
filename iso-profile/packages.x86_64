@@ -120,9 +120,16 @@ pipewire-alsa
 gstreamer
 gst-plugins-base
 gst-plugins-good
+gst-plugins-bad
+gst-plugins-ugly
 gst-libav
+libheif
+libavif
+libjxl
+libraw
 vte4
 polkit
+cryptsetup
 
 # Phase 3C-2: Automation, Replay, DevOps, Overlay & BoruKopru
 wf-recorder

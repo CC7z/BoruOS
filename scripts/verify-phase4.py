@@ -35,12 +35,15 @@ REQUIRED_PACKAGES = {
     "efibootmgr",
 }
 
+RUST_EXES = [
+    "boru-ayar",
+]
+
 PYTHON_EXES = [
     "boru-face",
     "boru-face-auth",
     "boru-kur",
     "boru-hosgeldin",
-    "boru-ayar",
     "boru-kopru",
     "boru-koprud",
 ]
@@ -139,7 +142,22 @@ def check_python_compile_and_cli() -> None:
         check=False,
     )
     assert dry.returncode == 0 and '"subvolumes"' in dry.stdout, f"boru-kur --dry-run failed: {dry.stderr}"
-    print(f"[verify-4] py_compile + --check + --help + boru-kur --dry-run OK ({len(PYTHON_EXES)} executables)")
+
+    apps_dir = ROOT / "apps"
+    for rexe in RUST_EXES:
+        assert (apps_dir / rexe / "Cargo.toml").is_file(), f"Missing Rust crate: {rexe}"
+        candidates = [
+            apps_dir / "target" / "release" / rexe,
+            apps_dir / "target" / "debug" / rexe,
+            BIN_DIR / rexe,
+        ]
+        found = next((c for c in candidates if c.is_file()), None)
+        if found is not None:
+            for flag in ("--check", "--help"):
+                proc = subprocess.run([str(found), flag], capture_output=True, text=True, timeout=15, check=False)
+                assert proc.returncode == 0, f"{found} {flag} failed ({proc.returncode}): {proc.stderr}"
+
+    print(f"[verify-4] py_compile + --check + --help + boru-kur --dry-run OK ({len(PYTHON_EXES)} Python + {len(RUST_EXES)} Rust executables)")
 
 
 def check_pam_and_lock() -> None:
@@ -274,6 +292,9 @@ def check_integration_and_release() -> None:
 def check_anti_patterns() -> None:
     scan_targets = [
         *[BIN_DIR / name for name in PYTHON_EXES],
+        *sorted((ROOT / "apps" / "boru-ayar" / "src").glob("*.rs")),
+        *sorted((ROOT / "apps" / "boru-ayar" / "c").glob("*.c")),
+        *sorted((ROOT / "apps" / "boru-ayar" / "c").glob("*.h")),
         *[APPS_DIR / df.name for df in sorted(APPS_DIR.glob("boru-*.desktop"))],
         *[PAM_DIR / n for n in ("hyprlock", "greetd", "sudo", "polkit-1")],
         HYPR_DIR / "hyprlock.conf",

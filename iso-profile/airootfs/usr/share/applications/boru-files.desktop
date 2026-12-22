@@ -1,6 +1,6 @@
 [Desktop Entry]
 Name=Klasörler
-Comment=Sekmeli Dosya Yöneticisi, Space Hızlı Önizleme ve Sanal C:\ Erişimi
+Comment=Yerel Rust + GTK4 Dosya Yöneticisi (Sekmeli, Liste/Izgara, Space Önizleme, Sanal C:\ ve Dual-Boot)
 Exec=/usr/local/bin/boru-files %U
 Icon=boru-files
 Terminal=false
@@ -8,4 +8,4 @@ Type=Application
 Categories=System;FileTools;FileManager;
 MimeType=inode/directory;
 StartupWMClass=org.boruos.files
-Keywords=dosya;klasor;files;boru;c;windows;
+Keywords=dosya;klasor;files;boru;c;windows;dualboot;borudrop;izgara;rust;

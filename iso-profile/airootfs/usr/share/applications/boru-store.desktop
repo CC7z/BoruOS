@@ -1,10 +1,10 @@
 [Desktop Entry]
 Name=BörüStore
-Comment=Tek Kartta En Düşük TL Oyun Fiyat Karşılaştırıcı, Uygulama Merkezi ve Proton-GE Yöneticisi
+Comment=Oyun Fiyatları (₺ + ProtonDB), Play Store, F-Droid, NeoStore, Flatpak, pacman ve Otomatik Onarım Merkezi
 Exec=/usr/local/bin/boru-store
 Icon=boru-store
 Terminal=false
 Type=Application
 Categories=System;Utility;Game;
 StartupWMClass=org.boruos.store
-Keywords=store;magaza;oyun;fiyat;tl;indirim;steam;epic;proton;umu;flatpak;pacman;waydroid;
+Keywords=store;magaza;oyun;fiyat;tl;indirim;steam;epic;gog;humble;fanatical;protondb;proton;umu;flatpak;pacman;core;extra;multilib;playstore;fdroid;neostore;waydroid;onarim;guncelleme;

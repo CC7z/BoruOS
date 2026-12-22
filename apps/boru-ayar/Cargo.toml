@@ -1,0 +1,16 @@
+[package]
+name = "boru-ayar"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+boru-ui-rs = { path = "../boru-ui-rs" }
+gtk4 = { version = "0.9", features = ["v4_14"] }
+serde_json = "1"
+libc = "0.2"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+
+[build-dependencies]
+cc = "1"
+pkg-config = "0.3"

@@ -68,7 +68,22 @@ def check_packages() -> None:
     print(f"[verify-3d] packages.x86_64 OK ({len(pkgs)} total, all {len(REQUIRED_PACKAGES)} Phase 3D pkgs present, 0 duplicates)")
 
 
+BORU_STORE_DIR = AIROOTFS / "usr" / "lib" / "boru-os" / "boru_store"
+BORU_STORE_MODULES = [
+    "__init__.py",
+    "http_cache.py",
+    "games.py",
+    "catalog.py",
+    "maintainer.py",
+]
+
+
 def check_python_compile_and_cli() -> None:
+    for mod in BORU_STORE_MODULES:
+        mp = BORU_STORE_DIR / mod
+        assert mp.is_file(), f"Missing boru_store module: {mp}"
+        py_compile.compile(str(mp), doraise=True)
+
     for exe in PYTHON_EXES:
         p = BIN_DIR / exe
         assert p.is_file(), f"Missing Phase 3D binary: {p}"
@@ -82,7 +97,24 @@ def check_python_compile_and_cli() -> None:
                 check=False,
             )
             assert proc.returncode == 0, f"{exe} {flag} failed ({proc.returncode}): {proc.stdout}\n{proc.stderr}"
-    print(f"[verify-3d] py_compile + --check + --help OK ({len(PYTHON_EXES)} Phase 3D executables)")
+
+    import json
+
+    dry = subprocess.run(
+        [sys.executable, str(BIN_DIR / "boru-store"), "maintain", "--dry-run", "--json"],
+        capture_output=True,
+        text=True,
+        timeout=20,
+        check=False,
+    )
+    assert dry.returncode == 0, f"boru-store maintain --dry-run --json failed: {dry.stderr}"
+    payload = json.loads(dry.stdout)
+    cfg = payload.get("config") or {}
+    assert cfg.get("auto_maintain_enabled") is True, f"auto_maintain_enabled must default True: {cfg}"
+    assert cfg.get("auto_repair_enabled") is True, f"auto_repair_enabled must default True: {cfg}"
+    assert cfg.get("auto_update_enabled") is True, f"auto_update_enabled must default True: {cfg}"
+    assert isinstance((payload.get("repair") or {}).get("checks"), list)
+    print(f"[verify-3d] py_compile + --check + --help + maintain dry-run OK ({len(BORU_STORE_MODULES)} modules, {len(PYTHON_EXES)} executables)")
 
 
 def check_desktop_entries() -> None:
@@ -114,12 +146,21 @@ def check_integration() -> None:
     cust_txt = cust_path.read_text(encoding="utf-8")
     for tok in (
         "python-requests",
+        "/usr/lib/boru-os/boru_store/http_cache.py",
+        "/usr/lib/boru-os/boru_store/games.py",
+        "/usr/lib/boru-os/boru_store/catalog.py",
+        "/usr/lib/boru-os/boru_store/maintainer.py",
         "/usr/local/bin/boru-store",
         "/usr/local/bin/boru-apps",
         "/usr/share/applications/boru-store.desktop",
         "/usr/share/applications/boru-apps.desktop",
     ):
         assert tok in cust_txt, f"Missing '{tok}' in customize_airootfs.sh"
+
+    hypr_conf = (AIROOTFS / "etc" / "boru-os" / "hypr" / "hyprland.conf").read_text(encoding="utf-8")
+    hypr_lua = (AIROOTFS / "etc" / "boru-os" / "hypr" / "hyprland.lua").read_text(encoding="utf-8")
+    assert "boru-store daemon" in hypr_conf, "Missing 'boru-store daemon' in hyprland.conf"
+    assert "boru-store daemon" in hypr_lua, "Missing 'boru-store daemon' in hyprland.lua"
 
     for bf in (prof_path, cust_path):
         proc = subprocess.run(["bash", "-n", str(bf)], capture_output=True, text=True, timeout=10, check=False)
@@ -129,7 +170,7 @@ def check_integration() -> None:
     assert "verify-phase3d.py" in wf_txt or "verify-all.py" in wf_txt, "Missing verify-phase3d.py/verify-all.py in .github/workflows/build-iso.yml"
     assert "python-requests" in wf_txt, "Missing python-requests in .github/workflows/build-iso.yml"
 
-    print("[verify-3d] profiledef.sh, customize_airootfs.sh & build-iso.yml integration OK")
+    print("[verify-3d] profiledef.sh, customize_airootfs.sh, hyprland daemon & build-iso.yml integration OK")
 
 
 def check_anti_patterns() -> None:
@@ -139,14 +180,27 @@ def check_anti_patterns() -> None:
 
     light_css = boru_ui.build_gtk4_css("light")
     dark_css = boru_ui.build_gtk4_css("dark")
-    assert "border: none;" in light_css and "#F2E6D8" in light_css
-    assert "border: none;" in dark_css and "#2B3033" in dark_css
+    for css in (light_css, dark_css):
+        for tok in (
+            "border: none;",
+            ".boru-store-sidebar",
+            ".boru-store-topbar",
+            ".boru-store-viewport",
+            ".boru-store-card",
+            ".boru-store-pill",
+            ".boru-proton-native",
+            ".boru-proton-platinum",
+            ".boru-proton-gold",
+        ):
+            assert tok in css, f"Missing expected CSS token: {tok}"
+    assert "#F2E6D8" in light_css and "#2B3033" in dark_css
 
     for exe in PYTHON_EXES:
         code = (BIN_DIR / exe).read_text(encoding="utf-8")
         assert "BoruWindow" in code and "BoruApplication" in code, f"{exe} must use boru_ui BoruWindow and BoruApplication"
 
     scan_targets = [
+        *[BORU_STORE_DIR / mod for mod in BORU_STORE_MODULES],
         *[BIN_DIR / name for name in PYTHON_EXES],
         *[APPS_DIR / name for name in DESKTOP_EXPECTED],
         css_py,

@@ -1,0 +1,22 @@
+[package]
+name = "boru-archive"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+boru-ui-rs = { path = "../boru-ui-rs" }
+gtk4 = { version = "0.9", features = ["v4_14"] }
+serde_json = "1"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+zip = { version = "2", default-features = false, features = ["deflate", "aes-crypto", "time"] }
+flate2 = "1"
+tar = "0.4"
+zstd = "0.13"
+chacha20poly1305 = "0.10"
+argon2 = "0.5"
+hkdf = "0.12"
+sha2 = "0.10"
+rand = "0.8"
+zeroize = "1"
+libc = "0.2"

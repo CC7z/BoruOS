@@ -1,11 +1,11 @@
 [Desktop Entry]
 Name=Arşiv Yöneticisi
-Comment=.zip, .7z, .tar.gz, .tar.zst ve .rar Arşiv Önizleme & Sıkıştırma Aracı
+Comment=Börü OS v2.0 Arşiv Yöneticisi (.zip, .7z, .tar.zst, .rar, .iso, .boruenc ve LUKS2)
 Exec=/usr/local/bin/boru-archive %f
 Icon=boru-archive
 Terminal=false
 Type=Application
-Categories=Utility;Archiving;Compression;
-MimeType=application/zip;application/x-7z-compressed;application/x-tar;application/gzip;application/x-compressed-tar;application/x-bzip-compressed-tar;application/x-xz-compressed-tar;application/x-zstd-compressed-tar;application/vnd.rar;application/x-rar;
+Categories=Utility;Archiving;Compression;Security;
+MimeType=application/zip;application/x-7z-compressed;application/x-tar;application/gzip;application/x-compressed-tar;application/x-bzip-compressed-tar;application/x-xz-compressed-tar;application/x-zstd-compressed-tar;application/vnd.rar;application/x-rar;application/x-cd-image;application/vnd.debian.binary-package;application/x-rpm;application/vnd.ms-cab-compressed;application/x-boru-encrypted;application/x-boru-vault;
 StartupWMClass=org.boruos.archive
-Keywords=arsiv;zip;7z;rar;tar;zst;sikistirma;
+Keywords=arsiv;zip;7z;rar;tar;zst;sikistirma;sifreleme;boruenc;boruvault;luks;disk;

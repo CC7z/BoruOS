@@ -1,10 +1,10 @@
 [Desktop Entry]
 Name=Terminal
-Comment=RAL 7016 Temalı, JetBrains Mono Fontlu Sekmeli GPU Terminal
+Comment=Börü OS v2.0 GPU Terminal (VTE4, Bölünmüş Paneller, BörüWin C:\ ve SU Modu)
 Exec=/usr/local/bin/boru-terminal
 Icon=boru-terminal
 Terminal=false
 Type=Application
 Categories=System;TerminalEmulator;
 StartupWMClass=org.boruos.terminal
-Keywords=terminal;konsol;shell;win;pwsh;bash;
+Keywords=terminal;konsol;shell;win;pwsh;cmd;bash;root;su;
