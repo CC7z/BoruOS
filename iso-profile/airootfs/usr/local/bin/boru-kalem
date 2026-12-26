@@ -164,7 +164,7 @@ def launch_gui(bg_image_path: str | None = None) -> int:
 
     gi.require_version("Gtk", "4.0")
     from gi.repository import GLib, Gtk  # type: ignore
-    from boru_ui.widgets import make_button  # noqa: E402
+    from boru_ui.widgets import make_floating_sheet, make_button  # noqa: E402
     from boru_ui.window import BoruApplication, BoruWindow  # noqa: E402
 
     class KalemWindow(BoruWindow):
@@ -248,7 +248,7 @@ def launch_gui(bg_image_path: str | None = None) -> int:
             self.canvas.add_controller(drag)
 
             root.append(self.canvas)
-            self.set_body(root)
+            self.set_body(make_floating_sheet(root, padding=14))
             self._set_tool("pen")
 
         def _set_tool(self, key: str) -> None:

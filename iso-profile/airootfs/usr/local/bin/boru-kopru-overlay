@@ -122,13 +122,13 @@ def estimate_vertical_scroll_delta(
 
 def capture_active_window_strip() -> list[int]:
     """Capture a lightweight 4px-wide center column strip of the active window."""
-    if not shutil.which("grim") or not shutil.which("hyprctl"):
+    if not shutil.which("grim") or not shutil.which("boru-wf-ipc"):
         return []
-    win = run_json_cmd(["hyprctl", "activewindow", "-j"], timeout=1.0)
-    if not isinstance(win, dict) or not win.get("at") or not win.get("size"):
+    win = run_json_cmd(["boru-wf-ipc", "focused-view"], timeout=1.0)
+    if not isinstance(win, dict) or "x" not in win or "width" not in win:
         return []
-    ax, ay = int(win["at"][0]), int(win["at"][1])
-    aw, ah = int(win["size"][0]), int(win["size"][1])
+    ax, ay = int(win.get("x", 0)), int(win.get("y", 0))
+    aw, ah = int(win.get("width", 0)), int(win.get("height", 0))
     if aw < 40 or ah < 80:
         return []
     cx = ax + aw // 2

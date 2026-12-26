@@ -44,7 +44,8 @@ def launch_gui() -> int:
 
     gi.require_version("Gtk", "4.0")
     from gi.repository import GLib, Gtk  # type: ignore
-    from boru_ui.widgets import (  # noqa: E402
+    from boru_ui.widgets import (
+        make_floating_sheet,  # noqa: E402
         clear_container,
         make_badge,
         make_button,
@@ -115,7 +116,7 @@ def launch_gui() -> int:
             self.clips_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
             sc.set_child(self.clips_box)
             root.append(sc)
-            self.set_body(root)
+            self.set_body(make_floating_sheet(root, padding=14))
 
         def _tick(self) -> bool:
             self._refresh_status()

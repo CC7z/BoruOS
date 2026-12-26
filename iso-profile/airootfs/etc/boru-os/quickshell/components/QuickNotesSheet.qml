@@ -28,10 +28,9 @@ PopupWindow {
 
     Rectangle {
         anchors.fill: parent
-        color: Theme.canvas
+        color: Theme.sheetBg
         border.width: 0
-        border.color: Theme.border
-        radius: 4
+        radius: Theme.radiusSheet
 
         ColumnLayout {
             anchors.fill: parent
@@ -106,10 +105,9 @@ PopupWindow {
                     Rectangle {
                         width: 54
                         height: 22
-                        radius: 2
+                        radius: 8
                         color: saveMa.containsMouse ? Theme.accent : Theme.surface
                         border.width: 0
-                        border.color: Theme.accent
 
                         Text {
                             anchors.centerIn: parent
@@ -132,10 +130,9 @@ PopupWindow {
                     Rectangle {
                         width: 58
                         height: 22
-                        radius: 2
+                        radius: 8
                         color: copyMa.containsMouse ? Theme.surfaceSubtle : Theme.surface
                         border.width: 0
-                        border.color: Theme.border
 
                         Text {
                             anchors.centerIn: parent
@@ -162,8 +159,7 @@ PopupWindow {
                     Layout.preferredHeight: 132
                     color: Theme.surface
                     border.width: 0
-                    border.color: notesEdit.activeFocus ? Theme.textPrimary : Theme.border
-                    radius: 3
+                    radius: Theme.radiusRow
 
                     Flickable {
                         id: notesFlick
@@ -214,10 +210,9 @@ PopupWindow {
                     Rectangle {
                         width: 82
                         height: 22
-                        radius: 2
+                        radius: 8
                         color: dropMa.containsMouse ? Theme.surfaceSubtle : Theme.surface
                         border.width: 0
-                        border.color: Theme.border
 
                         Text {
                             anchors.centerIn: parent
@@ -247,8 +242,7 @@ PopupWindow {
                     Layout.fillHeight: true
                     color: Theme.surface
                     border.width: 0
-                    border.color: Theme.border
-                    radius: 3
+                    radius: Theme.radiusRow
 
                     Text {
                         anchors.centerIn: parent
@@ -282,8 +276,7 @@ PopupWindow {
                                 Layout.preferredHeight: 28
                                 color: cMa.containsMouse ? Theme.surfaceSubtle : Theme.surface
                                 border.width: 0
-                                border.color: Theme.border
-                                radius: 2
+                                radius: 8
 
                                 Text {
                                     anchors.fill: parent

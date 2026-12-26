@@ -97,5 +97,21 @@ Singleton {
         function refreshDrop(): void {
             control.refreshDrop();
         }
+
+        function setDnd(enabled: bool): void {
+            NotificationStore.setDnd(enabled);
+        }
+
+        function toggleDnd(): void {
+            NotificationStore.toggleDnd();
+        }
+
+        function getDnd(): bool {
+            return NotificationStore.dndEnabled;
+        }
+
+        function lock(): void {
+            Quickshell.execDetached(["boru-lock"]);
+        }
     }
 }

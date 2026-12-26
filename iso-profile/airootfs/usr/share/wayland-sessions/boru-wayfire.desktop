@@ -1,0 +1,6 @@
+[Desktop Entry]
+Name=Börü OS (Wayfire)
+Comment=Börü Ekosistemi — iGPU Öncelikli Wayfire 0.11 + Quickshell BörüKontrols v2.0
+Exec=/usr/local/bin/boru-session
+Type=Application
+DesktopNames=Wayfire

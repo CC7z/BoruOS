@@ -6,8 +6,10 @@ import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.text.TextUtils
 import android.util.TypedValue
+import android.view.View
 import android.widget.Button
 import android.widget.EditText
+import android.widget.FrameLayout
 import android.widget.LinearLayout
 
 data class BoruPalette(
@@ -74,12 +76,12 @@ object ThemePalette {
     fun makeFlatBox(
         ctx: Context,
         bgColor: Int,
-        radiusDp: Int = 10,
+        radiusDp: Int = 16,
     ): GradientDrawable {
         return GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
             setColor(bgColor)
-            cornerRadius = dp(ctx, radiusDp).toFloat()
+            cornerRadius = if (radiusDp >= 9999) 9999f else dp(ctx, radiusDp).toFloat()
         }
     }
 
@@ -90,12 +92,47 @@ object ThemePalette {
         }
     }
 
+    fun makeFloatingSheet(ctx: Context, pal: BoruPalette): LinearLayout {
+        return LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            background = makeFlatBox(ctx, pal.surface, 20)
+            elevation = 0f
+            val p = dp(ctx, 16)
+            setPadding(p, p, p, p)
+        }
+    }
+
+    fun makeKnoblessProgressBar(ctx: Context, pal: BoruPalette, ratio: Float = 0.0f): FrameLayout {
+        val clamped = ratio.coerceIn(0f, 1f)
+        val track = FrameLayout(ctx).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                dp(ctx, 12)
+            )
+            background = makeFlatBox(ctx, pal.inputBg, 9999)
+            elevation = 0f
+        }
+        val fill = View(ctx).apply {
+            background = makeFlatBox(ctx, pal.accent, 9999)
+            elevation = 0f
+            tag = "fill:$clamped"
+        }
+        track.addView(fill, FrameLayout.LayoutParams(0, dp(ctx, 12)))
+        track.post {
+            val w = (track.width * clamped).toInt().coerceAtLeast(if (clamped > 0f) dp(ctx, 12) else 0)
+            val lp = fill.layoutParams
+            lp.width = w
+            fill.layoutParams = lp
+        }
+        return track
+    }
+
     fun styleFlatInput(
         edit: EditText,
         ctx: Context,
         pal: BoruPalette,
     ) {
-        edit.background = makeFlatBox(ctx, pal.inputBg, 10)
+        edit.background = makeFlatBox(ctx, pal.inputBg, 12)
         edit.setTextColor(pal.text)
         edit.setHintTextColor(pal.hint)
         edit.textSize = 14f
@@ -137,7 +174,7 @@ object ThemePalette {
                 fg = pal.text
             }
         }
-        btn.background = makeFlatBox(ctx, bg, 10)
+        btn.background = makeFlatBox(ctx, bg, 9999)
         btn.setTextColor(fg)
         btn.isAllCaps = false
         btn.maxLines = 1
@@ -150,13 +187,13 @@ object ThemePalette {
         btn.minimumWidth = 0
         btn.minHeight = dp(ctx, 36)
         btn.minimumHeight = dp(ctx, 36)
-        btn.setPadding(dp(ctx, 10), dp(ctx, 6), dp(ctx, 10), dp(ctx, 6))
+        btn.setPadding(dp(ctx, 12), dp(ctx, 6), dp(ctx, 12), dp(ctx, 6))
     }
 
     fun makeCard(ctx: Context, pal: BoruPalette): LinearLayout {
         return LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
-            background = makeFlatBox(ctx, pal.surface, 10)
+            background = makeFlatBox(ctx, pal.surface, 16)
             elevation = 0f
             val p = dp(ctx, 14)
             setPadding(p, p, p, p)

@@ -143,22 +143,15 @@ def check_configs_and_scripts() -> None:
     mod_load = AIROOTFS / "etc" / "modules-load.d" / "boru-uinput.conf"
     assert mod_load.is_file() and "uinput" in mod_load.read_text(encoding="utf-8"), "Invalid boru-uinput.conf"
 
-    hypr_conf = (AIROOTFS / "etc" / "boru-os" / "hypr" / "hyprland.conf").read_text(encoding="utf-8")
-    hypr_lua = (AIROOTFS / "etc" / "boru-os" / "hypr" / "hyprland.lua").read_text(encoding="utf-8")
+    wf_ini = (AIROOTFS / "etc" / "boru-os" / "wayfire" / "wayfire.ini").read_text(encoding="utf-8")
     for token in ("boru-sozluk --popup", "boru-golged save", "boru-kisad", "boru-koprud"):
-        assert token in hypr_conf, f"Missing '{token}' in hyprland.conf"
-        assert token in hypr_lua, f"Missing '{token}' in hyprland.lua"
+        assert token in wf_ini, f"Missing '{token}' in wayfire.ini"
 
     for bf in (AIROOTFS / "root" / "customize_airootfs.sh", ROOT / "iso-profile" / "profiledef.sh"):
         proc = subprocess.run(["bash", "-n", str(bf)], capture_output=True, text=True, timeout=10, check=False)
         assert proc.returncode == 0, f"bash -n failed on {bf}: {proc.stderr}"
 
-    if shutil.which("luac"):
-        lua_path = AIROOTFS / "etc" / "boru-os" / "hypr" / "hyprland.lua"
-        proc = subprocess.run(["luac", "-p", str(lua_path)], capture_output=True, text=True, timeout=10, check=False)
-        assert proc.returncode == 0, f"luac -p failed: {proc.stderr}"
-
-    print("[verify-3c2] udev, modules-load, core-dict.json, Hyprland binds/autostarts & bash/lua OK")
+    print("[verify-3c2] udev, modules-load, core-dict.json, Wayfire binds/autostarts & bash OK")
 
 
 def check_desktop_entries() -> None:
@@ -201,6 +194,10 @@ def check_android_project() -> None:
     for color_hex in ("#F2E6D8", "#FAF4EC", "#E8DAC9", "#2B3033", "#5C6368", "#6E6862", "#383E42", "#31373B", "#BDB3A7", "#9E968D", "#5E8B7E", "#D49B35", "#C84B31"):
         assert color_hex.lower() in palette_txt.lower(), f"Missing Boru palette color {color_hex} in ThemePalette.kt"
     assert "maxLines = 1" in palette_txt and "isAllCaps = false" in palette_txt, "ThemePalette.kt must enforce single-line non-all-caps buttons"
+    assert "makeFloatingSheet" in palette_txt and "makeKnoblessProgressBar" in palette_txt, "ThemePalette.kt missing v2.0 sheet/knobless helpers"
+
+    gradle_txt = (ANDROID_DIR / "app/build.gradle.kts").read_text(encoding="utf-8")
+    assert "versionCode = 3" in gradle_txt and 'versionName = "2.0"' in gradle_txt, "Android app/build.gradle.kts must be versionCode = 3 / versionName = 2.0"
 
     for kt in sorted((ANDROID_DIR / "app/src/main/java").rglob("*.kt")):
         kt_txt = kt.read_text(encoding="utf-8")
@@ -222,7 +219,7 @@ def check_android_project() -> None:
     strings_txt = (ANDROID_DIR / "app/src/main/res/values/strings.xml").read_text(encoding="utf-8")
     assert "BörüKöprü" in strings_txt, "strings.xml missing BörüKöprü app name"
 
-    print(f"[verify-3c2] Android 0px borderless UI, portrait lock, S Pen, Auto-Clipboard & palette OK ({len(ANDROID_REQUIRED_FILES)} files)")
+    print(f"[verify-3c2] Android v2.0 0px borderless UI, portrait lock, S Pen, Auto-Clipboard & palette OK ({len(ANDROID_REQUIRED_FILES)} files)")
 
 
 def check_anti_patterns() -> None:
@@ -237,8 +234,7 @@ def check_anti_patterns() -> None:
         *[APPS_DIR / name for name in DESKTOP_EXPECTED],
         AIROOTFS / "etc" / "udev" / "rules.d" / "99-boru-uinput.rules",
         AIROOTFS / "etc" / "modules-load.d" / "boru-uinput.conf",
-        AIROOTFS / "etc" / "boru-os" / "hypr" / "hyprland.conf",
-        AIROOTFS / "etc" / "boru-os" / "hypr" / "hyprland.lua",
+        AIROOTFS / "etc" / "boru-os" / "wayfire" / "wayfire.ini",
         *sorted(android_sources),
     ]
     violations: list[str] = []

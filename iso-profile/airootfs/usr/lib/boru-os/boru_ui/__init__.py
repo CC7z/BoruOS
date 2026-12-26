@@ -17,6 +17,9 @@ from .helpers import (
 )
 from .tokens import (
     PALETTES,
+    RADII,
+    SHEET_ALPHA,
+    SHELL_ALPHA,
     SPACING,
     TYPOGRAPHY,
     WINDOW_CONTROLS,
@@ -27,10 +30,13 @@ from .tokens import (
     theme_state_dir,
 )
 
-__version__ = "3c.1"
+__version__ = "2.0.0"
 
 __all__ = [
     "PALETTES",
+    "RADII",
+    "SHEET_ALPHA",
+    "SHELL_ALPHA",
     "SPACING",
     "TYPOGRAPHY",
     "WINDOW_CONTROLS",

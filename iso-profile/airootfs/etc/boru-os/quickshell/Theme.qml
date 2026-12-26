@@ -11,9 +11,11 @@ Singleton {
     readonly property string mode: isDark ? "dark" : "light"
     readonly property string themeName: isDark ? "RAL 7016" : "Kum Beji"
 
-    // Surface & Typography Tokens (/etc/boru-os/theme/design-tokens.json)
+    // Surface & Typography Tokens (/etc/boru-os/theme/design-tokens.json v2.0)
     readonly property color canvas: isDark ? "#2B3033" : "#F2E6D8"
+    readonly property color shellBg: isDark ? Qt.rgba(43 / 255.0, 48 / 255.0, 51 / 255.0, 0.82) : Qt.rgba(242 / 255.0, 230 / 255.0, 216 / 255.0, 0.82)
     readonly property color surface: isDark ? "#383E42" : "#FAF4EC"
+    readonly property color sheetBg: isDark ? Qt.rgba(56 / 255.0, 62 / 255.0, 66 / 255.0, 0.96) : Qt.rgba(250 / 255.0, 244 / 255.0, 236 / 255.0, 0.96)
     readonly property color inputBg: isDark ? "#31373B" : "#E8DAC9"
     readonly property color border: isDark ? "#31373B" : "#E8DAC9"
     readonly property color surfaceSubtle: isDark ? "#31373B" : "#E8DAC9"
@@ -21,7 +23,13 @@ Singleton {
     readonly property color textSecondary: isDark ? "#BDB3A7" : "#5C6368"
     readonly property color accent: isDark ? "#F2E6D8" : "#2B3033"
     readonly property color accentContrast: isDark ? "#2B3033" : "#FAF4EC"
-    readonly property int cardRadius: 10
+    readonly property int cardRadius: 16
+    readonly property int radiusWindow: 20
+    readonly property int radiusSheet: 20
+    readonly property int radiusCard: 16
+    readonly property int radiusRow: 12
+    readonly property int radiusPill: 9999
+    readonly property int sliderHeight: 12
 
     // Matte Status Accents
     readonly property color ok: isDark ? "#7FB39E" : "#2E5E4E"

@@ -535,21 +535,25 @@ pub fn default_boru_wayfire_bindings() -> Vec<WayfireBinding> {
     ]
 }
 
-const DEFAULT_WAYFIRE_INI: &str = r#"# Börü OS Wayfire Yapılandırması (BörüAyar v2.0)
+pub const DEFAULT_WAYFIRE_INI: &str = r#"# Börü OS Wayfire 0.11 Yapılandırması (BörüAyar v2.0)
 
 [core]
-plugins = alpha animate autostart blur command decoration ipc ipc-rules move resize vswitch window-rules
+plugins = alpha animate autostart blur command decoration expo fast-switcher foreign-toplevel grid ipc ipc-rules move place resize scale session-lock shortcuts-inhibit simple-tile vswitch window-rules wm-actions
+vwidth = 5
+vheight = 1
+preferred_decoration_mode = client
 close_top_view = <super> KEY_Q
+background_color = #F2E6D8FF
 
 [input]
-xkb_layout = tr
+xkb_layout = tr,us
 xkb_variant =
-xkb_options =
+xkb_options = grp:alt_shift_toggle
 kb_repeat_delay = 300
 kb_repeat_rate = 35
 mouse_cursor_speed = 0.0
 mouse_accel_profile = default
-natural_scroll = false
+natural_scroll = true
 tap_to_click = true
 disable_while_typing = true
 touchpad_cursor_speed = 0.2
@@ -559,13 +563,51 @@ duration = 200ms circle
 
 [blur]
 method = kawase
+kawase_iterations = 3
 kawase_passes = 3
 kawase_offset = 2.0
+kawase_degrade = 3
 saturation = 0.95
 
 [decoration]
 border_size = 0
 corner_radius = 20
+
+[vswitch]
+duration = 220ms circle
+gap = 12
+background = #F2E6D8FF
+binding_1 = <super> KEY_1
+binding_2 = <super> KEY_2
+binding_3 = <super> KEY_3
+binding_4 = <super> KEY_4
+binding_5 = <super> KEY_5
+
+[grid]
+duration = 180ms circle
+slot_l = <super> KEY_LEFT
+slot_r = <super> KEY_RIGHT
+slot_c = <super> KEY_UP
+restore = <super> KEY_DOWN
+
+[simple-tile]
+inner_gap_size = 6
+outer_horiz_gap_size = 10
+outer_vert_gap_size = 10
+preview_border_width = 0
+
+[expo]
+toggle = <super> KEY_G
+duration = 220ms circle
+
+[scale]
+toggle = <super> KEY_TAB
+toggle_all = <super> <shift> KEY_TAB
+
+[wm-actions]
+toggle_fullscreen = <super> KEY_F
+toggle_maximize = <super> <shift> KEY_M
+minimize = <super> KEY_N
 
 [command]
 binding_terminal = <super> KEY_ENTER
@@ -575,11 +617,15 @@ command_files = boru-files
 binding_settings = <super> KEY_I
 command_settings = boru-ayar
 binding_kesit = KEY_PRINT
-command_kesit = boru-kesit
+command_kesit = boru-shot area
 binding_theme = <super> <shift> KEY_T
 command_theme = boru-theme toggle
+binding_lock = <super> KEY_L
+command_lock = boru-lock
 
 [autostart]
+autostart_wf_shell = false
+0_env = dbus-update-activation-environment --systemd WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE WAYFIRE_SOCKET
 polkit = /usr/lib/polkit-gnome/polkit-gnome-authentication-agent-1
 shell = quickshell -p /etc/boru-os/quickshell/shell.qml
 dropd = boru-dropd watch
@@ -587,4 +633,6 @@ store = boru-store daemon
 lofi = boru-lofi-daemon
 kisad = boru-kisad
 koprud = boru-koprud
+idle = boru-idle
+hosgeldin = boru-hosgeldin --if-first-boot
 "#;

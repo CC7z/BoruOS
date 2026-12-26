@@ -2,7 +2,7 @@
 """boru-kisad - BörüKısa Arka Plan Otomasyon ve Makro Motoru.
 
 Tetikleyiciler:
-  - hypr_window_open / hypr_window_close (Hyprland socket2 IPC)
+  - window_open / window_close (Wayfire IPC events)
   - power_state (boru-power status --json)
   - folder_watch (klasöre dosya düşmesi)
   - timer (periyodik aralık saniye)
@@ -54,7 +54,7 @@ DEFAULT_RULES: list[dict[str, Any]] = [
         "id": "oyun-turbo-ornek",
         "name": "Steam Açılınca Turbo Güç",
         "enabled": False,
-        "trigger": {"type": "hypr_window_open", "match": "steam"},
+        "trigger": {"type": "window_open", "match": "steam"},
         "actions": [
             {"type": "power_set", "arg": "turbo"},
             {"type": "notify", "arg": "Oyun algılandı: Turbo güç profili etkin"},
@@ -71,6 +71,15 @@ DEFAULT_RULES: list[dict[str, Any]] = [
         ],
     },
 ]
+
+
+def _canonical_trigger(raw: str) -> str:
+    low = str(raw or "").strip().lower()
+    if low == "hypr_window_open":
+        return "window_open"
+    if low == "hypr_window_close":
+        return "window_close"
+    return low
 
 
 def load_rules(path: Path | None = None) -> list[dict[str, Any]]:
@@ -106,8 +115,8 @@ def match_rule_event(rule: dict[str, Any], event_type: str, event_payload: str) 
     if not rule.get("enabled", True):
         return False
     trig = rule.get("trigger") or {}
-    rtype = str(trig.get("type") or "")
-    if rtype != event_type:
+    rtype = _canonical_trigger(str(trig.get("type") or ""))
+    if rtype != _canonical_trigger(event_type):
         return False
     needle = str(trig.get("match") or "").strip().lower()
     if not needle or needle == "*":
@@ -132,9 +141,9 @@ def build_action_command(action: dict[str, Any], context: dict[str, str] | None 
     if atype == "vault_run":
         parts = shlex.split(raw_arg)
         return "exec", ["boru-vault", "run", *parts]
-    if atype == "hypr_dispatch":
+    if atype in ("wayfire_ipc", "hypr_dispatch"):
         parts = shlex.split(raw_arg)
-        return "exec", ["hyprctl", "dispatch", *parts]
+        return "exec", ["boru-wf-ipc", *parts] if parts else ["boru-wf-ipc", "state"]
     if atype == "borudrop_add":
         return "borudrop", [raw_arg]
     if atype == "notify":
@@ -199,49 +208,53 @@ class KisaDaemon:
         self.folder_snapshots: dict[str, set[str]] = {}
         self.last_timer_runs: dict[str, float] = {}
 
-    def _hypr_socket2_path(self) -> Path | None:
-        sig = os.environ.get("HYPRLAND_INSTANCE_SIGNATURE", "").strip()
-        if not sig:
-            return None
-        rt = Path(os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}")
-        cand = rt / "hypr" / sig / ".socket2.sock"
-        return cand if cand.exists() else None
-
     def _dispatch_event(self, event_type: str, payload: str, ctx: dict[str, str] | None = None) -> None:
         for rule in load_rules():
             if match_rule_event(rule, event_type, payload):
                 execute_rule(rule, context=ctx)
 
-    def _hypr_ipc_loop(self) -> None:
+    def _wayfire_ipc_loop(self) -> None:
         while self.running:
-            sock_p = self._hypr_socket2_path()
-            if sock_p is None:
+            if not (os.environ.get("WAYFIRE_SOCKET", "").strip()):
                 time.sleep(3.0)
                 continue
             try:
-                with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
-                    s.settimeout(5.0)
-                    s.connect(str(sock_p))
-                    buf = ""
-                    while self.running:
-                        try:
-                            chunk = s.recv(4096)
-                            if not chunk:
-                                break
-                            buf += chunk.decode("utf-8", errors="replace")
-                            while "\n" in buf:
-                                line, buf = buf.split("\n", 1)
-                                if ">>" not in line:
-                                    continue
-                                ev_name, ev_data = line.split(">>", 1)
-                                if ev_name == "openwindow":
-                                    self._dispatch_event("hypr_window_open", ev_data, {"BORU_TRIGGER_WINDOW": ev_data})
-                                elif ev_name == "closewindow":
-                                    self._dispatch_event("hypr_window_close", ev_data, {"BORU_TRIGGER_WINDOW": ev_data})
-                        except socket.timeout:
-                            continue
+                proc = subprocess.Popen(
+                    ["boru-wf-ipc", "events"],
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.DEVNULL,
+                    text=True,
+                )
             except OSError:
                 time.sleep(3.0)
+                continue
+            try:
+                assert proc.stdout is not None
+                for raw_line in proc.stdout:
+                    if not self.running:
+                        break
+                    line = raw_line.strip()
+                    if not line:
+                        continue
+                    try:
+                        ev = json.loads(line)
+                    except json.JSONDecodeError:
+                        continue
+                    ev_name = str(ev.get("event") or "")
+                    view = ev.get("view") if isinstance(ev.get("view"), dict) else {}
+                    app_id = str(view.get("app-id") or view.get("app_id") or "")
+                    title = str(view.get("title") or "")
+                    ev_data = f"{app_id},{title}".strip(",")
+                    if ev_name == "view-mapped":
+                        self._dispatch_event("window_open", ev_data, {"BORU_TRIGGER_WINDOW": ev_data})
+                    elif ev_name == "view-unmapped":
+                        self._dispatch_event("window_close", ev_data, {"BORU_TRIGGER_WINDOW": ev_data})
+            finally:
+                try:
+                    proc.terminate()
+                except OSError:
+                    pass
+                time.sleep(1.5)
 
     def poll_once(self) -> None:
         rules = load_rules()
@@ -308,7 +321,7 @@ class KisaDaemon:
 
     def run(self, once: bool = False) -> int:
         if not once:
-            t = threading.Thread(target=self._hypr_ipc_loop, daemon=True)
+            t = threading.Thread(target=self._wayfire_ipc_loop, daemon=True)
             t.start()
         while self.running:
             self.poll_once()
@@ -323,18 +336,22 @@ def run_self_check() -> int:
         "id": "t1",
         "name": "Test Rule",
         "enabled": True,
-        "trigger": {"type": "hypr_window_open", "match": "steam"},
+        "trigger": {"type": "window_open", "match": "steam"},
         "actions": [
             {"type": "power_set", "arg": "turbo"},
             {"type": "borudrop_add", "arg": "$BORU_TRIGGER_FILE"},
+            {"type": "wayfire_ipc", "arg": "toggle-expo"},
         ],
     }
+    assert match_rule_event(rule, "window_open", "steam,Steam")
     assert match_rule_event(rule, "hypr_window_open", "0x123,1,steam,Steam")
-    assert not match_rule_event(rule, "hypr_window_open", "0x123,1,firefox,Web")
+    assert not match_rule_event(rule, "window_open", "firefox,Web")
     kind, argv = build_action_command(rule["actions"][0])
     assert kind == "exec" and argv == ["boru-power", "set", "turbo"]
     kind2, argv2 = build_action_command(rule["actions"][1], {"BORU_TRIGGER_FILE": "/tmp/a.png"})
     assert kind2 == "borudrop" and argv2 == ["/tmp/a.png"]
+    kind3, argv3 = build_action_command(rule["actions"][2])
+    assert kind3 == "exec" and argv3 == ["boru-wf-ipc", "toggle-expo"]
     with tempfile.TemporaryDirectory() as td:
         rf = Path(td) / "rules.json"
         save_rules([rule], rf)

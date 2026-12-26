@@ -71,6 +71,7 @@ mkdir -p \
   /home/boru/Pictures/Screenshots \
   /home/boru/Pictures/BoruKalem
 cp /etc/boru-os/theme/default-theme /home/boru/.config/boru-os/theme
+cp /etc/boru-os/wayfire/wayfire.ini /home/boru/.config/wayfire.ini
 cp /etc/gtk-3.0/settings.ini /home/boru/.config/gtk-3.0/settings.ini
 cp /etc/boru-os/theme/boru-gtk3.css /home/boru/.config/gtk-3.0/gtk.css
 cp /etc/gtk-4.0/settings.ini /home/boru/.config/gtk-4.0/settings.ini
@@ -153,8 +154,8 @@ if command -v pwsh >/dev/null 2>&1; then
   pwsh --version || true
 fi
 
-echo "[customize_airootfs] Verifying Phase 3A Ecosystem (Hyprland + Quickshell + Gecko + greetd):"
-for pkg in hyprland xdg-desktop-portal-hyprland qt6-wayland qt6-5compat qt6-svg firefox wl-clipboard cliphist playerctl brightnessctl pamixer polkit-gnome seatd greetd grim slurp foot; do
+echo "[customize_airootfs] Verifying Phase 3A Ecosystem (Wayfire + Quickshell + Gecko + greetd):"
+for pkg in wayfire xdg-desktop-portal-wlr wlopm wlr-randr qt6-wayland qt6-5compat qt6-svg firefox wl-clipboard cliphist playerctl brightnessctl pamixer polkit-gnome seatd greetd grim slurp foot; do
   pacman -Q "${pkg}"
 done
 if ! (pacman -Q quickshell >/dev/null 2>&1 || pacman -Q quickshell-git >/dev/null 2>&1); then
@@ -168,24 +169,27 @@ if pacman -Q chromium >/dev/null 2>&1; then
   exit 1
 fi
 
-if command -v luac >/dev/null 2>&1; then
-  luac -p /etc/boru-os/hypr/hyprland.lua
-  echo "[customize_airootfs] hyprland.lua syntax check OK"
-fi
-
 for req_file in \
-  /etc/boru-os/hypr/hyprland.conf \
-  /etc/boru-os/hypr/hyprland.lua \
+  /etc/boru-os/wayfire/wayfire.ini \
+  /etc/boru-os/wayfire/idle.conf \
   /etc/boru-os/gecko-app/user.js \
   /etc/boru-os/gecko-app/chrome/userChrome.css \
   /etc/boru-os/quickshell/shell.qml \
   /etc/boru-os/quickshell/ShellControl.qml \
+  /etc/boru-os/quickshell/WayfireBridge.qml \
+  /etc/boru-os/quickshell/BoruLock.qml \
   /etc/boru-os/quickshell/TopBar.qml \
   /etc/boru-os/quickshell/LeftPanel.qml \
   /etc/boru-os/quickshell/FastTerminal.qml \
   /etc/boru-os/quickshell/BoruDrop.qml \
+  /etc/bash_completion.d/boru \
   /etc/greetd/config.toml \
+  /usr/lib/boru-os/boru_cli.py \
+  /usr/share/wayland-sessions/boru-wayfire.desktop \
   /usr/local/bin/boru-session \
+  /usr/local/bin/boru-wf-ipc \
+  /usr/local/bin/boru-lock \
+  /usr/local/bin/boru-idle \
   /usr/local/bin/boru-web \
   /usr/local/bin/boru-theme \
   /usr/local/bin/boru-shot \
@@ -247,9 +251,11 @@ for req_3c1 in \
   fi
 done
 
-# Compile-check boru_ui and all Phase 3C-1 Python tools inside target rootfs
+# Compile-check boru_ui, boru_cli, boru-wf-ipc and all Phase 3C-1 Python tools inside target rootfs
 python3 -m py_compile \
+  /usr/lib/boru-os/boru_cli.py \
   /usr/lib/boru-os/boru_ui/*.py \
+  /usr/local/bin/boru-wf-ipc \
   /usr/local/bin/boru-nabiz \
   /usr/local/bin/boru-netctl \
   /usr/local/bin/boru-case \
@@ -365,24 +371,28 @@ python3 -m py_compile \
   /usr/local/bin/boru-store \
   /usr/local/bin/boru-apps
 
-echo "[customize_airootfs] Verifying Phase 4 (BoruOS v1.0 — BörüYüz, BörüKur, BörüHoşgeldin, BörüKilit, 26 SVG Icons):"
-for pkg in hyprlock hypridle python-opencv v4l-utils parted dosfstools e2fsprogs arch-install-scripts; do
+echo "[customize_airootfs] Verifying Phase 4 (BoruOS v2.0 — BörüYüz, BörüKur, BörüHoşgeldin, BörüKilit, 26 SVG Icons):"
+for pkg in swayidle python-opencv v4l-utils parted dosfstools e2fsprogs arch-install-scripts; do
   pacman -Q "${pkg}"
 done
 
 for req_4 in \
   /etc/boru-os/release \
   /etc/boru-os/face.json \
-  /etc/boru-os/hypr/hyprlock.conf \
-  /etc/boru-os/hypr/hypridle.conf \
+  /etc/boru-os/wayfire/wayfire.ini \
+  /etc/boru-os/wayfire/idle.conf \
+  /etc/boru-os/quickshell/BoruLock.qml \
+  /etc/boru-os/quickshell/WayfireBridge.qml \
   /etc/boru-os/quickshell/NotificationStore.qml \
   /etc/boru-os/quickshell/NotificationPopup.qml \
   /etc/boru-os/quickshell/components/NotificationDrawer.qml \
-  /etc/pam.d/hyprlock \
+  /etc/pam.d/boru-lock \
   /etc/pam.d/greetd \
   /etc/pam.d/sudo \
   /etc/pam.d/polkit-1 \
   /usr/share/icons/BoruOS/index.theme \
+  /usr/local/bin/boru-lock \
+  /usr/local/bin/boru-idle \
   /usr/local/bin/boru-face \
   /usr/local/bin/boru-face-auth \
   /usr/local/bin/boru-kur \
@@ -462,5 +472,5 @@ if command -v mkinitcpio >/dev/null 2>&1; then
 fi
 
 # 10. Record Boru OS release identifier
-printf 'BoruOS v1.0 (%s)\n' "$(date +%Y.%m.%d)" > /etc/boru-release
+printf 'BoruOS v2.0 (%s)\n' "$(date +%Y.%m.%d)" > /etc/boru-release
 

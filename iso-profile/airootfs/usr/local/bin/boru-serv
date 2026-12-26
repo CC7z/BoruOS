@@ -175,6 +175,7 @@ def launch_gui() -> int:
         make_empty_state,
         make_heading,
         make_kv_row,
+        make_v2_shell_layout,
     )
     from boru_ui.window import BoruApplication, BoruWindow  # noqa: E402
 
@@ -191,39 +192,28 @@ def launch_gui() -> int:
             self.connect("close-request", self._on_close)
 
         def _build_ui(self) -> None:
-            root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
-
-            nav = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-            nav.add_css_class("boru-toolbar")
-            self.tab_btns: dict[str, Gtk.Button] = {}
-            for k, lbl in (
-                ("nodes", "BörüNode Sunucuları"),
-                ("tunnel", "Yerel Port Tüneli"),
-                ("webhook", "Webhook & API Yakalayıcı"),
-            ):
-                b = make_button(lbl, "default", lambda _b, key=k: self._switch(key))
-                b.add_css_class("boru-tab")
-                self.tab_btns[k] = b
-                nav.append(b)
-            root.append(nav)
-
-            self.stack = Gtk.Stack()
-            self.stack.set_vexpand(True)
+            shell, stack, nav_btns, set_active = make_v2_shell_layout(
+                nav_items=[
+                    ("nodes", "BörüNode Sunucuları"),
+                    ("tunnel", "Yerel Port Tüneli"),
+                    ("webhook", "Webhook & API"),
+                ],
+                on_select=lambda k: self._switch(k),
+                sidebar_title="BörüServ",
+                sidebar_subtitle="Sunucu • Tünel • API",
+            )
+            self.stack = stack
+            self.tab_btns = nav_btns
+            self._set_nav_active = set_active
             self.stack.add_named(self._build_nodes_tab(), "nodes")
             self.stack.add_named(self._build_tunnel_tab(), "tunnel")
             self.stack.add_named(self._build_webhook_tab(), "webhook")
-            root.append(self.stack)
 
-            self.set_body(root)
+            self.set_body(shell)
             self._switch("nodes")
 
         def _switch(self, key: str) -> None:
-            self.stack.set_visible_child_name(key)
-            for k, b in self.tab_btns.items():
-                if k == key:
-                    b.add_css_class("boru-tab-active")
-                else:
-                    b.remove_css_class("boru-tab-active")
+            self._set_nav_active(key)
 
         def _build_nodes_tab(self) -> Gtk.Widget:
             box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)

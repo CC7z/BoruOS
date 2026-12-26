@@ -17,14 +17,17 @@ AIROOTFS = ROOT / "iso-profile" / "airootfs"
 BIN_DIR = AIROOTFS / "usr" / "local" / "bin"
 APPS_DIR = AIROOTFS / "usr" / "share" / "applications"
 PAM_DIR = AIROOTFS / "etc" / "pam.d"
-HYPR_DIR = AIROOTFS / "etc" / "boru-os" / "hypr"
+WAYFIRE_DIR = AIROOTFS / "etc" / "boru-os" / "wayfire"
 QS_DIR = AIROOTFS / "etc" / "boru-os" / "quickshell"
 ICONS_DIR = AIROOTFS / "usr" / "share" / "icons" / "BoruOS"
 ANDROID_DIR = ROOT / "android" / "boru-kopru-app"
 
 REQUIRED_PACKAGES = {
-    "hyprlock",
-    "hypridle",
+    "wayfire",
+    "xdg-desktop-portal-wlr",
+    "swayidle",
+    "wlopm",
+    "wlr-randr",
     "python-opencv",
     "v4l-utils",
     "parted",
@@ -133,7 +136,7 @@ def check_python_compile_and_cli() -> None:
             proc = subprocess.run([sys.executable, str(p), flag], capture_output=True, text=True, timeout=15, check=False)
             assert proc.returncode == 0, f"{exe} {flag} failed ({proc.returncode}): {proc.stdout}\n{proc.stderr}"
 
-    # Verify boru-kur --dry-run works safely without touching disks
+    # Verify boru-kur --dry-run works safely without touching disks and enforces v2.0 hardening
     dry = subprocess.run(
         [sys.executable, str(BIN_DIR / "boru-kur"), "--dry-run", "--mode", "dual-boot", "--user", "kaan", "--json"],
         capture_output=True,
@@ -142,6 +145,8 @@ def check_python_compile_and_cli() -> None:
         check=False,
     )
     assert dry.returncode == 0 and '"subvolumes"' in dry.stdout, f"boru-kur --dry-run failed: {dry.stderr}"
+    for hard_tok in ("%wheel ALL=(ALL:ALL) ALL", "wayfire.ini", "BoruOS v2.0"):
+        assert hard_tok in dry.stdout, f"Missing v2.0 hardening token '{hard_tok}' in boru-kur --dry-run output"
 
     apps_dir = ROOT / "apps"
     for rexe in RUST_EXES:
@@ -164,7 +169,8 @@ def check_pam_and_lock() -> None:
     face_cfg = AIROOTFS / "etc" / "boru-os" / "face.json"
     assert face_cfg.is_file(), "Missing /etc/boru-os/face.json"
 
-    for pam_name in ("hyprlock", "greetd", "sudo", "polkit-1"):
+    assert not (PAM_DIR / "hyprlock").exists(), "Legacy /etc/pam.d/hyprlock must be removed"
+    for pam_name in ("boru-lock", "greetd", "sudo", "polkit-1"):
         p = PAM_DIR / pam_name
         assert p.is_file(), f"Missing PAM config: {p}"
         txt = p.read_text(encoding="utf-8")
@@ -172,21 +178,49 @@ def check_pam_and_lock() -> None:
             f"Invalid BörüYüz PAM entry in {pam_name}"
         )
 
-    assert (HYPR_DIR / "hyprlock.conf").is_file(), "Missing hyprlock.conf"
-    assert (HYPR_DIR / "hypridle.conf").is_file(), "Missing hypridle.conf"
-    hl_lock = (HYPR_DIR / "hyprlock.conf").read_text(encoding="utf-8")
-    assert "outline_thickness = 0" in hl_lock and "shadow_passes = 0" in hl_lock
+    lock_qml = QS_DIR / "BoruLock.qml"
+    assert lock_qml.is_file(), "Missing BoruLock.qml"
+    lock_txt = lock_qml.read_text(encoding="utf-8")
+    for tok in ("WlSessionLock", "WlSessionLockSurface", "PamContext", '"boru-lock"', "Theme.sheetBg", "Theme.radiusSheet"):
+        assert tok in lock_txt, f"Missing '{tok}' in BoruLock.qml"
 
-    for hname in ("hyprland.conf", "hyprland.lua"):
-        htxt = (HYPR_DIR / hname).read_text(encoding="utf-8")
-        assert "hyprlock" in htxt and "hypridle" in htxt and "boru-hosgeldin --if-first-boot" in htxt, (
-            f"Missing lock/idle/hosgeldin wiring in {hname}"
-        )
+    idle_conf = WAYFIRE_DIR / "idle.conf"
+    assert idle_conf.is_file(), "Missing wayfire/idle.conf"
+    idle_txt = idle_conf.read_text(encoding="utf-8")
+    assert "boru-lock" in idle_txt and "wlopm" in idle_txt, "wayfire/idle.conf must reference boru-lock and wlopm"
 
-    if shutil.which("luac"):
-        proc = subprocess.run(["luac", "-p", str(HYPR_DIR / "hyprland.lua")], capture_output=True, text=True, timeout=10, check=False)
-        assert proc.returncode == 0, f"luac -p failed: {proc.stderr}"
-    print("[verify-4] BörüYüz PAM + BörüKilit (hyprlock/hypridle) + Hyprland OK")
+    for script_name in ("boru-lock", "boru-idle"):
+        sp = BIN_DIR / script_name
+        assert sp.is_file(), f"Missing {sp}"
+        proc = subprocess.run(["bash", str(sp), "--check"], capture_output=True, text=True, timeout=10, check=False)
+        assert proc.returncode == 0, f"{script_name} --check failed: {proc.stdout} {proc.stderr}"
+
+    wf_ini = (WAYFIRE_DIR / "wayfire.ini").read_text(encoding="utf-8")
+    for tok in ("boru-lock", "boru-idle", "boru-hosgeldin --if-first-boot"):
+        assert tok in wf_ini, f"Missing '{tok}' wiring in wayfire.ini"
+
+    # Assert zero Hyprland remnants
+    banned_rx = re.compile(r"\b(hyprland|hyprctl|hypridle)\b", re.IGNORECASE)
+    for p in sorted((ROOT / "iso-profile").rglob("*")):
+        if not p.is_file() or "__pycache__" in p.parts or p.suffix in (".png", ".apk", ".ogg", ".pyc"):
+            continue
+        txt = p.read_text(encoding="utf-8", errors="ignore")
+        m = banned_rx.search(txt)
+        assert m is None, f"Legacy Hyprland reference '{m.group(0)}' found in {p.relative_to(ROOT)}"
+
+    hl_rx = re.compile(r"\bhyprlock\b", re.IGNORECASE)
+    strict_targets = [
+        ROOT / "iso-profile" / "packages.x86_64",
+        AIROOTFS / "root" / "customize_airootfs.sh",
+        ROOT / ".github" / "workflows" / "build-iso.yml",
+        *[p for p in sorted((AIROOTFS / "etc").rglob("*")) if p.is_file()],
+    ]
+    for p in strict_targets:
+        txt = p.read_text(encoding="utf-8", errors="ignore")
+        m = hl_rx.search(txt)
+        assert m is None, f"Legacy hyprlock reference found in {p.relative_to(ROOT)}"
+
+    print("[verify-4] BörüYüz PAM + Custom BörüKilit (WlSessionLock + swayidle) + Wayfire (0 Hyprland remnants) OK")
 
 
 def check_borukopru_revision() -> None:
@@ -269,15 +303,24 @@ def check_svg_icons_and_desktops() -> None:
 
 def check_integration_and_release() -> None:
     rel_file = AIROOTFS / "etc" / "boru-os" / "release"
-    assert rel_file.is_file() and "BoruOS v1.0" in rel_file.read_text(encoding="utf-8"), "Missing /etc/boru-os/release BoruOS v1.0"
+    assert rel_file.is_file() and "BoruOS v2.0" in rel_file.read_text(encoding="utf-8"), "Missing /etc/boru-os/release BoruOS v2.0"
 
     prof_txt = (ROOT / "iso-profile" / "profiledef.sh").read_text(encoding="utf-8")
-    for name in ("boru-face", "boru-face-auth", "boru-kur", "boru-hosgeldin"):
+    for name in ("boru-face", "boru-face-auth", "boru-kur", "boru-hosgeldin", "boru-lock", "boru-idle", "boru-wf-ipc"):
         key = f'["/usr/local/bin/{name}"]="0:0:755"'
         assert key in prof_txt, f"Missing permission in profiledef.sh: {key}"
 
     cust_txt = (AIROOTFS / "root" / "customize_airootfs.sh").read_text(encoding="utf-8")
-    for tok in ("BoruOS v1.0", "/var/lib/boru-face", "/usr/share/icons/BoruOS", "/etc/pam.d/hyprlock", "/usr/local/bin/boru-kur", "/usr/local/bin/boru-hosgeldin"):
+    for tok in (
+        "BoruOS v2.0",
+        "/var/lib/boru-face",
+        "/usr/share/icons/BoruOS",
+        "/etc/pam.d/boru-lock",
+        "/etc/boru-os/quickshell/BoruLock.qml",
+        "/etc/boru-os/wayfire/wayfire.ini",
+        "/usr/local/bin/boru-kur",
+        "/usr/local/bin/boru-hosgeldin",
+    ):
         assert tok in cust_txt, f"Missing '{tok}' in customize_airootfs.sh"
 
     for bf in (ROOT / "iso-profile" / "profiledef.sh", AIROOTFS / "root" / "customize_airootfs.sh", BIN_DIR / "boru-theme"):
@@ -285,23 +328,22 @@ def check_integration_and_release() -> None:
         assert proc.returncode == 0, f"bash -n failed on {bf}: {proc.stderr}"
 
     wf_txt = (ROOT / ".github" / "workflows" / "build-iso.yml").read_text(encoding="utf-8")
-    assert "verify-all.py" in wf_txt and "hyprlock" in wf_txt and "python-opencv" in wf_txt
-    print("[verify-4] BoruOS v1.0 release, profiledef.sh, customize_airootfs.sh & build-iso.yml OK")
+    for ci_tok in ("verify-all.py", "--require-rust-tests", "wayfire", "swayidle", "BORU_KEYSTORE_BASE64", "python-opencv"):
+        assert ci_tok in wf_txt, f"Missing '{ci_tok}' in .github/workflows/build-iso.yml"
+    print("[verify-4] BoruOS v2.0 release, profiledef.sh, customize_airootfs.sh & build-iso.yml OK")
 
 
 def check_anti_patterns() -> None:
     scan_targets = [
-        *[BIN_DIR / name for name in PYTHON_EXES],
+        *[BIN_DIR / name for name in [*PYTHON_EXES, "boru-lock", "boru-idle"]],
         *sorted((ROOT / "apps" / "boru-ayar" / "src").glob("*.rs")),
         *sorted((ROOT / "apps" / "boru-ayar" / "c").glob("*.c")),
         *sorted((ROOT / "apps" / "boru-ayar" / "c").glob("*.h")),
         *[APPS_DIR / df.name for df in sorted(APPS_DIR.glob("boru-*.desktop"))],
-        *[PAM_DIR / n for n in ("hyprlock", "greetd", "sudo", "polkit-1")],
-        HYPR_DIR / "hyprlock.conf",
-        HYPR_DIR / "hypridle.conf",
-        HYPR_DIR / "hyprland.conf",
-        HYPR_DIR / "hyprland.lua",
-        *[QS_DIR / q for q in ("NotificationStore.qml", "NotificationPopup.qml", "components/NotificationDrawer.qml", "TopBar.qml", "shell.qml")],
+        *[PAM_DIR / n for n in ("boru-lock", "greetd", "sudo", "polkit-1")],
+        WAYFIRE_DIR / "wayfire.ini",
+        WAYFIRE_DIR / "idle.conf",
+        *[QS_DIR / q for q in ("BoruLock.qml", "WayfireBridge.qml", "NotificationStore.qml", "NotificationPopup.qml", "components/NotificationDrawer.qml", "TopBar.qml", "shell.qml")],
         *[ICONS_DIR / "scalable" / "apps" / s for s in REQUIRED_26_SVGS],
         ANDROID_DIR / "app/src/main/java/com/boruos/kopru/ClipboardSyncService.kt",
         ANDROID_DIR / "app/src/main/java/com/boruos/kopru/KopruClient.kt",
@@ -328,7 +370,7 @@ def main() -> int:
     check_svg_icons_and_desktops()
     check_integration_and_release()
     check_anti_patterns()
-    print("[verify-4] ALL PHASE 4 (BoruOS v1.0) CHECKS PASSED!")
+    print("[verify-4] ALL PHASE 4 (BoruOS v2.0) CHECKS PASSED!")
     return 0
 
 

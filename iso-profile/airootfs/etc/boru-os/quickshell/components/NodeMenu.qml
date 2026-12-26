@@ -38,10 +38,9 @@ PopupWindow {
 
     Rectangle {
         anchors.fill: parent
-        color: Theme.canvas
+        color: Theme.sheetBg
         border.width: 0
-        border.color: Theme.border
-        radius: 4
+        radius: Theme.radiusSheet
 
         ColumnLayout {
             id: mainCol
@@ -100,8 +99,7 @@ PopupWindow {
                     Layout.preferredHeight: 36
                     color: Theme.surface
                     border.width: 0
-                    border.color: Theme.border
-                    radius: 3
+                    radius: Theme.radiusRow
 
                     RowLayout {
                         anchors.fill: parent
@@ -130,10 +128,9 @@ PopupWindow {
                         Rectangle {
                             width: 56
                             height: 22
-                            radius: 2
+                            radius: 8
                             color: refreshMa.containsMouse ? Theme.surfaceSubtle : Theme.canvas
                             border.width: 0
-                            border.color: Theme.border
 
                             Text {
                                 anchors.centerIn: parent
@@ -162,8 +159,7 @@ PopupWindow {
                     Layout.preferredHeight: nErrTxt.implicitHeight + 12
                     color: Theme.surface
                     border.width: 0
-                    border.color: Theme.danger
-                    radius: 3
+                    radius: Theme.radiusRow
 
                     Text {
                         id: nErrTxt
@@ -184,8 +180,7 @@ PopupWindow {
                     Layout.preferredHeight: 92
                     color: Theme.surface
                     border.width: 0
-                    border.color: Theme.border
-                    radius: 3
+                    radius: Theme.radiusRow
 
                     ColumnLayout {
                         anchors.fill: parent
@@ -214,8 +209,7 @@ PopupWindow {
                             Layout.preferredHeight: 24
                             color: termMa.containsMouse ? Theme.surfaceSubtle : Theme.canvas
                             border.width: 0
-                            border.color: Theme.border
-                            radius: 2
+                            radius: 8
 
                             Text {
                                 anchors.centerIn: parent
@@ -233,7 +227,7 @@ PopupWindow {
                                 cursorShape: Qt.PointingHandCursor
                                 onClicked: {
                                     root.visible = false;
-                                    HyprBridge.launchDetached(["foot", "-e", "sh", "-c", "boru-node status; exec bash"]);
+                                    WayfireBridge.launchDetached(["foot", "-e", "sh", "-c", "boru-node status; exec bash"]);
                                 }
                             }
                         }
@@ -267,8 +261,7 @@ PopupWindow {
                                 Layout.preferredHeight: 46
                                 color: Theme.surface
                                 border.width: 0
-                                border.color: isRunning ? Theme.ok : Theme.border
-                                radius: 3
+                                radius: Theme.radiusRow
 
                                 RowLayout {
                                     anchors.fill: parent
@@ -279,7 +272,7 @@ PopupWindow {
                                     Rectangle {
                                         width: 7
                                         height: 7
-                                        radius: 4
+                                        radius: Theme.radiusCard
                                         color: isRunning ? Theme.ok : Theme.textSecondary
                                     }
 
@@ -310,12 +303,11 @@ PopupWindow {
                                     Rectangle {
                                         width: 66
                                         height: 26
-                                        radius: 3
+                                        radius: Theme.radiusRow
                                         color: actionMa.containsMouse
                                             ? (isRunning ? Theme.danger : Theme.ok)
                                             : Theme.canvas
                                         border.width: 0
-                                        border.color: isRunning ? Theme.danger : Theme.ok
                                         scale: actionMa.pressed ? 0.94 : 1.0
 
                                         Behavior on scale {

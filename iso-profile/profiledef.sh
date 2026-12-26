@@ -77,6 +77,9 @@ file_permissions=(
   ["/usr/local/bin/boru-face-auth"]="0:0:755"
   ["/usr/local/bin/boru-kur"]="0:0:755"
   ["/usr/local/bin/boru-hosgeldin"]="0:0:755"
+  ["/usr/local/bin/boru-wf-ipc"]="0:0:755"
+  ["/usr/local/bin/boru-lock"]="0:0:755"
+  ["/usr/local/bin/boru-idle"]="0:0:755"
   ["/usr/local/bin/ryzenadj"]="0:0:755"
   ["/opt/microsoft/powershell/7/pwsh"]="0:0:755"
 )

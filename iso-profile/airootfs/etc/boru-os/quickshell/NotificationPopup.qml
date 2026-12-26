@@ -45,8 +45,8 @@ PanelWindow {
                 required property var modelData
                 Layout.fillWidth: true
                 Layout.preferredHeight: innerCol.implicitHeight + 2
-                radius: 4
-                color: Theme.surface
+                radius: Theme.radiusCard
+                color: Theme.sheetBg
                 border.width: 0
 
                 ColumnLayout {
@@ -59,7 +59,7 @@ PanelWindow {
                     Rectangle {
                         Layout.fillWidth: true
                         Layout.preferredHeight: Theme.titleBarHeight
-                        color: Theme.surfaceSubtle
+                        color: "transparent"
 
                         RowLayout {
                             anchors.fill: parent
@@ -70,7 +70,7 @@ PanelWindow {
                             Rectangle {
                                 width: 6
                                 height: 6
-                                radius: 3
+                                radius: Theme.radiusRow
                                 color: modelData.urgency >= 2 ? Theme.ctrlClose : Theme.ctrlMin
                             }
 

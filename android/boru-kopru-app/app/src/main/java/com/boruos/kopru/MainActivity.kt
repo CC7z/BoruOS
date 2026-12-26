@@ -630,7 +630,7 @@ class MainActivity : AppCompatActivity(), KopruClient.Listener {
         tabBar.setBackgroundColor(palette.canvas)
 
         for (c in themedCards) {
-            c.background = ThemePalette.makeFlatBox(this, palette.surface, 10)
+            c.background = ThemePalette.makeFlatBox(this, palette.surface, 16)
         }
         for (h in themedHeaders) {
             h.setTextColor(palette.muted)

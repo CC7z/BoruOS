@@ -266,37 +266,33 @@ def launch_gui() -> int:
             GLib.timeout_add(1500, self._tick)
 
         def _build_ui(self) -> None:
-            root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+            from boru_ui.widgets import make_v2_shell_layout
 
-            nav = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-            nav.add_css_class("boru-toolbar")
-            self.tab_btns: dict[str, Gtk.Button] = {}
-            for key, label in (
-                ("overview", "Genel Bakış"),
-                ("procs", "Süreçler"),
-                ("xray", "Ağ & Port Röntgeni"),
-                ("lan", "Yerel Ağ Kontrolü (SU)"),
-            ):
-                b = make_button(label, "default", lambda _b, k=key: self.switch_tab(k))
-                b.add_css_class("boru-tab")
-                self.tab_btns[key] = b
-                nav.append(b)
-            sp = Gtk.Box()
-            sp.set_hexpand(True)
-            nav.append(sp)
-            nav.append(make_button("Yenile", "primary", lambda _b: self._tick()))
-            root.append(nav)
+            footer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+            footer.append(make_button("Yenile", "primary", lambda _b: self._tick()))
 
-            self.stack = Gtk.Stack()
-            self.stack.set_vexpand(True)
+            shell, stack, nav_btns, set_active = make_v2_shell_layout(
+                nav_items=[
+                    ("overview", "Genel Bakış"),
+                    ("procs", "Süreçler"),
+                    ("xray", "Ağ & Port Röntgeni"),
+                    ("lan", "Yerel Ağ Kontrolü"),
+                ],
+                on_select=lambda k: self.switch_tab(k),
+                sidebar_title="Sistem Nabız",
+                sidebar_subtitle="Telemetri & Ağ",
+                sidebar_footer=footer,
+            )
+            self.stack = stack
+            self.tab_btns = nav_btns
+            self._set_nav_active = set_active
 
             self.stack.add_named(self._build_overview_tab(), "overview")
             self.stack.add_named(self._build_procs_tab(), "procs")
             self.stack.add_named(self._build_xray_tab(), "xray")
             self.stack.add_named(self._build_lan_tab(), "lan")
-            root.append(self.stack)
 
-            self.set_body(root)
+            self.set_body(shell)
 
             sb = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
             self.sb_lbl = Gtk.Label(label="Telemetri aktif")
@@ -449,12 +445,7 @@ def launch_gui() -> int:
 
         def switch_tab(self, key: str) -> None:
             self.active_tab = key
-            self.stack.set_visible_child_name(key)
-            for k, b in self.tab_btns.items():
-                if k == key:
-                    b.add_css_class("boru-tab-active")
-                else:
-                    b.remove_css_class("boru-tab-active")
+            self._set_nav_active(key)
             if key == "procs":
                 self._refresh_procs()
             elif key == "xray":

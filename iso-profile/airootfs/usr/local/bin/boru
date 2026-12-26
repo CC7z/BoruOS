@@ -1,23 +1,22 @@
 #!/usr/bin/env bash
-# boru / börü - Börü OS Merkezi Kabuk Sarmalayıcısı (`börü win` / `boru win`)
+# boru / börü - Börü OS v2.0 Merkezi Komut Satırı Sarmalayıcısı
 
 set -euo pipefail
 
-usage() {
-  cat <<'EOF'
-Kullanım:
-  börü win [pwsh|cmd|env|build|paths|prefixes|status|run|install|inspect|mount-windows] [argümanlar...]
-  boru win ...
-
-Açıklama:
-  Mevcut terminal oturumunda Sanal C:\ ortamıyla Windows PowerShell (pwsh) veya
-  cmd.exe oturumuna geçer, ya da doğrudan BörüWin komutlarını çalıştırır.
-EOF
+resolve_cli_py() {
+  local script_dir
+  script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+  if [[ -f "${script_dir}/../../lib/boru-os/boru_cli.py" ]]; then
+    printf '%s\n' "${script_dir}/../../lib/boru-os/boru_cli.py"
+  else
+    printf '%s\n' "/usr/lib/boru-os/boru_cli.py"
+  fi
 }
 
+CLI_PY="$(resolve_cli_py)"
+
 if [[ $# -eq 0 ]]; then
-  usage
-  exit 0
+  exec python3 "${CLI_PY}" help
 fi
 
 sub="${1:-}"
@@ -25,10 +24,10 @@ shift || true
 
 case "${sub}" in
   -h|--help|help)
-    usage
-    exit 0
+    exec python3 "${CLI_PY}" help "$@"
     ;;
   --check)
+    python3 "${CLI_PY}" --check
     echo "[boru] wrapper check OK"
     exit 0
     ;;
@@ -87,7 +86,6 @@ EOF
     exec boru-dropd "$@"
     ;;
   *)
-    echo "[boru] Bilinmeyen alt komut: '${sub}'. Yardım için: boru --help" >&2
-    exit 2
+    exec python3 "${CLI_PY}" "${sub}" "$@"
     ;;
 esac

@@ -329,7 +329,7 @@ def _collect_curated_dirs() -> list[dict[str, str]]:
         home,
         Path("/etc/boru-os"),
         Path("/etc/boru-os/quickshell"),
-        Path("/etc/boru-os/hypr"),
+        Path("/etc/boru-os/wayfire"),
         Path("/opt/artcraft"),
         Path("/srv/boru-shared"),
     ):

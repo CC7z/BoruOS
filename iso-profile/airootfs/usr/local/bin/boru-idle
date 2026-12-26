@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+# boru-idle - Börü OS Wayfire boşta kalma & ekran kapatma yöneticisi (swayidle + wlopm)
+
+set -euo pipefail
+
+IDLE_CONF="${BORU_IDLE_CONFIG:-/etc/boru-os/wayfire/idle.conf}"
+
+case "${1:-}" in
+  --check)
+    echo "[boru-idle] self-check OK"
+    exit 0
+    ;;
+  --help|-h|help)
+    cat <<'EOF'
+Kullanım: boru-idle [--check|--help]
+  swayidle üzerinden karartma (150s), BörüKilit (300s), DPMS kapatma (360s) ve uyku (900s) yönetir.
+  ${XDG_RUNTIME_DIR}/boru-inhibit-idle dosyası varsa (boru gamer / boru yayin) adımlar atlanır.
+EOF
+    exit 0
+    ;;
+esac
+
+if ! command -v swayidle >/dev/null 2>&1; then
+  echo "[boru-idle] swayidle bulunamadı." >&2
+  exit 1
+fi
+
+if [[ -f "${IDLE_CONF}" ]]; then
+  exec swayidle -w -C "${IDLE_CONF}"
+fi
+
+RT="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+exec swayidle -w \
+  timeout 150 "test -e '${RT}/boru-inhibit-idle' || brightnessctl -s set 25% || true" resume 'brightnessctl -r || true' \
+  timeout 300 "test -e '${RT}/boru-inhibit-idle' || boru-lock" \
+  timeout 360 "test -e '${RT}/boru-inhibit-idle' || wlopm --off '*'" resume "wlopm --on '*'" \
+  timeout 900 "test -e '${RT}/boru-inhibit-idle' || systemctl suspend" \
+  before-sleep 'boru-lock' \
+  lock 'boru-lock' \
+  after-resume "wlopm --on '*'"

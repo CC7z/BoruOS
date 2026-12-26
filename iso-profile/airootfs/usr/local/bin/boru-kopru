@@ -86,43 +86,35 @@ def launch_gui(pair_uri: str | None = None) -> int:
                 self.show_toast(f"Eşleştirme URI: {init_pair}", "info")
 
         def _build_ui(self) -> None:
-            root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+            from boru_ui.widgets import make_v2_shell_layout
 
-            nav = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-            nav.add_css_class("boru-toolbar")
-            self.tab_btns: dict[str, Gtk.Button] = {}
-            for k, lbl in (
-                ("pair", "Eşleştirme & APK Kurulumu"),
-                ("sync", "Ortak Pano & Aktarım Arşivi"),
-                ("draw", "Canlı Ekran Çizimi & Kaydırma"),
-            ):
-                b = make_button(lbl, "default", lambda _b, key=k: self._switch(key))
-                b.add_css_class("boru-tab")
-                self.tab_btns[k] = b
-                nav.append(b)
-            sp = Gtk.Box()
-            sp.set_hexpand(True)
-            nav.append(sp)
-            nav.append(make_button("Servisi Başlat (boru-koprud)", "ok", lambda _b: self._start_daemon()))
-            root.append(nav)
+            footer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+            footer.append(make_button("Servisi Başlat", "ok", lambda _b: self._start_daemon()))
 
-            self.stack = Gtk.Stack()
-            self.stack.set_vexpand(True)
+            shell, stack, nav_btns, set_active = make_v2_shell_layout(
+                nav_items=[
+                    ("pair", "Eşleştirme & APK"),
+                    ("sync", "Ortak Pano & Arşiv"),
+                    ("draw", "Canlı Çizim & Kaydırma"),
+                ],
+                on_select=lambda k: self._switch(k),
+                sidebar_title="BörüKöprü",
+                sidebar_subtitle="Android v2.0 Köprü",
+                sidebar_footer=footer,
+                sidebar_width=216,
+            )
+            self.stack = stack
+            self.tab_btns = nav_btns
+            self._set_nav_active = set_active
             self.stack.add_named(self._build_pair_tab(), "pair")
             self.stack.add_named(self._build_sync_tab(), "sync")
             self.stack.add_named(self._build_draw_tab(), "draw")
-            root.append(self.stack)
 
-            self.set_body(root)
+            self.set_body(shell)
             self._switch("pair")
 
         def _switch(self, key: str) -> None:
-            self.stack.set_visible_child_name(key)
-            for k, b in self.tab_btns.items():
-                if k == key:
-                    b.add_css_class("boru-tab-active")
-                else:
-                    b.remove_css_class("boru-tab-active")
+            self._set_nav_active(key)
 
         def _build_pair_tab(self) -> Gtk.Widget:
             box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)

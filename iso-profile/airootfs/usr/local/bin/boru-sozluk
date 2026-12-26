@@ -115,7 +115,7 @@ def launch_gui(initial_text: str, popup: bool = False) -> int:
 
     gi.require_version("Gtk", "4.0")
     from gi.repository import Gdk, GLib, Gtk  # type: ignore
-    from boru_ui.widgets import clear_container, make_badge, make_button, make_card, make_kv_row  # noqa: E402
+    from boru_ui.widgets import make_floating_sheet, clear_container, make_badge, make_button, make_card, make_kv_row  # noqa: E402
     from boru_ui.window import BoruApplication, BoruWindow  # noqa: E402
 
     core_dict = load_core_dict()
@@ -167,7 +167,7 @@ def launch_gui(initial_text: str, popup: bool = False) -> int:
             self.dict_box.append(sc)
             box.append(dcard)
 
-            self.set_body(box)
+            self.set_body(make_floating_sheet(box, padding=14))
 
         def _on_key(self, _c, keyval: int, _kc: int, _st: Gdk.ModifierType) -> bool:
             if keyval == Gdk.KEY_Escape:

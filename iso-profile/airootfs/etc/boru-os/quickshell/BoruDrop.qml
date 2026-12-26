@@ -1,7 +1,6 @@
 import QtQuick
 import QtQuick.Layouts
 import Quickshell
-import Quickshell.Hyprland
 import Quickshell.Io
 import Quickshell.Wayland
 import "."
@@ -19,9 +18,8 @@ Scope {
         if (ShellControl.dropScreenName.length > 0) {
             return root.modelData && root.modelData.name === ShellControl.dropScreenName;
         }
-        const mon = root.modelData ? Hyprland.monitorFor(root.modelData) : null;
-        if (mon && mon.activeWorkspace && Hyprland.focusedWorkspace) {
-            return mon.activeWorkspace.id === Hyprland.focusedWorkspace.id;
+        if (root.modelData) {
+            return WayfireBridge.isFocusedScreen(root.modelData);
         }
         return Quickshell.screens.length > 0 && root.modelData === Quickshell.screens[0];
     }
@@ -162,7 +160,7 @@ Scope {
 
         implicitWidth: 8
         implicitHeight: 8
-        visible: !root.isTargetScreen && !HyprBridge.isScreenFullscreen(root.modelData)
+        visible: !root.isTargetScreen && !WayfireBridge.isScreenFullscreen(root.modelData)
         exclusionMode: ExclusionMode.Ignore
         color: "transparent"
 
@@ -250,10 +248,9 @@ Scope {
         Rectangle {
             id: drawerSurface
             anchors.fill: parent
-            radius: 4
-            color: Theme.surface
+            radius: Theme.radiusSheet
+            color: Theme.shellBg
             border.width: 0
-            border.color: Theme.border
             clip: true
             focus: true
 
@@ -321,10 +318,9 @@ Scope {
                         Rectangle {
                             implicitWidth: countBadge.implicitWidth + 10
                             implicitHeight: 14
-                            radius: 2
+                            radius: 8
                             color: Theme.canvas
                             border.width: 0
-                            border.color: Theme.border
 
                             Text {
                                 id: countBadge
@@ -399,10 +395,9 @@ Scope {
 
                                 implicitWidth: filterLbl.implicitWidth + 12
                                 implicitHeight: 22
-                                radius: 3
+                                radius: Theme.radiusRow
                                 color: isCurrent ? Theme.accent : (fMa.containsMouse ? Theme.surfaceSubtle : Theme.canvas)
                                 border.width: 0
-                                border.color: isCurrent ? Theme.accent : Theme.border
 
                                 Text {
                                     id: filterLbl
@@ -429,10 +424,9 @@ Scope {
                         Rectangle {
                             implicitWidth: clearLbl.implicitWidth + 10
                             implicitHeight: 22
-                            radius: 3
+                            radius: Theme.radiusRow
                             color: clrMa.containsMouse ? Theme.danger : Theme.canvas
                             border.width: 0
-                            border.color: clrMa.containsMouse ? Theme.danger : Theme.border
 
                             Text {
                                 id: clearLbl
@@ -484,10 +478,9 @@ Scope {
 
                     Rectangle {
                         anchors.fill: parent
-                        radius: 3
+                        radius: Theme.radiusRow
                         color: inboundDrop.containsDrag ? Theme.surfaceSubtle : Theme.canvas
                         border.width: 0
-                        border.color: inboundDrop.containsDrag ? Theme.accent : Theme.border
 
                         Text {
                             anchors.centerIn: parent
@@ -512,10 +505,9 @@ Scope {
                     Layout.leftMargin: 8
                     Layout.rightMargin: 8
                     Layout.preferredHeight: 26
-                    radius: 3
+                    radius: Theme.radiusRow
                     color: Theme.surfaceSubtle
                     border.width: 0
-                    border.color: Theme.danger
 
                     Text {
                         anchors.centerIn: parent
@@ -549,10 +541,9 @@ Scope {
 
                             width: shelfList.width
                             height: cardCol.implicitHeight + 14
-                            radius: 4
+                            radius: Theme.radiusCard
                             color: cardArea.containsMouse ? Theme.surfaceSubtle : Theme.canvas
                             border.width: 0
-                            border.color: layerCard.modelData.pinned
                                 ? Theme.accent
                                 : (cardArea.containsMouse ? Theme.textSecondary : Theme.border)
 
@@ -617,7 +608,7 @@ Scope {
                                     Rectangle {
                                         implicitWidth: kindBadgeTxt.implicitWidth + 8
                                         implicitHeight: 16
-                                        radius: 2
+                                        radius: 8
                                         color: {
                                             const k = layerCard.modelData.kind;
                                             if (k === "color") return Theme.accent;
@@ -626,7 +617,6 @@ Scope {
                                             return Theme.surfaceSubtle;
                                         }
                                         border.width: 0
-                                        border.color: Theme.border
 
                                         Text {
                                             id: kindBadgeTxt
@@ -671,10 +661,9 @@ Scope {
                                     Rectangle {
                                         implicitWidth: pinLbl.implicitWidth + 8
                                         implicitHeight: 16
-                                        radius: 2
+                                        radius: 8
                                         color: layerCard.modelData.pinned ? Theme.accent : (pinMa.containsMouse ? Theme.surfaceSubtle : Theme.surface)
                                         border.width: 0
-                                        border.color: layerCard.modelData.pinned ? Theme.accent : Theme.border
 
                                         Text {
                                             id: pinLbl
@@ -702,10 +691,9 @@ Scope {
                                     Rectangle {
                                         implicitWidth: 16
                                         implicitHeight: 16
-                                        radius: 2
+                                        radius: 8
                                         color: delMa.containsMouse ? Theme.danger : Theme.surface
                                         border.width: 0
-                                        border.color: delMa.containsMouse ? Theme.danger : Theme.border
 
                                         Text {
                                             anchors.centerIn: parent
@@ -738,10 +726,9 @@ Scope {
                                     Rectangle {
                                         width: 30
                                         height: 30
-                                        radius: 3
+                                        radius: Theme.radiusRow
                                         color: layerCard.modelData.color_hex || Theme.accent
                                         border.width: 0
-                                        border.color: Theme.border
                                     }
 
                                     ColumnLayout {
@@ -778,10 +765,9 @@ Scope {
                                     Rectangle {
                                         width: 58
                                         height: 40
-                                        radius: 3
+                                        radius: Theme.radiusRow
                                         color: Theme.surfaceSubtle
                                         border.width: 0
-                                        border.color: Theme.border
                                         clip: true
 
                                         Image {

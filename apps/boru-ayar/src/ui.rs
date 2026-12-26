@@ -1159,10 +1159,16 @@ fn build_appearance_tab(ctx: &AppCtx) -> GtkBox {
     }
     wfin.append(&b_row);
 
-    let passes = ctx.wayfire_ini.borrow().get("blur", "kawase_passes").and_then(|v| v.parse::<f64>().ok()).unwrap_or(3.0);
+    let passes = {
+        let wf = ctx.wayfire_ini.borrow();
+        wf.get("blur", "kawase_iterations")
+            .or_else(|| wf.get("blur", "kawase_passes"))
+            .and_then(|v| v.parse::<f64>().ok())
+            .unwrap_or(3.0)
+    };
     let p_row = GtkBox::new(Orientation::Horizontal, 12);
     p_row.add_css_class("boru-ayar-row");
-    p_row.append(&Label::new(Some("Bulanıklık Geçişi (Passes)")));
+    p_row.append(&Label::new(Some("Bulanıklık Geçişi (Iterations)")));
     let p_sc = make_knobless_slider(1.0, 6.0, 1.0, passes);
     let p_lbl = Label::new(Some(&format!("{passes:.0}")));
     p_lbl.add_css_class("boru-mono");
@@ -1175,9 +1181,10 @@ fn build_appearance_tab(ctx: &AppCtx) -> GtkBox {
             let v = s.value().round() as i64;
             pl.set_label(&v.to_string());
             let mut ini = c.wayfire_ini.borrow_mut();
+            ini.set("blur", "kawase_iterations", &v.to_string());
             ini.set("blur", "kawase_passes", &v.to_string());
             let _ = ini.save_atomic();
-            let _ = wayfire::set_wayfire_option_live("blur", "kawase_passes", v.into());
+            let _ = wayfire::set_wayfire_option_live("blur", "kawase_iterations", v.into());
         });
     }
     wfin.append(&p_row);

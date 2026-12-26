@@ -35,8 +35,8 @@ def _load_kisad():
 
 
 TRIGGER_TYPES = [
-    ("hypr_window_open", "Pencere Açılınca (Hyprland)"),
-    ("hypr_window_close", "Pencere Kapanınca (Hyprland)"),
+    ("window_open", "Pencere Açılınca (Wayfire)"),
+    ("window_close", "Pencere Kapanınca (Wayfire)"),
     ("power_state", "Güç / Priz Değişince (boru-power)"),
     ("folder_watch", "Klasöre Dosya Düşünce"),
     ("network_device", "Ağ / Cihaz Değişince"),
@@ -48,7 +48,7 @@ ACTION_TYPES = [
     ("power_set", "Güç Profili (boru-power set)"),
     ("node_ctrl", "Sunucu Düğümü (boru-node)"),
     ("vault_run", "Hesap Kasası (boru-vault run)"),
-    ("hypr_dispatch", "Hyprland Pencere/Alan Makrosu"),
+    ("wayfire_ipc", "Wayfire IPC Makrosu"),
     ("borudrop_add", "BörüDrop Rafına Aktar"),
     ("shell_cmd", "Serbest Kabuk Komutu"),
     ("notify", "Sistem Bildirimi"),
@@ -87,22 +87,33 @@ def launch_gui() -> int:
             self._refresh_log()
 
         def _build_ui(self) -> None:
-            root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
-            root.set_margin_start(14)
-            root.set_margin_end(14)
-            root.set_margin_top(14)
-            root.set_margin_bottom(14)
+            from boru_ui.widgets import make_v2_shell_layout
 
-            top = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-            top.append(make_heading("Otomasyon Kuralları"))
-            sp = Gtk.Box()
-            sp.set_hexpand(True)
-            top.append(sp)
-            top.append(make_button("Servisi Başlat (boru-kisad)", "ok", lambda _b: self._start_daemon()))
-            top.append(make_button("Günlüğü Yenile", "default", lambda _b: self._refresh_log()))
-            root.append(top)
+            footer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+            footer.append(make_button("Servisi Başlat", "ok", lambda _b: self._start_daemon()))
+            footer.append(make_button("Günlüğü Yenile", "default", lambda _b: self._refresh_log()))
 
-            # New Rule Builder
+            shell, stack, nav_btns, set_active = make_v2_shell_layout(
+                nav_items=[
+                    ("rules", "Otomasyon Kuralları"),
+                    ("log", "Çalışma Günlüğü"),
+                ],
+                sidebar_title="BörüKısa",
+                sidebar_subtitle="Wayfire Otomasyon",
+                sidebar_footer=footer,
+                sidebar_width=210,
+            )
+            self.stack = stack
+            self.tab_btns = nav_btns
+
+            # Tab 1: Rules
+            p_rules = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+            p_rules.set_margin_start(18)
+            p_rules.set_margin_end(18)
+            p_rules.set_margin_top(16)
+            p_rules.set_margin_bottom(16)
+            p_rules.append(make_heading("Otomasyon Kuralları"))
+
             bcard, bin_box = make_card("Yeni Otomasyon Kuralı Oluştur", tight=True)
             g = Gtk.Grid()
             g.set_row_spacing(8)
@@ -138,20 +149,24 @@ def launch_gui() -> int:
             arow.set_halign(Gtk.Align.END)
             arow.append(make_button("Kural Ekle", "primary", lambda _b: self._add_rule()))
             bin_box.append(arow)
-            root.append(bcard)
-
-            split = Gtk.Paned(orientation=Gtk.Orientation.HORIZONTAL)
-            split.set_vexpand(True)
-            split.set_position(720)
+            p_rules.append(bcard)
 
             sc_rules = Gtk.ScrolledWindow()
             sc_rules.set_vexpand(True)
             self.rules_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
             sc_rules.set_child(self.rules_box)
-            split.set_start_child(sc_rules)
+            p_rules.append(sc_rules)
+            stack.add_named(p_rules, "rules")
 
-            log_card, log_in = make_card("Çalışma Günlüğü", tight=True)
-            log_card.set_margin_start(10)
+            # Tab 2: Event Log
+            p_log = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+            p_log.set_margin_start(18)
+            p_log.set_margin_end(18)
+            p_log.set_margin_top(16)
+            p_log.set_margin_bottom(16)
+            p_log.append(make_heading("Çalışma Günlüğü"))
+            log_card, log_in = make_card("Son Olay Kayıtları", tight=True)
+            log_card.set_vexpand(True)
             self.log_tv = Gtk.TextView()
             self.log_tv.set_editable(False)
             self.log_tv.set_monospace(True)
@@ -159,10 +174,11 @@ def launch_gui() -> int:
             sc_log.set_vexpand(True)
             sc_log.set_child(self.log_tv)
             log_in.append(sc_log)
-            split.set_end_child(log_card)
+            p_log.append(log_card)
+            stack.add_named(p_log, "log")
 
-            root.append(split)
-            self.set_body(root)
+            self.set_body(shell)
+            set_active("rules")
 
         def _add_rule(self) -> None:
             name = self.r_name.get_text().strip()

@@ -74,7 +74,7 @@ def run_self_check() -> int:
         bf.save_face_config(cfg, cfg_p)
 
         # Missing model -> must fail fast with 1 (fallback to password)
-        assert authenticate_pam("boru", "hyprlock", root=tdir, config_path=cfg_p) == 1
+        assert authenticate_pam("boru", "boru-lock", root=tdir, config_path=cfg_p) == 1
         # Disabled service -> must return 1 immediately
         bf.save_user_model("boru", [[0.1] * 288], root=tdir)
         assert authenticate_pam("boru", "sudo", root=tdir, config_path=cfg_p) == 1

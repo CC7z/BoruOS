@@ -1,0 +1,63 @@
+# Bash completion for Börü OS v2.0 `boru` and `börü` unified CLI
+
+_boru_completions() {
+  local cur prev sub
+  cur="${COMP_WORDS[COMP_CWORD]}"
+  prev="${COMP_WORDS[COMP_CWORD-1]}"
+  sub="${COMP_WORDS[1]:-}"
+
+  local top_cmds="sifre gizli gamer yayin hardstop doktor checkup kimlik kilit odak anlik kurtar pencere kasa dugum theme power win drop help"
+
+  if (( COMP_CWORD == 1 )); then
+    COMPREPLY=( $(compgen -W "${top_cmds}" -- "${cur}") )
+    return 0
+  fi
+
+  case "${sub}" in
+    gizli)
+      COMPREPLY=( $(compgen -W "ac kapat yenile durum --rotasyon --dry-run --json" -- "${cur}") )
+      ;;
+    gamer)
+      COMPREPLY=( $(compgen -W "ac kapat durum --dry-run --json" -- "${cur}") )
+      ;;
+    yayin)
+      COMPREPLY=( $(compgen -W "ac kapat durum --limit --dry-run --json" -- "${cur}") )
+      ;;
+    sifre)
+      COMPREPLY=( $(compgen -W "0 --liste --kilitle --ac --json" -- "${cur}") )
+      ;;
+    hardstop)
+      COMPREPLY=( $(compgen -W "--reboot --dry-run" -- "${cur}") )
+      ;;
+    doktor)
+      COMPREPLY=( $(compgen -W "--fix --json" -- "${cur}") )
+      ;;
+    checkup)
+      COMPREPLY=( $(compgen -W "--json" -- "${cur}") )
+      ;;
+    odak)
+      COMPREPLY=( $(compgen -W "15 25 45 60 kapat durum" -- "${cur}") )
+      ;;
+    kurtar)
+      COMPREPLY=( $(compgen -W "liste geri" -- "${cur}") )
+      ;;
+    pencere)
+      COMPREPLY=( $(compgen -W "liste expo scale alan blur ac kapat 1 2 3 4 5" -- "${cur}") )
+      ;;
+    theme)
+      COMPREPLY=( $(compgen -W "get set toggle status light dark --json" -- "${cur}") )
+      ;;
+    power)
+      COMPREPLY=( $(compgen -W "status set arm balanced turbo --json" -- "${cur}") )
+      ;;
+    win)
+      COMPREPLY=( $(compgen -W "pwsh cmd env build paths prefixes status run install inspect mount-windows help" -- "${cur}") )
+      ;;
+    *)
+      COMPREPLY=()
+      ;;
+  esac
+}
+
+complete -F _boru_completions boru
+complete -F _boru_completions börü

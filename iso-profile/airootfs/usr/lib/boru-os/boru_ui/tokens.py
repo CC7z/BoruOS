@@ -71,6 +71,21 @@ TYPOGRAPHY: dict[str, str] = {
     "mono_stack": "'JetBrains Mono', 'IBM Plex Mono', 'DejaVu Sans Mono', monospace",
 }
 
+SHELL_ALPHA: float = 0.82
+SHEET_ALPHA: float = 0.96
+
+RADII: dict[str, int] = {
+    "none": 0,
+    "xs": 6,
+    "sm": 8,
+    "md": 10,
+    "row": 12,
+    "card": 16,
+    "sheet": 20,
+    "window": 20,
+    "pill": 9999,
+}
+
 SPACING: dict[str, int] = {
     "tight": 4,
     "related": 10,
@@ -78,6 +93,17 @@ SPACING: dict[str, int] = {
     "section": 36,
     "viewport": 28,
 }
+
+
+def _hex_to_rgba(hex_color: str, alpha: float) -> str:
+    h = hex_color.strip().lstrip("#")
+    if len(h) == 6:
+        try:
+            r, g, b = int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16)
+            return f"rgba({r}, {g}, {b}, {alpha:.2f})"
+        except ValueError:
+            pass
+    return hex_color
 
 
 def load_design_tokens(tokens_path: Path | None = None) -> dict[str, Any]:
@@ -123,6 +149,8 @@ def get_palette(mode: str = "light", tokens_path: Path | None = None) -> dict[st
             entry = colors.get(token_key)
             if isinstance(entry, dict) and isinstance(entry.get("hex"), str):
                 palette[pal_key] = entry["hex"]
+    palette["shell_rgba"] = _hex_to_rgba(palette["canvas"], SHELL_ALPHA)
+    palette["sheet_rgba"] = _hex_to_rgba(palette["surface"], SHEET_ALPHA)
     return palette
 
 

@@ -20,10 +20,9 @@ PopupWindow {
 
     Rectangle {
         anchors.fill: parent
-        color: Theme.canvas
+        color: Theme.sheetBg
         border.width: 0
-        border.color: Theme.border
-        radius: 4
+        radius: Theme.radiusSheet
 
         ColumnLayout {
             id: mainCol
@@ -90,10 +89,9 @@ PopupWindow {
                         required property var modelData
                         Layout.fillWidth: true
                         Layout.preferredHeight: 32
-                        radius: 3
+                        radius: Theme.radiusRow
                         color: itemMa.containsMouse ? Theme.surfaceSubtle : Theme.surface
                         border.width: 0
-                        border.color: itemMa.containsMouse ? Theme.textSecondary : Theme.border
                         scale: itemMa.pressed ? 0.985 : 1.0
 
                         Behavior on scale {
@@ -136,13 +134,13 @@ PopupWindow {
                                 } else if (modelData.id === "drop") {
                                     ShellControl.openDrop("");
                                 } else if (modelData.id === "web") {
-                                    HyprBridge.launchDetached(["boru-web"]);
+                                    WayfireBridge.launchDetached(["boru-web"]);
                                 } else if (modelData.id === "term") {
-                                    HyprBridge.launchDetached(["foot"]);
+                                    WayfireBridge.launchDetached(["foot"]);
                                 } else if (modelData.id === "group") {
-                                    HyprBridge.toggleGroup();
+                                    WayfireBridge.toggleGroup();
                                 } else if (modelData.id === "shot") {
-                                    HyprBridge.launchDetached(["boru-shot", "area"]);
+                                    WayfireBridge.launchDetached(["boru-shot", "area"]);
                                 } else if (modelData.id === "theme") {
                                     Theme.toggle();
                                 }

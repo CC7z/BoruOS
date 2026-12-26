@@ -157,10 +157,8 @@ def check_integration() -> None:
     ):
         assert tok in cust_txt, f"Missing '{tok}' in customize_airootfs.sh"
 
-    hypr_conf = (AIROOTFS / "etc" / "boru-os" / "hypr" / "hyprland.conf").read_text(encoding="utf-8")
-    hypr_lua = (AIROOTFS / "etc" / "boru-os" / "hypr" / "hyprland.lua").read_text(encoding="utf-8")
-    assert "boru-store daemon" in hypr_conf, "Missing 'boru-store daemon' in hyprland.conf"
-    assert "boru-store daemon" in hypr_lua, "Missing 'boru-store daemon' in hyprland.lua"
+    wf_ini = (AIROOTFS / "etc" / "boru-os" / "wayfire" / "wayfire.ini").read_text(encoding="utf-8")
+    assert "boru-store daemon" in wf_ini, "Missing 'boru-store daemon' in wayfire.ini"
 
     for bf in (prof_path, cust_path):
         proc = subprocess.run(["bash", "-n", str(bf)], capture_output=True, text=True, timeout=10, check=False)
@@ -170,7 +168,7 @@ def check_integration() -> None:
     assert "verify-phase3d.py" in wf_txt or "verify-all.py" in wf_txt, "Missing verify-phase3d.py/verify-all.py in .github/workflows/build-iso.yml"
     assert "python-requests" in wf_txt, "Missing python-requests in .github/workflows/build-iso.yml"
 
-    print("[verify-3d] profiledef.sh, customize_airootfs.sh, hyprland daemon & build-iso.yml integration OK")
+    print("[verify-3d] profiledef.sh, customize_airootfs.sh, wayfire daemon & build-iso.yml integration OK")
 
 
 def check_anti_patterns() -> None:

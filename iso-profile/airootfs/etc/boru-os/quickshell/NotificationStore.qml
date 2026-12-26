@@ -2,6 +2,7 @@ pragma Singleton
 
 import QtQuick
 import Quickshell
+import Quickshell.Io
 import Quickshell.Services.Notifications
 import "."
 
@@ -75,10 +76,49 @@ Singleton {
         store.unreadCount = 0;
     }
 
-    function toggleDnd() {
-        store.dndEnabled = !store.dndEnabled;
-        if (store.dndEnabled) {
+    function setDnd(enabled) {
+        const next = Boolean(enabled);
+        store.dndEnabled = next;
+        if (next) {
             store.activeToasts = [];
+        }
+        const rtCmd = next
+            ? "mkdir -p \"${XDG_RUNTIME_DIR:-/run/user/$(id -u)}\" && touch \"${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/boru-dnd\""
+            : "rm -f \"${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/boru-dnd\"";
+        Quickshell.execDetached(["sh", "-c", rtCmd]);
+    }
+
+    function toggleDnd() {
+        store.setDnd(!store.dndEnabled);
+    }
+
+    Process {
+        id: dndPollProc
+        command: ["sh", "-c", "test -e \"${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/boru-dnd\" && echo 1 || echo 0"]
+        stdout: StdioCollector {
+            onStreamFinished: {
+                const raw = (this.text || "").trim();
+                if (raw === "1" || raw === "0") {
+                    const want = (raw === "1");
+                    if (store.dndEnabled !== want) {
+                        store.dndEnabled = want;
+                        if (want) {
+                            store.activeToasts = [];
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    Timer {
+        interval: 2500
+        repeat: true
+        running: true
+        onTriggered: {
+            if (!dndPollProc.running) {
+                dndPollProc.running = true;
+            }
         }
     }
 }

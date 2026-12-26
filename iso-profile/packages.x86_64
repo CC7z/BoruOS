@@ -80,9 +80,11 @@ webkit2gtk-4.1
 ttf-ibm-plex
 ttf-jetbrains-mono
 
-# Phase 3A: Boru Ecosystem (Hyprland + Quickshell + Gecko + Session)
-hyprland
-xdg-desktop-portal-hyprland
+# Phase 3A / v2.0: Boru Ecosystem (Wayfire 0.11 + Quickshell + Gecko + Session)
+wayfire
+xdg-desktop-portal-wlr
+wlopm
+wlr-randr
 quickshell
 qt6-wayland
 qt6-5compat
@@ -148,9 +150,8 @@ openssh
 # Phase 3D: BoruStore & BoruApps
 python-requests
 
-# Phase 4: BoruOS v1.0 (BoruYuz, Lock/Idle & Bare-Metal Installer)
-hyprlock
-hypridle
+# Phase 4: BoruOS v2.0 (BoruYuz, Custom BoruKilit/Idle & Bare-Metal Installer)
+swayidle
 python-opencv
 v4l-utils
 parted

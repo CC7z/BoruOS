@@ -1,7 +1,6 @@
 import QtQuick
 import QtQuick.Layouts
 import Quickshell
-import Quickshell.Hyprland
 import Quickshell.Io
 import Quickshell.Wayland
 import "."
@@ -20,9 +19,8 @@ PanelWindow {
         if (ShellControl.fastScreenName.length > 0) {
             return root.screen && root.screen.name === ShellControl.fastScreenName;
         }
-        const mon = root.screen ? Hyprland.monitorFor(root.screen) : null;
-        if (mon && mon.activeWorkspace && Hyprland.focusedWorkspace) {
-            return mon.activeWorkspace.id === Hyprland.focusedWorkspace.id;
+        if (root.screen) {
+            return WayfireBridge.isFocusedScreen(root.screen);
         }
         return Quickshell.screens.length > 0 && root.screen === Quickshell.screens[0];
     }
@@ -420,10 +418,9 @@ PanelWindow {
         anchors.top: parent.top
         anchors.topMargin: Math.max(40, Math.round((root.height - height) * 0.24))
 
-        radius: 4
-        color: Theme.surface
+        radius: Theme.radiusSheet
+        color: Theme.shellBg
         border.width: 0
-        border.color: Theme.border
         clip: true
 
         transform: Translate {
@@ -511,10 +508,9 @@ PanelWindow {
                     Rectangle {
                         implicitWidth: modeTag.implicitWidth + 10
                         implicitHeight: 14
-                        radius: 2
+                        radius: 8
                         color: root.pinnedDir ? Theme.accent : Theme.canvas
                         border.width: 0
-                        border.color: root.pinnedDir ? Theme.accent : Theme.border
 
                         Text {
                             id: modeTag
@@ -568,10 +564,9 @@ PanelWindow {
                 Rectangle {
                     anchors.fill: parent
                     anchors.margins: 8
-                    radius: 3
+                    radius: Theme.radiusRow
                     color: Theme.canvas
                     border.width: 0
-                    border.color: searchInput.activeFocus ? Theme.accent : Theme.border
 
                     RowLayout {
                         anchors.fill: parent
@@ -594,10 +589,9 @@ PanelWindow {
                             Layout.maximumWidth: 250
                             implicitWidth: Math.min(250, pillRow.implicitWidth + 12)
                             implicitHeight: 24
-                            radius: 3
+                            radius: Theme.radiusRow
                             color: Theme.accent
                             border.width: 0
-                            border.color: Theme.accent
 
                             RowLayout {
                                 id: pillRow
@@ -763,10 +757,9 @@ PanelWindow {
                                 required property string modelData
                                 implicitWidth: chipText.implicitWidth + 12
                                 implicitHeight: 22
-                                radius: 3
+                                radius: Theme.radiusRow
                                 color: chipMa.containsMouse ? Theme.accent : Theme.canvas
                                 border.width: 0
-                                border.color: chipMa.containsMouse ? Theme.accent : Theme.border
 
                                 Text {
                                     id: chipText
@@ -796,10 +789,9 @@ PanelWindow {
                         Rectangle {
                             implicitWidth: footText.implicitWidth + 12
                             implicitHeight: 22
-                            radius: 3
+                            radius: Theme.radiusRow
                             color: footMa.containsMouse ? Theme.accent : Theme.canvas
                             border.width: 0
-                            border.color: footMa.containsMouse ? Theme.accent : Theme.border
 
                             Text {
                                 id: footText
@@ -837,10 +829,9 @@ PanelWindow {
                     Layout.leftMargin: 10
                     Layout.rightMargin: 10
                     Layout.preferredHeight: 26
-                    radius: 3
+                    radius: Theme.radiusRow
                     color: Theme.canvas
                     border.width: 0
-                    border.color: Theme.border
 
                     RowLayout {
                         anchors.fill: parent
@@ -906,10 +897,9 @@ PanelWindow {
                     Layout.leftMargin: 10
                     Layout.rightMargin: 10
                     Layout.bottomMargin: 10
-                    radius: 3
+                    radius: Theme.radiusRow
                     color: Theme.canvas
                     border.width: 0
-                    border.color: Theme.border
                     clip: true
 
                     Flickable {
@@ -967,10 +957,9 @@ PanelWindow {
 
                         width: resultsList.width
                         height: 46
-                        radius: 3
+                        radius: Theme.radiusRow
                         color: isSelected ? Theme.surfaceSubtle : (rowMa.containsMouse ? Theme.surfaceSubtle : Theme.canvas)
                         border.width: 0
-                        border.color: isSelected ? Theme.accent : Theme.border
 
                         Behavior on color {
                             ColorAnimation {
@@ -998,7 +987,7 @@ PanelWindow {
                             Rectangle {
                                 implicitWidth: 42
                                 implicitHeight: 24
-                                radius: 3
+                                radius: Theme.radiusRow
                                 color: {
                                     if (rowItem.modelData.kind === "math") return Theme.ok;
                                     if (rowItem.modelData.kind === "directory") return Theme.warn;
@@ -1007,7 +996,6 @@ PanelWindow {
                                     return rowItem.isSelected ? Theme.accent : Theme.surfaceSubtle;
                                 }
                                 border.width: 0
-                                border.color: Theme.border
 
                                 Text {
                                     anchors.centerIn: parent
@@ -1055,12 +1043,11 @@ PanelWindow {
                             Rectangle {
                                 implicitWidth: badgeLabel.implicitWidth + 12
                                 implicitHeight: 20
-                                radius: 2
+                                radius: 8
                                 color: (rowItem.modelData.kind === "directory" && tabChipMa.containsMouse)
                                     ? Theme.accent
                                     : Theme.surface
                                 border.width: 0
-                                border.color: rowItem.isSelected ? Theme.accent : Theme.border
 
                                 Text {
                                     id: badgeLabel

@@ -1,7 +1,6 @@
 import QtQuick
 import QtQuick.Layouts
 import Quickshell
-import Quickshell.Hyprland
 import Quickshell.Wayland
 import "."
 import "components"
@@ -12,8 +11,8 @@ PanelWindow {
     required property var modelData
     screen: modelData
 
-    readonly property bool isFullscreen: HyprBridge.isScreenFullscreen(root.screen)
-    readonly property int activeWsId: HyprBridge.activeWorkspaceIdForScreen(root.screen)
+    readonly property bool isFullscreen: WayfireBridge.isScreenFullscreen(root.screen)
+    readonly property int activeWsId: WayfireBridge.activeWorkspaceIdForScreen(root.screen)
 
     anchors {
         top: true
@@ -65,7 +64,7 @@ PanelWindow {
 
     Rectangle {
         anchors.fill: parent
-        color: Theme.surface
+        color: Theme.shellBg
 
         Rectangle {
             anchors.left: parent.left
@@ -88,10 +87,9 @@ PanelWindow {
                 id: brandBtn
                 width: brandRow.implicitWidth + 12
                 height: 20
-                radius: 3
+                radius: Theme.radiusRow
                 color: appMenu.visible ? Theme.accent : (brandMa.containsMouse ? Theme.surfaceSubtle : Theme.canvas)
                 border.width: 0
-                border.color: appMenu.visible ? Theme.accent : Theme.border
                 scale: brandMa.pressed ? 0.94 : 1.0
 
                 Behavior on scale {
@@ -153,10 +151,9 @@ PanelWindow {
                 id: fastTermBtn
                 Layout.preferredHeight: 20
                 Layout.preferredWidth: fastBtnRow.implicitWidth + 12
-                radius: 3
+                radius: Theme.radiusRow
                 color: ShellControl.fastTerminalOpen ? Theme.accent : (fastBtnMa.containsMouse ? Theme.surfaceSubtle : Theme.canvas)
                 border.width: 0
-                border.color: ShellControl.fastTerminalOpen ? Theme.accent : Theme.border
 
                 Behavior on color {
                     ColorAnimation {
@@ -205,10 +202,9 @@ PanelWindow {
             Rectangle {
                 height: 20
                 width: wsRow.implicitWidth + 6
-                radius: 3
+                radius: Theme.radiusRow
                 color: Theme.canvas
                 border.width: 0
-                border.color: Theme.border
 
                 Row {
                     id: wsRow
@@ -216,16 +212,16 @@ PanelWindow {
                     spacing: 2
 
                     Repeater {
-                        model: [1, 2, 3, 4, 5, 6]
+                        model: [1, 2, 3, 4, 5]
 
                         delegate: Rectangle {
                             required property int modelData
                             readonly property bool isCurrent: root.activeWsId === modelData
-                            readonly property bool isOccupied: HyprBridge.workspaceHasWindows(modelData)
+                            readonly property bool isOccupied: WayfireBridge.workspaceHasWindows(modelData)
 
                             width: 18
                             height: 16
-                            radius: 2
+                            radius: 8
                             color: isCurrent
                                 ? Theme.accent
                                 : (wsMa.containsMouse ? Theme.surfaceSubtle : "transparent")
@@ -261,7 +257,7 @@ PanelWindow {
                                 anchors.fill: parent
                                 hoverEnabled: true
                                 cursorShape: Qt.PointingHandCursor
-                                onClicked: HyprBridge.focusWorkspace(modelData)
+                                onClicked: WayfireBridge.focusWorkspace(modelData)
                             }
                         }
                     }
@@ -273,20 +269,19 @@ PanelWindow {
                     onWheel: (wheel) => {
                         const next = wheel.angleDelta.y > 0
                             ? Math.max(1, root.activeWsId - 1)
-                            : Math.min(9, root.activeWsId + 1);
-                        HyprBridge.focusWorkspace(next);
+                            : Math.min(5, root.activeWsId + 1);
+                        WayfireBridge.focusWorkspace(next);
                     }
                 }
             }
 
-            // Unified Tabbing / Hyprland Group Toggle
+            // Workspace Overview (Wayfire Expo)
             Rectangle {
                 height: 20
-                width: 34
-                radius: 3
+                width: 44
+                radius: Theme.radiusRow
                 color: grpMa.containsMouse ? Theme.surfaceSubtle : Theme.canvas
                 border.width: 0
-                border.color: Theme.border
                 scale: grpMa.pressed ? 0.93 : 1.0
 
                 Behavior on scale {
@@ -295,7 +290,7 @@ PanelWindow {
 
                 Text {
                     anchors.centerIn: parent
-                    text: "GRP"
+                    text: "EXPO"
                     font.family: Theme.fontMono
                     font.pixelSize: 9
                     font.weight: Font.Bold
@@ -310,9 +305,9 @@ PanelWindow {
                     cursorShape: Qt.PointingHandCursor
                     onClicked: (mouse) => {
                         if (mouse.button === Qt.RightButton) {
-                            HyprBridge.nextGroupWindow();
+                            WayfireBridge.nextGroupWindow();
                         } else {
-                            HyprBridge.toggleGroup();
+                            WayfireBridge.toggleGroup();
                         }
                     }
                 }
@@ -322,7 +317,7 @@ PanelWindow {
             Text {
                 anchors.verticalCenter: parent.verticalCenter
                 width: Math.max(60, Math.min(220, centerBox.x - (x + leftRow.x) - 12))
-                text: HyprBridge.activeWindowTitle()
+                text: WayfireBridge.activeWindowTitle()
                 font.family: Theme.fontSans
                 font.pixelSize: 11
                 font.weight: Font.Medium
@@ -339,10 +334,9 @@ PanelWindow {
             width: SystemState.mediaActive
                 ? Math.min(340, mediaRow.implicitWidth + 14)
                 : (clockText.implicitWidth + 16)
-            radius: 3
+            radius: Theme.radiusRow
             color: Theme.canvas
             border.width: 0
-            border.color: Theme.border
 
             // Media Capsule
             Row {
@@ -354,7 +348,7 @@ PanelWindow {
                 Rectangle {
                     width: 6
                     height: 6
-                    radius: 3
+                    radius: Theme.radiusRow
                     anchors.verticalCenter: parent.verticalCenter
                     color: SystemState.mediaPlaying ? Theme.ok : Theme.warn
                 }
@@ -373,7 +367,7 @@ PanelWindow {
                 Rectangle {
                     width: 16
                     height: 16
-                    radius: 2
+                    radius: 8
                     anchors.verticalCenter: parent.verticalCenter
                     color: prevMa.containsMouse ? Theme.surfaceSubtle : "transparent"
                     Text {
@@ -396,7 +390,7 @@ PanelWindow {
                 Rectangle {
                     width: 18
                     height: 16
-                    radius: 2
+                    radius: 8
                     anchors.verticalCenter: parent.verticalCenter
                     color: playMa.containsMouse ? Theme.surfaceSubtle : "transparent"
                     Text {
@@ -419,7 +413,7 @@ PanelWindow {
                 Rectangle {
                     width: 16
                     height: 16
-                    radius: 2
+                    radius: 8
                     anchors.verticalCenter: parent.verticalCenter
                     color: nextMa.containsMouse ? Theme.surfaceSubtle : "transparent"
                     Text {
@@ -466,10 +460,9 @@ PanelWindow {
                 id: powerBox
                 height: 20
                 width: powerRow.implicitWidth + 8
-                radius: 3
+                radius: Theme.radiusRow
                 color: Theme.canvas
                 border.width: 0
-                border.color: powerMenu.visible ? Theme.accent : Theme.border
 
                 Row {
                     id: powerRow
@@ -479,7 +472,7 @@ PanelWindow {
                     Rectangle {
                         width: wattsTxt.implicitWidth + 8
                         height: 16
-                        radius: 2
+                        radius: 8
                         color: wattsMa.containsMouse ? Theme.surfaceSubtle : "transparent"
 
                         Text {
@@ -521,7 +514,7 @@ PanelWindow {
 
                             width: 28
                             height: 16
-                            radius: 2
+                            radius: 8
                             color: isActive
                                 ? (modelData.id === "arm" ? Theme.ok : (modelData.id === "turbo" ? Theme.warn : Theme.accent))
                                 : (pModeMa.containsMouse && !isLocked ? Theme.surfaceSubtle : "transparent")
@@ -558,10 +551,9 @@ PanelWindow {
                 id: nodeBox
                 height: 20
                 width: nodeTxt.implicitWidth + 12
-                radius: 3
+                radius: Theme.radiusRow
                 color: nodeMenu.visible ? Theme.accent : (nodeMa.containsMouse ? Theme.surfaceSubtle : Theme.canvas)
                 border.width: 0
-                border.color: nodeMenu.visible ? Theme.accent : Theme.border
                 scale: nodeMa.pressed ? 0.95 : 1.0
 
                 Behavior on scale {
@@ -599,10 +591,9 @@ PanelWindow {
             Rectangle {
                 height: 20
                 width: netTxt.implicitWidth + 10
-                radius: 3
+                radius: Theme.radiusRow
                 color: Theme.canvas
                 border.width: 0
-                border.color: Theme.border
 
                 Text {
                     id: netTxt
@@ -619,10 +610,9 @@ PanelWindow {
             Rectangle {
                 height: 20
                 width: volTxt.implicitWidth + 10
-                radius: 3
+                radius: Theme.radiusRow
                 color: volMa.containsMouse ? Theme.surfaceSubtle : Theme.canvas
                 border.width: 0
-                border.color: Theme.border
 
                 Text {
                     id: volTxt
@@ -648,10 +638,9 @@ PanelWindow {
             Rectangle {
                 height: 20
                 width: batTxt.implicitWidth + 10
-                radius: 3
+                radius: Theme.radiusRow
                 color: Theme.canvas
                 border.width: 0
-                border.color: Theme.border
 
                 Text {
                     id: batTxt
@@ -683,7 +672,7 @@ PanelWindow {
                 id: notifBox
                 height: 20
                 width: notifTxt.implicitWidth + 10
-                radius: 3
+                radius: Theme.radiusRow
                 color: notifDrawer.visible ? Theme.accent : (notifMa.containsMouse ? Theme.surfaceSubtle : Theme.canvas)
                 border.width: 0
 
@@ -719,10 +708,9 @@ PanelWindow {
             Rectangle {
                 height: 20
                 width: themeTxt.implicitWidth + 10
-                radius: 3
+                radius: Theme.radiusRow
                 color: themeMa.containsMouse ? Theme.surfaceSubtle : Theme.canvas
                 border.width: 0
-                border.color: Theme.border
                 scale: themeMa.pressed ? 0.94 : 1.0
 
                 Behavior on scale {

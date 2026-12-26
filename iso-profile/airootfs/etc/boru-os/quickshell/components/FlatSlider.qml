@@ -12,7 +12,7 @@ Item {
 
     signal moved(real newValue)
 
-    implicitHeight: 22
+    implicitHeight: 20
     implicitWidth: 160
 
     readonly property real ratio: {
@@ -29,51 +29,32 @@ Item {
         root.moved(val);
     }
 
+    // Börü OS v2.0: 12px knobless full-capsule bar slider (0px borderless, flat matte fill)
     Rectangle {
         id: track
         anchors.verticalCenter: parent.verticalCenter
         anchors.left: parent.left
         anchors.right: parent.right
-        height: 6
-        radius: 2
-        color: Theme.canvas
+        height: 12
+        radius: 6
+        color: Theme.inputBg
         border.width: 0
-        border.color: ma.containsMouse ? Theme.textSecondary : Theme.border
-
-        Behavior on border.color {
-            ColorAnimation { duration: Theme.durFast }
-        }
+        clip: true
 
         Rectangle {
             id: fill
             anchors.left: parent.left
             anchors.top: parent.top
             anchors.bottom: parent.bottom
-            width: Math.max(2, Math.round(parent.width * root.ratio))
-            radius: 2
-            color: root.enabled ? root.fillColor : Theme.border
+            width: Math.max(root.ratio > 0 ? 12 : 0, Math.round(parent.width * root.ratio))
+            radius: 6
+            color: root.enabled ? root.fillColor : Theme.textSecondary
+            border.width: 0
 
             Behavior on width {
                 enabled: !ma.pressed
                 NumberAnimation { duration: Theme.durFast; easing.type: Easing.OutCubic }
             }
-        }
-    }
-
-    Rectangle {
-        id: handle
-        width: 12
-        height: 12
-        radius: 6
-        anchors.verticalCenter: parent.verticalCenter
-        x: Math.max(0, Math.min(root.width - width, Math.round(root.width * root.ratio - width / 2)))
-        color: Theme.surface
-        border.width: 0
-        border.color: root.enabled ? Theme.textPrimary : Theme.border
-        scale: ma.pressed ? 1.18 : (ma.containsMouse ? 1.08 : 1.0)
-
-        Behavior on scale {
-            NumberAnimation { duration: 140; easing.type: Easing.OutBack; easing.overshoot: 1.3 }
         }
     }
 

@@ -1,6 +1,7 @@
-/* Boru OS Design System - Core CSS Variables & Primitives
+/* Boru OS Design System v2.0 - Core CSS Variables & Primitives
  * Light Theme: Kum Beji | Dark Theme: RAL 7016
- * Strict flat surface discipline: 0px borderless tonal separation, 10px radius, zero shadows.
+ * Translucent 82% shell + 96% 20px floating sheet + connected sidebar tab,
+ * 16px cards, 12px rows/inputs, 9999px capsules, 12px knobless sliders, 0px borderless.
  */
 
 :root,
@@ -8,7 +9,9 @@
   color-scheme: light;
 
   --boru-canvas: #F2E6D8;
+  --boru-shell: rgba(242, 230, 216, 0.82);
   --boru-surface: #FAF4EC;
+  --boru-sheet: rgba(250, 244, 236, 0.96);
   --boru-input: #E8DAC9;
   --boru-border: #E8DAC9;
   --boru-surface-subtle: #E8DAC9;
@@ -20,6 +23,9 @@
   --boru-warn: #8C5A2B;
   --boru-danger: #8F342E;
   --boru-info: #35536B;
+  --boru-ctrl-min: #5E8B7E;
+  --boru-ctrl-max: #D49B35;
+  --boru-ctrl-close: #C84B31;
 
   --boru-font-sans: "IBM Plex Sans", "Liberation Sans", "DejaVu Sans", sans-serif;
   --boru-font-mono: "JetBrains Mono", "IBM Plex Mono", "DejaVu Sans Mono", monospace;
@@ -34,6 +40,11 @@
   --boru-radius-xs: 6px;
   --boru-radius-sm: 8px;
   --boru-radius-md: 10px;
+  --boru-radius-row: 12px;
+  --boru-radius-card: 16px;
+  --boru-radius-sheet: 20px;
+  --boru-radius-window: 20px;
+  --boru-radius-pill: 9999px;
 
   --boru-ease-spring: cubic-bezier(0.22, 1.0, 0.36, 1.0);
   --boru-ease-snap: cubic-bezier(0.34, 1.32, 0.64, 1.0);
@@ -47,7 +58,9 @@
   color-scheme: dark;
 
   --boru-canvas: #2B3033;
+  --boru-shell: rgba(43, 48, 51, 0.82);
   --boru-surface: #383E42;
+  --boru-sheet: rgba(56, 62, 66, 0.96);
   --boru-input: #31373B;
   --boru-border: #31373B;
   --boru-surface-subtle: #31373B;
@@ -66,7 +79,9 @@
     color-scheme: dark;
 
     --boru-canvas: #2B3033;
+    --boru-shell: rgba(43, 48, 51, 0.82);
     --boru-surface: #383E42;
+    --boru-sheet: rgba(56, 62, 66, 0.96);
     --boru-input: #31373B;
     --boru-border: #31373B;
     --boru-surface-subtle: #31373B;
@@ -91,7 +106,7 @@ html,
 body {
   margin: 0;
   padding: 0;
-  background-color: var(--boru-canvas);
+  background-color: var(--boru-shell);
   color: var(--boru-text);
   font-family: var(--boru-font-sans);
   font-size: 14px;
@@ -100,10 +115,60 @@ body {
   -webkit-font-smoothing: antialiased;
 }
 
-.boru-surface {
+.boru-shell {
+  background-color: var(--boru-shell);
+  border: none;
+  border-radius: var(--boru-radius-window);
+}
+
+.boru-sheet {
+  background-color: var(--boru-sheet);
+  border: none;
+  border-radius: var(--boru-radius-sheet);
+}
+
+.boru-sidebar {
+  background-color: transparent;
+  border: none;
+  padding: 10px 0px 10px 10px;
+}
+
+.boru-nav-item {
+  display: flex;
+  align-items: center;
+  min-height: 36px;
+  padding: 6px 14px;
+  margin-right: 10px;
+  background-color: transparent;
+  color: var(--boru-text);
+  border: none;
+  border-radius: var(--boru-radius-pill);
+  font-family: var(--boru-font-sans);
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color var(--boru-dur-normal) var(--boru-ease-spring);
+}
+
+.boru-nav-item:hover {
+  background-color: var(--boru-input);
+}
+
+.boru-nav-item-active {
+  margin-right: 0px;
+  padding-right: 24px;
+  background-color: var(--boru-sheet);
+  color: var(--boru-text);
+  border: none;
+  border-radius: 9999px 0px 0px 9999px;
+  font-weight: 700;
+}
+
+.boru-surface,
+.boru-card {
   background-color: var(--boru-surface);
   border: none;
-  border-radius: var(--boru-radius-md);
+  border-radius: var(--boru-radius-card);
 }
 
 .boru-divider {
@@ -208,7 +273,7 @@ body {
   background-color: var(--boru-input);
   color: var(--boru-text);
   border: none;
-  border-radius: var(--boru-radius-md);
+  border-radius: var(--boru-radius-pill);
   font-family: var(--boru-font-sans);
   font-size: 13px;
   font-weight: 600;
@@ -234,8 +299,8 @@ body {
 }
 
 .boru-btn:focus-visible {
-  outline: 2px solid var(--boru-text);
-  outline-offset: 2px;
+  outline: none;
+  background-color: var(--boru-surface-subtle);
 }
 
 .boru-btn:disabled {
@@ -255,14 +320,24 @@ body {
   opacity: 0.92;
 }
 
+.boru-segmented {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  background-color: var(--boru-input);
+  border: none;
+  border-radius: var(--boru-radius-pill);
+}
+
 .boru-tab {
   display: inline-flex;
   align-items: center;
-  padding: 6px 12px;
+  padding: 6px 14px;
   background-color: transparent;
   color: var(--boru-text-muted);
   border: none;
-  border-radius: var(--boru-radius-md);
+  border-radius: var(--boru-radius-pill);
   font-family: var(--boru-font-sans);
   font-size: 13px;
   font-weight: 600;
@@ -282,15 +357,44 @@ body {
 
 .boru-tab[aria-selected="true"],
 .boru-tab.is-active {
-  color: var(--boru-text);
-  background-color: var(--boru-surface);
+  color: var(--boru-accent-contrast);
+  background-color: var(--boru-accent);
   border: none;
+}
+
+/* v2.0 12px knobless full-capsule bar slider */
+.boru-slider,
+input[type="range"].boru-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 12px;
+  border: none;
+  border-radius: var(--boru-radius-pill);
+  background-color: var(--boru-input);
+  outline: none;
+  overflow: hidden;
+}
+
+input[type="range"].boru-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 0px;
+  height: 12px;
+  border: none;
+  background-color: transparent;
+}
+
+input[type="range"].boru-slider::-moz-range-thumb {
+  width: 0px;
+  height: 12px;
+  border: none;
+  background-color: transparent;
 }
 
 .boru-row {
   background-color: var(--boru-surface);
   border: none;
-  border-radius: var(--boru-radius-md);
+  border-radius: var(--boru-radius-row);
   transform: translate3d(0, 0, 0);
   transition:
     transform var(--boru-dur-normal) var(--boru-ease-spring),
@@ -309,7 +413,7 @@ body {
   background-color: var(--boru-input);
   color: var(--boru-text);
   border: none;
-  border-radius: var(--boru-radius-md);
+  border-radius: var(--boru-radius-row);
   font-family: var(--boru-font-sans);
   font-size: 13px;
   transition: background-color var(--boru-dur-fast) var(--boru-ease-settle);
@@ -329,7 +433,7 @@ body {
   padding: var(--boru-space-group);
   background-color: var(--boru-surface);
   border: none;
-  border-radius: var(--boru-radius-md);
+  border-radius: var(--boru-radius-card);
 }
 
 .boru-error-state {
@@ -339,9 +443,9 @@ body {
 .boru-badge {
   display: inline-flex;
   align-items: center;
-  padding: 2px 8px;
+  padding: 2px 10px;
   border: none;
-  border-radius: var(--boru-radius-sm);
+  border-radius: var(--boru-radius-pill);
   background-color: var(--boru-input);
   color: var(--boru-text-muted);
   font-family: var(--boru-font-mono);
@@ -365,7 +469,8 @@ body {
 @media (prefers-reduced-motion: reduce) {
   .boru-btn,
   .boru-tab,
-  .boru-row {
+  .boru-row,
+  .boru-nav-item {
     transition: none;
   }
 

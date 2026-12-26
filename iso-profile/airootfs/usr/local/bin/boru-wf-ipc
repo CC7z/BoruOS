@@ -1,0 +1,418 @@
+#!/usr/bin/env python3
+"""boru-wf-ipc - Yerel Wayfire 0.11 Unix soket IPC yardımcısı (4-byte LE JSON)."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import socket
+import struct
+import sys
+import time
+from pathlib import Path
+from typing import Any
+
+WORKSPACE_COUNT = 5
+
+
+def encode_frame(obj: dict[str, Any]) -> bytes:
+    raw = json.dumps(obj, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    return struct.pack("<I", len(raw)) + raw
+
+
+def recv_exact(sock: socket.socket, n: int) -> bytes:
+    buf = bytearray()
+    while len(buf) < n:
+        chunk = sock.recv(n - len(buf))
+        if not chunk:
+            raise ConnectionError("Wayfire IPC bağlantısı kapandı.")
+        buf.extend(chunk)
+    return bytes(buf)
+
+
+def decode_frame(sock: socket.socket) -> dict[str, Any]:
+    hdr = recv_exact(sock, 4)
+    (length,) = struct.unpack("<I", hdr)
+    if length == 0 or length > 16 * 1024 * 1024:
+        raise ValueError(f"Geçersiz Wayfire IPC çerçeve boyutu: {length}")
+    payload = recv_exact(sock, length)
+    data = json.loads(payload.decode("utf-8", errors="replace"))
+    return data if isinstance(data, dict) else {"value": data}
+
+
+def socket_path() -> Path | None:
+    raw = os.environ.get("WAYFIRE_SOCKET", "").strip()
+    if raw:
+        p = Path(raw)
+        if p.exists():
+            return p
+    rt = Path(os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}")
+    if rt.is_dir():
+        cands = sorted(rt.glob("wayfire-wayland-*.socket"))
+        if cands:
+            return cands[-1]
+    return None
+
+
+def ipc_call(method: str, data: dict[str, Any] | None = None, timeout: float = 1.5) -> dict[str, Any]:
+    sp = socket_path()
+    if sp is None:
+        raise FileNotFoundError("Aktif Wayfire IPC soketi ($WAYFIRE_SOCKET) bulunamadı.")
+    msg: dict[str, Any] = {"method": method}
+    if data is not None:
+        msg["data"] = data
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+        s.settimeout(timeout)
+        s.connect(str(sp))
+        s.sendall(encode_frame(msg))
+        return decode_frame(s)
+
+
+def ws_index_to_coords(ws_id: int) -> tuple[int, int]:
+    clamped = max(1, min(WORKSPACE_COUNT, int(ws_id)))
+    return (clamped - 1, 0)
+
+
+def coords_to_ws_index(x: int, y: int = 0) -> int:
+    idx = int(x) + 1 + int(y) * WORKSPACE_COUNT
+    return max(1, min(WORKSPACE_COUNT, idx))
+
+
+def parse_typed_value(raw: str) -> Any:
+    s = raw.strip()
+    try:
+        return json.loads(s)
+    except json.JSONDecodeError:
+        low = s.lower()
+        if low == "true":
+            return True
+        if low == "false":
+            return False
+        return s
+
+
+def _normalize_view(v: dict[str, Any]) -> dict[str, Any]:
+    geom = v.get("geometry") or {}
+    ws = v.get("workspace") or {}
+    x = int(geom.get("x", v.get("x", 0)))
+    y = int(geom.get("y", v.get("y", 0)))
+    w = int(geom.get("width", v.get("width", 0)))
+    h = int(geom.get("height", v.get("height", 0)))
+    out = {
+        "id": int(v.get("id", -1)),
+        "app_id": str(v.get("app-id") or v.get("app_id") or ""),
+        "title": str(v.get("title") or ""),
+        "output": str(v.get("output-name") or v.get("output") or ""),
+        "output_id": int(v.get("output-id", -1)),
+        "focused": bool(v.get("activated") or v.get("focused") or False),
+        "fullscreen": bool(v.get("fullscreen") or False),
+        "minimized": bool(v.get("minimized") or False),
+        "x": x,
+        "y": y,
+        "width": w,
+        "height": h,
+        "workspace_x": int(ws.get("x", 0)) if isinstance(ws, dict) else 0,
+        "workspace_y": int(ws.get("y", 0)) if isinstance(ws, dict) else 0,
+    }
+    return out
+
+
+def build_empty_state() -> dict[str, Any]:
+    return {
+        "wayfire_active": False,
+        "workspace_count": WORKSPACE_COUNT,
+        "focused_output": "",
+        "active_ws_by_output": {},
+        "occupied_workspaces": [],
+        "fullscreen_by_output": {},
+        "active_title": "Masaüstü",
+        "active_app_id": "",
+        "active_view_id": -1,
+        "views": [],
+    }
+
+
+def collect_state() -> dict[str, Any]:
+    st = build_empty_state()
+    if socket_path() is None:
+        return st
+    st["wayfire_active"] = True
+    try:
+        outs_resp = ipc_call("window-rules/list-outputs")
+        outputs = outs_resp if isinstance(outs_resp, list) else (
+            outs_resp.get("outputs") if isinstance(outs_resp.get("outputs"), list) else []
+        )
+        if not outputs and isinstance(outs_resp.get("result"), list):
+            outputs = outs_resp["result"]
+        if isinstance(outs_resp, dict) and not outputs:
+            outputs = [v for v in outs_resp.values() if isinstance(v, dict) and "name" in v]
+    except Exception:
+        outputs = []
+
+    out_name_by_id: dict[int, str] = {}
+    for o in outputs:
+        if not isinstance(o, dict):
+            continue
+        oid = int(o.get("id", -1))
+        name = str(o.get("name") or "")
+        if name:
+            out_name_by_id[oid] = name
+        ws_obj = o.get("workspace")
+        if isinstance(ws_obj, dict) and name:
+            st["active_ws_by_output"][name] = coords_to_ws_index(
+                int(ws_obj.get("x", 0)), int(ws_obj.get("y", 0))
+            )
+
+    try:
+        fo = ipc_call("window-rules/get-focused-output")
+        info = fo.get("info") if isinstance(fo.get("info"), dict) else fo
+        if isinstance(info, dict):
+            st["focused_output"] = str(info.get("name") or "")
+            ws_obj = info.get("workspace")
+            if isinstance(ws_obj, dict) and st["focused_output"]:
+                st["active_ws_by_output"][st["focused_output"]] = coords_to_ws_index(
+                    int(ws_obj.get("x", 0)), int(ws_obj.get("y", 0))
+                )
+    except Exception:
+        pass
+
+    raw_views: list[Any] = []
+    try:
+        vr = ipc_call("window-rules/list-views")
+        if isinstance(vr, list):
+            raw_views = vr
+        elif isinstance(vr.get("views"), list):
+            raw_views = vr["views"]
+        elif isinstance(vr.get("result"), list):
+            raw_views = vr["result"]
+    except Exception:
+        raw_views = []
+
+    views: list[dict[str, Any]] = []
+    occupied: set[int] = set()
+    fs_by_out: dict[str, bool] = {name: False for name in out_name_by_id.values()}
+
+    for rv in raw_views:
+        if not isinstance(rv, dict):
+            continue
+        if rv.get("role") == "desktop-environment":
+            continue
+        nv = _normalize_view(rv)
+        if not nv["output"] and nv["output_id"] in out_name_by_id:
+            nv["output"] = out_name_by_id[nv["output_id"]]
+        if nv["fullscreen"] and nv["output"] and not nv["minimized"]:
+            fs_by_out[nv["output"]] = True
+        if nv["output"] and not nv["minimized"]:
+            # Determine workspace index relative to active workspace if needed
+            ws_id = coords_to_ws_index(nv["workspace_x"], nv["workspace_y"])
+            occupied.add(ws_id)
+        views.append(nv)
+
+    try:
+        fv = ipc_call("window-rules/get-focused-view")
+        finfo = fv.get("info") if isinstance(fv.get("info"), dict) else fv
+        if isinstance(finfo, dict) and finfo.get("id") is not None:
+            fnv = _normalize_view(finfo)
+            st["active_title"] = fnv["title"] or fnv["app_id"] or "Masaüstü"
+            st["active_app_id"] = fnv["app_id"]
+            st["active_view_id"] = fnv["id"]
+    except Exception:
+        pass
+
+    if st["active_view_id"] == -1:
+        for nv in views:
+            if nv["focused"]:
+                st["active_title"] = nv["title"] or nv["app_id"] or "Masaüstü"
+                st["active_app_id"] = nv["app_id"]
+                st["active_view_id"] = nv["id"]
+                break
+
+    st["views"] = views
+    st["occupied_workspaces"] = sorted(occupied)
+    st["fullscreen_by_output"] = fs_by_out
+    return st
+
+
+def cmd_watch() -> int:
+    watch_events = [
+        "view-mapped",
+        "view-unmapped",
+        "view-focused",
+        "view-title-changed",
+        "view-fullscreen",
+        "view-workspace-changed",
+        "wset-workspace-changed",
+        "output-gain-focus",
+        "output-added",
+        "output-removed",
+    ]
+    last_line = ""
+    while True:
+        st = collect_state()
+        line = json.dumps(st, ensure_ascii=False, separators=(",", ":"))
+        if line != last_line:
+            print(line, flush=True)
+            last_line = line
+        sp = socket_path()
+        if sp is None:
+            time.sleep(2.0)
+            continue
+        try:
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+                s.settimeout(30.0)
+                s.connect(str(sp))
+                s.sendall(encode_frame({"method": "window-rules/events/watch", "data": {"events": watch_events}}))
+                _ = decode_frame(s)
+                while True:
+                    try:
+                        _ev = decode_frame(s)
+                        st = collect_state()
+                        line = json.dumps(st, ensure_ascii=False, separators=(",", ":"))
+                        if line != last_line:
+                            print(line, flush=True)
+                            last_line = line
+                    except socket.timeout:
+                        continue
+        except (OSError, ValueError, ConnectionError):
+            time.sleep(1.5)
+
+
+def cmd_events() -> int:
+    watch_events = ["view-mapped", "view-unmapped", "view-focused", "view-title-changed", "wset-workspace-changed"]
+    while True:
+        sp = socket_path()
+        if sp is None:
+            time.sleep(2.0)
+            continue
+        try:
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+                s.settimeout(30.0)
+                s.connect(str(sp))
+                s.sendall(encode_frame({"method": "window-rules/events/watch", "data": {"events": watch_events}}))
+                _ = decode_frame(s)
+                while True:
+                    try:
+                        ev = decode_frame(s)
+                        print(json.dumps(ev, ensure_ascii=False, separators=(",", ":")), flush=True)
+                    except socket.timeout:
+                        continue
+        except (OSError, ValueError, ConnectionError):
+            time.sleep(1.5)
+
+
+def _focused_view_id() -> int:
+    fv = ipc_call("window-rules/get-focused-view")
+    info = fv.get("info") if isinstance(fv.get("info"), dict) else fv
+    if isinstance(info, dict) and info.get("id") is not None:
+        return int(info["id"])
+    return -1
+
+
+def run_self_check() -> int:
+    payload = {"method": "window-rules/list-views", "data": {"test": True}}
+    framed = encode_frame(payload)
+    (n,) = struct.unpack("<I", framed[:4])
+    assert n == len(framed) - 4
+    parsed = json.loads(framed[4:].decode("utf-8"))
+    assert parsed == payload
+    for ws in range(1, WORKSPACE_COUNT + 1):
+        cx, cy = ws_index_to_coords(ws)
+        assert cy == 0 and coords_to_ws_index(cx, cy) == ws
+    assert parse_typed_value("true") is True
+    assert parse_typed_value("3") == 3
+    assert parse_typed_value("kawase") == "kawase"
+    st = build_empty_state()
+    assert st["workspace_count"] == WORKSPACE_COUNT
+    print("[boru-wf-ipc] self-check OK")
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(prog="boru-wf-ipc", description="Börü OS Wayfire 0.11 IPC yardımcısı")
+    p.add_argument("--check", action="store_true", help="Kodlama ve koordinat eşleme testi")
+    sub = p.add_subparsers(dest="cmd")
+
+    sub.add_parser("state", help="Anlık Wayfire durum JSON çıktısı")
+    sub.add_parser("watch", help="Değişimlerde satır-satır JSON durum akışı")
+    sub.add_parser("events", help="Ham Wayfire olay akışı")
+    sub.add_parser("list-views", help="Açık pencereleri JSON olarak listele")
+    sub.add_parser("list-outputs", help="Monitörleri JSON olarak listele")
+    sub.add_parser("focused-view", help="Odaklı pencere geometrisi JSON çıktısı")
+
+    p_ws = sub.add_parser("focus-workspace", help="Çalışma alanına geç (1..5)")
+    p_ws.add_argument("ws", type=int)
+
+    sub.add_parser("close-active", help="Odaklı pencereyi kapat")
+    sub.add_parser("toggle-maximize", help="Odaklı pencereyi büyüt/küçült")
+    sub.add_parser("minimize-active", help="Odaklı pencereyi simge durumuna küçült")
+    sub.add_parser("toggle-fullscreen", help="Odaklı pencereyi tam ekran yap")
+    sub.add_parser("toggle-expo", help="Çalışma alanı genel bakışını aç/kapat")
+    sub.add_parser("toggle-scale", help="Pencere ölçek görünümünü aç/kapat")
+
+    p_opt = sub.add_parser("set-option", help="Canlı Wayfire seçeneğini güncelle (section/option value)")
+    p_opt.add_argument("option", help="section/option")
+    p_opt.add_argument("value", help="JSON veya metin değer")
+    return p
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv if argv is not None else sys.argv[1:])
+    if args.check:
+        return run_self_check()
+    if not args.cmd or args.cmd == "state":
+        print(json.dumps(collect_state(), ensure_ascii=False))
+        return 0
+    if args.cmd == "watch":
+        return cmd_watch()
+    if args.cmd == "events":
+        return cmd_events()
+    try:
+        if args.cmd == "list-views":
+            print(json.dumps(ipc_call("window-rules/list-views"), ensure_ascii=False))
+        elif args.cmd == "list-outputs":
+            print(json.dumps(ipc_call("window-rules/list-outputs"), ensure_ascii=False))
+        elif args.cmd == "focused-view":
+            fv = ipc_call("window-rules/get-focused-view")
+            info = fv.get("info") if isinstance(fv.get("info"), dict) else fv
+            if isinstance(info, dict) and info.get("id") is not None:
+                print(json.dumps(_normalize_view(info), ensure_ascii=False))
+            else:
+                print(json.dumps({}))
+        elif args.cmd == "focus-workspace":
+            x, y = ws_index_to_coords(args.ws)
+            fo = ipc_call("window-rules/get-focused-output")
+            info = fo.get("info") if isinstance(fo.get("info"), dict) else fo
+            oid = int(info.get("id", 0)) if isinstance(info, dict) else 0
+            data: dict[str, Any] = {"x": x, "y": y}
+            if oid > 0:
+                data["output-id"] = oid
+            print(json.dumps(ipc_call("vswitch/set-workspace", data), ensure_ascii=False))
+        elif args.cmd == "close-active":
+            vid = _focused_view_id()
+            if vid >= 0:
+                print(json.dumps(ipc_call("window-rules/close-view", {"id": vid}), ensure_ascii=False))
+        elif args.cmd == "toggle-maximize":
+            print(json.dumps(ipc_call("wm-actions/toggle_maximize"), ensure_ascii=False))
+        elif args.cmd == "minimize-active":
+            vid = _focused_view_id()
+            if vid >= 0:
+                print(json.dumps(ipc_call("wm-actions/set-minimized", {"view_id": vid, "state": True}), ensure_ascii=False))
+        elif args.cmd == "toggle-fullscreen":
+            print(json.dumps(ipc_call("wm-actions/toggle_fullscreen"), ensure_ascii=False))
+        elif args.cmd == "toggle-expo":
+            print(json.dumps(ipc_call("expo/toggle"), ensure_ascii=False))
+        elif args.cmd == "toggle-scale":
+            print(json.dumps(ipc_call("scale/toggle"), ensure_ascii=False))
+        elif args.cmd == "set-option":
+            val = parse_typed_value(args.value)
+            res = ipc_call("wayfire/set-option", {"option": args.option, "value": val})
+            print(json.dumps(res, ensure_ascii=False))
+        return 0
+    except Exception as exc:
+        print(f"[boru-wf-ipc] Hata: {exc}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -20,7 +20,7 @@ PanelWindow {
         bottom: true
     }
 
-    margins.top: HyprBridge.isScreenFullscreen(root.screen) ? 0 : Theme.topBarHeight
+    margins.top: WayfireBridge.isScreenFullscreen(root.screen) ? 0 : Theme.topBarHeight
     exclusionMode: ExclusionMode.Ignore
     exclusiveZone: 0
     color: "transparent"
@@ -81,7 +81,7 @@ PanelWindow {
         anchors.top: parent.top
         anchors.bottom: parent.bottom
         width: root.panelStage === 2 ? Theme.zenWidth : Theme.railWidth
-        color: Theme.surface
+        color: Theme.shellBg
         clip: true
 
         Behavior on width {
@@ -110,10 +110,9 @@ PanelWindow {
             Rectangle {
                 Layout.fillWidth: true
                 Layout.preferredHeight: 32
-                radius: 3
+                radius: Theme.radiusRow
                 color: expandMa.containsMouse ? Theme.accent : Theme.canvas
                 border.width: 0
-                border.color: expandMa.containsMouse ? Theme.accent : Theme.border
                 scale: expandMa.pressed ? 0.92 : 1.0
 
                 Behavior on scale {
@@ -146,18 +145,17 @@ PanelWindow {
 
             // Vertical Workspaces Rail
             Repeater {
-                model: [1, 2, 3, 4, 5, 6]
+                model: [1, 2, 3, 4, 5]
 
                 delegate: Rectangle {
                     required property int modelData
-                    readonly property bool isCurrent: HyprBridge.activeWorkspaceIdForScreen(root.screen) === modelData
+                    readonly property bool isCurrent: WayfireBridge.activeWorkspaceIdForScreen(root.screen) === modelData
 
                     Layout.fillWidth: true
                     Layout.preferredHeight: 26
-                    radius: 3
+                    radius: Theme.radiusRow
                     color: isCurrent ? Theme.accent : (rWsMa.containsMouse ? Theme.surfaceSubtle : Theme.canvas)
                     border.width: 0
-                    border.color: isCurrent ? Theme.accent : Theme.border
 
                     Text {
                         anchors.centerIn: parent
@@ -173,7 +171,7 @@ PanelWindow {
                         anchors.fill: parent
                         hoverEnabled: true
                         cursorShape: Qt.PointingHandCursor
-                        onClicked: HyprBridge.focusWorkspace(modelData)
+                        onClicked: WayfireBridge.focusWorkspace(modelData)
                     }
                 }
             }
@@ -184,10 +182,9 @@ PanelWindow {
             Rectangle {
                 Layout.fillWidth: true
                 Layout.preferredHeight: 30
-                radius: 3
+                radius: Theme.radiusRow
                 color: rBriMa.containsMouse ? Theme.surfaceSubtle : Theme.canvas
                 border.width: 0
-                border.color: Theme.border
 
                 Text {
                     anchors.centerIn: parent
@@ -209,10 +206,9 @@ PanelWindow {
             Rectangle {
                 Layout.fillWidth: true
                 Layout.preferredHeight: 30
-                radius: 3
+                radius: Theme.radiusRow
                 color: rVolMa.containsMouse ? Theme.surfaceSubtle : Theme.canvas
                 border.width: 0
-                border.color: Theme.border
 
                 Text {
                     anchors.centerIn: parent
@@ -237,10 +233,9 @@ PanelWindow {
             Rectangle {
                 Layout.fillWidth: true
                 Layout.preferredHeight: 30
-                radius: 3
+                radius: Theme.radiusRow
                 color: rThmMa.containsMouse ? Theme.surfaceSubtle : Theme.canvas
                 border.width: 0
-                border.color: Theme.border
 
                 Rectangle {
                     width: 12
@@ -249,7 +244,6 @@ PanelWindow {
                     anchors.centerIn: parent
                     color: Theme.isDark ? "#2B3033" : "#F2E6D8"
                     border.width: 0
-                    border.color: Theme.textPrimary
                 }
 
                 MouseArea {
@@ -265,10 +259,9 @@ PanelWindow {
             Rectangle {
                 Layout.fillWidth: true
                 Layout.preferredHeight: 30
-                radius: 3
+                radius: Theme.radiusRow
                 color: rShotMa.containsMouse ? Theme.surfaceSubtle : Theme.canvas
                 border.width: 0
-                border.color: Theme.border
 
                 Text {
                     anchors.centerIn: parent
@@ -284,7 +277,7 @@ PanelWindow {
                     cursorShape: Qt.PointingHandCursor
                     onClicked: {
                         root.panelStage = 0;
-                        HyprBridge.launchDetached(["boru-shot", "area"]);
+                        WayfireBridge.launchDetached(["boru-shot", "area"]);
                     }
                 }
             }
@@ -293,10 +286,9 @@ PanelWindow {
             Rectangle {
                 Layout.fillWidth: true
                 Layout.preferredHeight: 30
-                radius: 3
+                radius: Theme.radiusRow
                 color: ShellControl.boruDropOpen ? Theme.accent : (rShelfMa.containsMouse ? Theme.surfaceSubtle : Theme.canvas)
                 border.width: 0
-                border.color: ShellControl.boruDropOpen ? Theme.accent : Theme.border
 
                 Text {
                     anchors.centerIn: parent
@@ -318,10 +310,9 @@ PanelWindow {
             Rectangle {
                 Layout.fillWidth: true
                 Layout.preferredHeight: 30
-                radius: 3
+                radius: Theme.radiusRow
                 color: notesSheet.visible ? Theme.accent : (rDropMa.containsMouse ? Theme.surfaceSubtle : Theme.canvas)
                 border.width: 0
-                border.color: notesSheet.visible ? Theme.accent : Theme.border
 
                 Text {
                     anchors.centerIn: parent
@@ -427,18 +418,17 @@ PanelWindow {
                             Layout.fillWidth: true
 
                             Repeater {
-                                model: [1, 2, 3, 4, 5, 6]
+                                model: [1, 2, 3, 4, 5]
 
                                 delegate: Rectangle {
                                     required property int modelData
-                                    readonly property bool isCurrent: HyprBridge.activeWorkspaceIdForScreen(root.screen) === modelData
+                                    readonly property bool isCurrent: WayfireBridge.activeWorkspaceIdForScreen(root.screen) === modelData
 
                                     width: Math.floor((zenContent.width - 12) / 3)
                                     height: 30
-                                    radius: 3
+                                    radius: Theme.radiusRow
                                     color: isCurrent ? Theme.accent : (zWsMa.containsMouse ? Theme.surfaceSubtle : Theme.canvas)
                                     border.width: 0
-                                    border.color: isCurrent ? Theme.accent : Theme.border
 
                                     Text {
                                         anchors.centerIn: parent
@@ -454,7 +444,7 @@ PanelWindow {
                                         anchors.fill: parent
                                         hoverEnabled: true
                                         cursorShape: Qt.PointingHandCursor
-                                        onClicked: HyprBridge.focusWorkspace(modelData)
+                                        onClicked: WayfireBridge.focusWorkspace(modelData)
                                     }
                                 }
                             }
@@ -467,8 +457,7 @@ PanelWindow {
                         Layout.preferredHeight: briCol.implicitHeight + 16
                         color: Theme.canvas
                         border.width: 0
-                        border.color: Theme.border
-                        radius: 3
+                        radius: Theme.radiusRow
 
                         ColumnLayout {
                             id: briCol
@@ -515,8 +504,7 @@ PanelWindow {
                         Layout.preferredHeight: volCol.implicitHeight + 16
                         color: Theme.canvas
                         border.width: 0
-                        border.color: Theme.border
-                        radius: 3
+                        radius: Theme.radiusRow
 
                         ColumnLayout {
                             id: volCol
@@ -539,10 +527,9 @@ PanelWindow {
                                 Rectangle {
                                     width: muteTxt.implicitWidth + 10
                                     height: 18
-                                    radius: 2
+                                    radius: 8
                                     color: SystemState.volumeMuted ? Theme.warn : Theme.surface
                                     border.width: 0
-                                    border.color: SystemState.volumeMuted ? Theme.warn : Theme.border
 
                                     Text {
                                         id: muteTxt
@@ -594,10 +581,9 @@ PanelWindow {
                             Rectangle {
                                 Layout.fillWidth: true
                                 Layout.preferredHeight: 32
-                                radius: 3
+                                radius: Theme.radiusRow
                                 color: !Theme.isDark ? Theme.accent : (lightMa.containsMouse ? Theme.surfaceSubtle : Theme.canvas)
                                 border.width: 0
-                                border.color: !Theme.isDark ? Theme.accent : Theme.border
 
                                 Text {
                                     anchors.centerIn: parent
@@ -620,10 +606,9 @@ PanelWindow {
                             Rectangle {
                                 Layout.fillWidth: true
                                 Layout.preferredHeight: 32
-                                radius: 3
+                                radius: Theme.radiusRow
                                 color: Theme.isDark ? Theme.accent : (darkMa.containsMouse ? Theme.surfaceSubtle : Theme.canvas)
                                 border.width: 0
-                                border.color: Theme.isDark ? Theme.accent : Theme.border
 
                                 Text {
                                     anchors.centerIn: parent
@@ -665,10 +650,9 @@ PanelWindow {
                             Rectangle {
                                 Layout.fillWidth: true
                                 Layout.preferredHeight: 32
-                                radius: 3
+                                radius: Theme.radiusRow
                                 color: areaShotMa.containsMouse ? Theme.surfaceSubtle : Theme.canvas
                                 border.width: 0
-                                border.color: Theme.border
 
                                 Text {
                                     anchors.centerIn: parent
@@ -686,7 +670,7 @@ PanelWindow {
                                     cursorShape: Qt.PointingHandCursor
                                     onClicked: {
                                         root.panelStage = 0;
-                                        HyprBridge.launchDetached(["boru-shot", "area"]);
+                                        WayfireBridge.launchDetached(["boru-shot", "area"]);
                                     }
                                 }
                             }
@@ -694,10 +678,9 @@ PanelWindow {
                             Rectangle {
                                 Layout.fillWidth: true
                                 Layout.preferredHeight: 32
-                                radius: 3
+                                radius: Theme.radiusRow
                                 color: fullShotMa.containsMouse ? Theme.surfaceSubtle : Theme.canvas
                                 border.width: 0
-                                border.color: Theme.border
 
                                 Text {
                                     anchors.centerIn: parent
@@ -715,7 +698,7 @@ PanelWindow {
                                     cursorShape: Qt.PointingHandCursor
                                     onClicked: {
                                         root.panelStage = 0;
-                                        HyprBridge.launchDetached(["boru-shot", "full"]);
+                                        WayfireBridge.launchDetached(["boru-shot", "full"]);
                                     }
                                 }
                             }
@@ -738,10 +721,9 @@ PanelWindow {
                         Rectangle {
                             Layout.fillWidth: true
                             Layout.preferredHeight: 34
-                            radius: 3
+                            radius: Theme.radiusRow
                             color: ShellControl.boruDropOpen ? Theme.accent : (dropDrawerMa.containsMouse ? Theme.surfaceSubtle : Theme.canvas)
                             border.width: 0
-                            border.color: ShellControl.boruDropOpen ? Theme.accent : Theme.border
 
                             Text {
                                 anchors.centerIn: parent
@@ -764,10 +746,9 @@ PanelWindow {
                         Rectangle {
                             Layout.fillWidth: true
                             Layout.preferredHeight: 34
-                            radius: 3
+                            radius: Theme.radiusRow
                             color: notesSheet.visible ? Theme.accent : (qNoteMa.containsMouse ? Theme.surfaceSubtle : Theme.canvas)
                             border.width: 0
-                            border.color: notesSheet.visible ? Theme.accent : Theme.border
 
                             Text {
                                 anchors.centerIn: parent
@@ -790,10 +771,9 @@ PanelWindow {
                         Rectangle {
                             Layout.fillWidth: true
                             Layout.preferredHeight: 32
-                            radius: 3
+                            radius: Theme.radiusRow
                             color: dropDirMa.containsMouse ? Theme.surfaceSubtle : Theme.canvas
                             border.width: 0
-                            border.color: Theme.border
 
                             Text {
                                 anchors.centerIn: parent

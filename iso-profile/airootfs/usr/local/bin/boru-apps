@@ -862,60 +862,60 @@ def launch_gui() -> int:
             self._refresh_all()
 
         def _build_ui(self) -> None:
-            root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+            from boru_ui.widgets import make_v2_shell_layout
 
-            nav = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-            nav.add_css_class("boru-toolbar")
-            self.tab_btns: dict[str, Gtk.Button] = {}
-            for key, lbl in (
-                ("library", "Birleşik Kütüphane"),
-                ("wizard", "+ Harici .exe / .msi / Oyun Ekle"),
-            ):
-                b = make_button(lbl, "default", lambda _b, k=key: self._switch(k))
-                b.add_css_class("boru-tab")
-                self.tab_btns[key] = b
-                nav.append(b)
-
-            sp = Gtk.Box()
-            sp.set_hexpand(True)
-            nav.append(sp)
-
-            nav.append(Gtk.Label(label="BörüGame HUD:"))
+            footer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+            hud_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+            hud_lbl = Gtk.Label(label="BörüGame HUD")
+            hud_lbl.set_xalign(0.0)
+            hud_lbl.set_hexpand(True)
+            hud_row.append(hud_lbl)
             self.global_hud_sw = Gtk.Switch()
             self.global_hud_sw.set_active(True)
             self.global_hud_sw.set_tooltip_text("Başlatılan oyunlarda FPS / GPU:% / CPU:% köşe HUD göster")
-            nav.append(self.global_hud_sw)
+            hud_row.append(self.global_hud_sw)
+            footer.append(hud_row)
 
-            nav.append(Gtk.Label(label="Turbo:"))
+            turbo_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+            turbo_lbl = Gtk.Label(label="Turbo Güç")
+            turbo_lbl.set_xalign(0.0)
+            turbo_lbl.set_hexpand(True)
+            turbo_row.append(turbo_lbl)
             self.global_turbo_sw = Gtk.Switch()
             self.global_turbo_sw.set_active(False)
             self.global_turbo_sw.set_tooltip_text("Başlatmadan önce 'boru-power set turbo' tetikle")
-            nav.append(self.global_turbo_sw)
+            turbo_row.append(self.global_turbo_sw)
+            footer.append(turbo_row)
 
-            nav.append(make_button("BörüStore", "flat", lambda _b: spawn_detached(["boru-store"])))
-            nav.append(make_button("Yenile", "flat", lambda _b: self._refresh_all()))
-            root.append(nav)
+            footer.append(make_button("BörüStore", "default", lambda _b: spawn_detached(["boru-store"])))
+            footer.append(make_button("Yenile", "flat", lambda _b: self._refresh_all()))
 
-            self.stack = Gtk.Stack()
-            self.stack.set_vexpand(True)
+            shell, stack, nav_btns, set_active = make_v2_shell_layout(
+                nav_items=[
+                    ("library", "Birleşik Kütüphane"),
+                    ("wizard", "+ Harici Oyun Ekle"),
+                ],
+                on_select=lambda k: self._switch(k),
+                sidebar_title="BörüApps",
+                sidebar_subtitle="Oyun & Uygulama Merkezi",
+                sidebar_footer=footer,
+                sidebar_width=216,
+            )
+            self.stack = stack
+            self.tab_btns = nav_btns
+            self._set_nav_active = set_active
             self.stack.add_named(self._build_library_tab(), "library")
             self.stack.add_named(self._build_wizard_tab(), "wizard")
-            root.append(self.stack)
 
             self.status_lbl = Gtk.Label(label="Birleşik kütüphane hazır.")
             self.status_lbl.set_xalign(0.0)
             self.status_lbl.add_css_class("boru-mono")
             self.set_statusbar(self.status_lbl)
-            self.set_body(root)
+            self.set_body(shell)
             self._switch("library")
 
         def _switch(self, key: str) -> None:
-            self.stack.set_visible_child_name(key)
-            for k, btn in self.tab_btns.items():
-                if k == key:
-                    btn.add_css_class("boru-tab-active")
-                else:
-                    btn.remove_css_class("boru-tab-active")
+            self._set_nav_active(key)
 
         # --- Tab 1: Unified Multi-Account Library ---
         def _build_library_tab(self) -> Gtk.Widget:

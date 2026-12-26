@@ -26,9 +26,9 @@ PopupWindow {
 
     Rectangle {
         anchors.fill: parent
-        color: Theme.canvas
+        color: Theme.sheetBg
         border.width: 0
-        radius: 4
+        radius: Theme.radiusSheet
 
         ColumnLayout {
             id: mainCol
@@ -80,7 +80,7 @@ PopupWindow {
                     Rectangle {
                         Layout.fillWidth: true
                         Layout.preferredHeight: 28
-                        radius: 4
+                        radius: Theme.radiusCard
                         color: NotificationStore.dndEnabled ? Theme.warn : Theme.surface
                         border.width: 0
 
@@ -103,7 +103,7 @@ PopupWindow {
                     Rectangle {
                         Layout.preferredWidth: 94
                         Layout.preferredHeight: 28
-                        radius: 4
+                        radius: Theme.radiusCard
                         color: Theme.surface
                         border.width: 0
 
@@ -143,7 +143,7 @@ PopupWindow {
                         required property var modelData
                         Layout.fillWidth: true
                         Layout.preferredHeight: histCol.implicitHeight + 14
-                        radius: 4
+                        radius: Theme.radiusCard
                         color: Theme.surface
                         border.width: 0
 

@@ -158,3 +158,114 @@ def make_error_state(title: str, error_text: str) -> Gtk.Box:
     box.append(t)
     box.append(d)
     return box
+
+
+def make_floating_sheet(child: Gtk.Widget, padding: int = 16) -> Gtk.Box:
+    """Wrap single-view content inside a v2.0 20px floating matte sheet over the 82% shell."""
+    sheet = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+    sheet.add_css_class("boru-sheet-solo")
+    sheet.set_hexpand(True)
+    sheet.set_vexpand(True)
+    if padding > 0:
+        child.set_margin_start(padding)
+        child.set_margin_end(padding)
+        child.set_margin_top(padding)
+        child.set_margin_bottom(padding)
+    child.set_hexpand(True)
+    child.set_vexpand(True)
+    sheet.append(child)
+    return sheet
+
+
+def make_v2_shell_layout(
+    nav_items: list[tuple[str, str]],
+    on_select: Callable[[str], None] | None = None,
+    sidebar_title: str = "",
+    sidebar_subtitle: str = "",
+    sidebar_footer: Gtk.Widget | None = None,
+    sidebar_width: int = 204,
+) -> tuple[Gtk.Box, Gtk.Stack, dict[str, Gtk.Button], Callable[[str], None]]:
+    """Build v2.0 translucent sidebar + connected active tab + 20px floating content sheet.
+
+    Returns (shell_box, stack, nav_buttons, set_active).
+    """
+    shell_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=0)
+    shell_box.set_hexpand(True)
+    shell_box.set_vexpand(True)
+
+    sidebar = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+    sidebar.add_css_class("boru-sidebar")
+    sidebar.set_size_request(sidebar_width, -1)
+    sidebar.set_hexpand(False)
+    sidebar.set_vexpand(True)
+
+    if sidebar_title or sidebar_subtitle:
+        head = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        head.set_margin_start(10)
+        head.set_margin_end(14)
+        head.set_margin_top(4)
+        head.set_margin_bottom(10)
+        if sidebar_title:
+            tl = make_heading(sidebar_title)
+            head.append(tl)
+        if sidebar_subtitle:
+            sl = make_muted_label(sidebar_subtitle, wrap=False)
+            sl.set_ellipsize(Pango.EllipsizeMode.END)
+            sl.add_css_class("boru-caption")
+            head.append(sl)
+        sidebar.append(head)
+
+    stack = Gtk.Stack()
+    stack.set_transition_type(Gtk.StackTransitionType.CROSSFADE)
+    stack.set_transition_duration(180)
+    stack.set_hexpand(True)
+    stack.set_vexpand(True)
+
+    nav_buttons: dict[str, Gtk.Button] = {}
+
+    def set_active(key: str) -> None:
+        if stack.get_child_by_name(key) is not None:
+            stack.set_visible_child_name(key)
+        for k, b in nav_buttons.items():
+            if k == key:
+                b.add_css_class("boru-nav-item-active")
+            else:
+                b.remove_css_class("boru-nav-item-active")
+
+    for key, label in nav_items:
+        btn = Gtk.Button(label=label)
+        btn.add_css_class("boru-nav-item")
+        btn.set_hexpand(True)
+        child_lbl = btn.get_child()
+        if isinstance(child_lbl, Gtk.Label):
+            child_lbl.set_xalign(0.0)
+            child_lbl.set_ellipsize(Pango.EllipsizeMode.END)
+
+        def _clicked(_b: Gtk.Button, k: str = key) -> None:
+            set_active(k)
+            if on_select is not None:
+                on_select(k)
+
+        btn.connect("clicked", _clicked)
+        nav_buttons[key] = btn
+        sidebar.append(btn)
+
+    spacer = Gtk.Box()
+    spacer.set_vexpand(True)
+    sidebar.append(spacer)
+
+    if sidebar_footer is not None:
+        sidebar_footer.set_margin_end(10)
+        sidebar_footer.set_margin_bottom(6)
+        sidebar.append(sidebar_footer)
+
+    sheet = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+    sheet.add_css_class("boru-sheet")
+    sheet.set_hexpand(True)
+    sheet.set_vexpand(True)
+    sheet.append(stack)
+
+    shell_box.append(sidebar)
+    shell_box.append(sheet)
+    return shell_box, stack, nav_buttons, set_active
+

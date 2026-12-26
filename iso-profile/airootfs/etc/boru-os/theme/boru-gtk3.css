@@ -1,28 +1,31 @@
-/* Boru OS GTK3 / WebKitGTK Container Frame Stylesheet
- * Matte Kum Beji (light) and RAL 7016 (dark), 0px borderless surface separation, zero elevation effects.
- * Phase 3A Window Decoration Lock: 20px flat titlebar + top-right 14px circular buttons.
+/* Boru OS GTK3 / WebKitGTK Container Frame Stylesheet v2.0
+ * Matte Kum Beji (light) and RAL 7016 (dark), 82% shell, 20px rounding,
+ * 0px borderless separation, 12px knobless sliders, 9999px capsule buttons,
+ * 20px flat titlebar + top-right 14px circular window controls.
  */
 
 window.boru-shell-window,
 window.boru-shell-window.background {
-  background-color: #2B3033;
+  background-color: rgba(43, 48, 51, 0.82);
   color: #F2E6D8;
   border: none;
+  border-radius: 20px;
 }
 
 window.boru-shell-window.boru-light,
 window.boru-shell-window.boru-light.background {
-  background-color: #F2E6D8;
+  background-color: rgba(242, 230, 216, 0.82);
   color: #2B3033;
   border: none;
+  border-radius: 20px;
 }
 
 headerbar,
 .titlebar,
 headerbar.boru-headerbar {
   min-height: 20px;
-  padding: 0 6px;
-  background-color: #383E42;
+  padding: 0 8px;
+  background-color: transparent;
   background-image: none;
   color: #F2E6D8;
   border: none;
@@ -31,38 +34,88 @@ headerbar.boru-headerbar {
 window.boru-shell-window.boru-light headerbar,
 window.boru-shell-window.boru-light .titlebar,
 window.boru-shell-window.boru-light headerbar.boru-headerbar {
-  background-color: #FAF4EC;
+  background-color: transparent;
   background-image: none;
   color: #2B3033;
   border: none;
 }
 
-headerbar.boru-headerbar button {
-  min-height: 16px;
-  padding: 1px 8px;
+headerbar.boru-headerbar button,
+button {
+  min-height: 22px;
+  padding: 2px 10px;
   background-color: #31373B;
   background-image: none;
   color: #F2E6D8;
   border: none;
-  border-radius: 8px;
+  border-radius: 9999px;
 }
 
-headerbar.boru-headerbar button:hover {
+headerbar.boru-headerbar button:hover,
+button:hover {
   background-color: #434A4F;
 }
 
-window.boru-shell-window.boru-light headerbar.boru-headerbar button {
+window.boru-shell-window.boru-light headerbar.boru-headerbar button,
+window.boru-shell-window.boru-light button {
   background-color: #E8DAC9;
   background-image: none;
   color: #2B3033;
   border: none;
+  border-radius: 9999px;
 }
 
-window.boru-shell-window.boru-light headerbar.boru-headerbar button:hover {
+window.boru-shell-window.boru-light headerbar.boru-headerbar button:hover,
+window.boru-shell-window.boru-light button:hover {
   background-color: #DFCEBA;
 }
 
-/* Phase 3A: 14px circular top-right window control buttons */
+.boru-sheet {
+  background-color: rgba(56, 62, 66, 0.96);
+  border: none;
+  border-radius: 20px;
+}
+
+window.boru-shell-window.boru-light .boru-sheet {
+  background-color: rgba(250, 244, 236, 0.96);
+}
+
+/* v2.0 12px knobless full-capsule bar slider */
+scale trough {
+  min-height: 12px;
+  background-color: #31373B;
+  background-image: none;
+  border: none;
+  border-radius: 9999px;
+}
+
+window.boru-shell-window.boru-light scale trough {
+  background-color: #E8DAC9;
+}
+
+scale highlight {
+  min-height: 12px;
+  background-color: #F2E6D8;
+  background-image: none;
+  border: none;
+  border-radius: 9999px;
+}
+
+window.boru-shell-window.boru-light scale highlight {
+  background-color: #2B3033;
+}
+
+scale slider {
+  min-width: 0px;
+  min-height: 0px;
+  padding: 0;
+  margin: 0;
+  background-color: transparent;
+  background-image: none;
+  border: none;
+}
+
+/* v2.0 Window Decoration Lock: 14px circular top-right window control buttons */
 headerbar button.titlebutton,
 .titlebar button.titlebutton {
   min-width: 14px;

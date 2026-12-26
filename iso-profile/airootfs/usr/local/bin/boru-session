@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# boru-session - Boru OS iGPU-First Wayland (Hyprland) Session Launcher
+# boru-session - Boru OS iGPU-First Wayland (Wayfire 0.11) Session Launcher
 
 set -euo pipefail
 
@@ -69,25 +69,22 @@ detect_drm_devices() {
 }
 
 if [[ "${1:-}" == "--detect-drm-only" ]]; then
-  if [[ -n "${AQ_DRM_DEVICES:-}" ]]; then
-    printf 'AQ_DRM_DEVICES=%s\n' "${AQ_DRM_DEVICES}"
-  else
-    printf 'AQ_DRM_DEVICES=%s\n' "$(detect_drm_devices)"
-  fi
+  drm_out="${WLR_DRM_DEVICES:-$(detect_drm_devices)}"
+  printf 'WLR_DRM_DEVICES=%s\n' "${drm_out}"
   exit 0
 fi
 
-if [[ -z "${AQ_DRM_DEVICES:-}" ]]; then
+if [[ -z "${WLR_DRM_DEVICES:-}" ]]; then
   detected_drm="$(detect_drm_devices)"
   if [[ -n "${detected_drm}" ]]; then
-    export AQ_DRM_DEVICES="${detected_drm}"
+    export WLR_DRM_DEVICES="${detected_drm}"
   fi
 fi
 
 # Wayland & Toolkit Environment
-export XDG_CURRENT_DESKTOP="Hyprland"
+export XDG_CURRENT_DESKTOP="Wayfire"
 export XDG_SESSION_TYPE="wayland"
-export XDG_SESSION_DESKTOP="Hyprland"
+export XDG_SESSION_DESKTOP="Wayfire"
 export MOZ_ENABLE_WAYLAND="1"
 export QT_QPA_PLATFORM="wayland;xcb"
 export QT_AUTO_SCREEN_SCALE_FACTOR="1"
@@ -155,44 +152,20 @@ fi
 if [[ ! -f "${XDG_CONFIG_HOME}/MangoHud/MangoHud.conf" && -f "/etc/boru-os/mangohud/MangoHud.conf" ]]; then
   cp /etc/boru-os/mangohud/MangoHud.conf "${XDG_CONFIG_HOME}/MangoHud/MangoHud.conf"
 fi
-
-# Version-aware Hyprland configuration selection (.lua on >= 0.57, .conf on <= 0.56)
-select_hypr_config() {
-  if [[ -n "${BORU_HYPR_CONFIG:-}" && -f "${BORU_HYPR_CONFIG}" ]]; then
-    printf '%s\n' "${BORU_HYPR_CONFIG}"
-    return 0
-  fi
-
-  local minor="0"
-  if command -v Hyprland >/dev/null 2>&1; then
-    local ver_raw
-    ver_raw="$(Hyprland --version 2>/dev/null | head -n 1 || true)"
-    if [[ "${ver_raw}" =~ ([0-9]+)\.([0-9]+) ]]; then
-      local major="${BASH_REMATCH[1]}"
-      minor="${BASH_REMATCH[2]}"
-      if (( major > 0 )); then
-        minor=99
-      fi
-    fi
-  fi
-
-  if (( minor >= 57 )) && [[ -f "/etc/boru-os/hypr/hyprland.lua" ]]; then
-    printf '%s\n' "/etc/boru-os/hypr/hyprland.lua"
-  elif command -v start-hyprland >/dev/null 2>&1 && [[ -f "/etc/boru-os/hypr/hyprland.lua" ]] && (( minor == 0 )); then
-    printf '%s\n' "/etc/boru-os/hypr/hyprland.lua"
-  else
-    printf '%s\n' "/etc/boru-os/hypr/hyprland.conf"
-  fi
-}
-
-HYPR_CFG="$(select_hypr_config)"
-export HYPRLAND_CONFIG="${HYPR_CFG}"
-
-if command -v start-hyprland >/dev/null 2>&1; then
-  LAUNCH_CMD=(start-hyprland -- -c "${HYPR_CFG}")
-else
-  LAUNCH_CMD=(Hyprland -c "${HYPR_CFG}")
+if [[ ! -f "${XDG_CONFIG_HOME}/wayfire.ini" && -f "/etc/boru-os/wayfire/wayfire.ini" ]]; then
+  cp /etc/boru-os/wayfire/wayfire.ini "${XDG_CONFIG_HOME}/wayfire.ini"
 fi
+
+if [[ -n "${BORU_WAYFIRE_CONFIG:-}" && -f "${BORU_WAYFIRE_CONFIG}" ]]; then
+  WF_CFG="${BORU_WAYFIRE_CONFIG}"
+elif [[ -f "${XDG_CONFIG_HOME}/wayfire.ini" ]]; then
+  WF_CFG="${XDG_CONFIG_HOME}/wayfire.ini"
+else
+  WF_CFG="/etc/boru-os/wayfire/wayfire.ini"
+fi
+export WAYFIRE_CONFIG_FILE="${WF_CFG}"
+
+LAUNCH_CMD=(wayfire -c "${WAYFIRE_CONFIG_FILE}")
 
 if [[ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ]] && command -v dbus-run-session >/dev/null 2>&1; then
   exec dbus-run-session -- "${LAUNCH_CMD[@]}"

@@ -268,4 +268,15 @@ mod tests {
         let aud = ffi::AudioClient::connect();
         let _ = aud.snapshot();
     }
+
+    #[test]
+    fn wayfire_default_ini_matches_v2_spec() {
+        let def = wayfire::DEFAULT_WAYFIRE_INI;
+        assert!(def.contains("vwidth = 5"));
+        assert!(def.contains("vheight = 1"));
+        assert!(def.contains("kawase_iterations = 3"));
+        assert!(def.contains("boru-lock"));
+        assert!(def.contains("boru-idle"));
+        assert!(def.contains("autostart_wf_shell = false"));
+    }
 }

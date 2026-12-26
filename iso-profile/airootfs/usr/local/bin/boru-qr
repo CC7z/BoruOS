@@ -90,7 +90,7 @@ def launch_gui(initial_file: str | None = None) -> int:
 
     gi.require_version("Gtk", "4.0")
     from gi.repository import GLib, Gtk  # type: ignore
-    from boru_ui.widgets import make_badge, make_button, make_card  # noqa: E402
+    from boru_ui.widgets import make_floating_sheet, make_badge, make_button, make_card  # noqa: E402
     from boru_ui.window import BoruApplication, BoruWindow  # noqa: E402
 
     class QrWindow(BoruWindow):
@@ -139,7 +139,7 @@ def launch_gui(initial_file: str | None = None) -> int:
             rin.append(arow)
 
             box.append(rcard)
-            self.set_body(box)
+            self.set_body(make_floating_sheet(box, padding=14))
 
         def _scan_screen(self) -> None:
             self.set_visible(False)

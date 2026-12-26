@@ -195,11 +195,17 @@ if ! id -u {username} >/dev/null 2>&1; then
 else
   usermod -aG wheel,seat,video,audio,input,render {username}
 fi
-printf '%s:%s\\n' {username} '{password}' | chpasswd
+printf '%s\\n' {shlex.quote(f"{username}:{password}")} | chpasswd
+
+# Harden sudoers on installed hardware (password + BörüYüz PAM required)
+mkdir -p /etc/sudoers.d
+printf '%s\\n' '%wheel ALL=(ALL:ALL) ALL' > /etc/sudoers.d/10-boru-wheel
+chmod 0440 /etc/sudoers.d/10-boru-wheel
 
 USER_HOME="$(getent passwd {username} | cut -d: -f6)"
 mkdir -p "${{USER_HOME}}/.config/boru-os" "${{USER_HOME}}/.config/gtk-3.0" "${{USER_HOME}}/.config/gtk-4.0" "${{USER_HOME}}/.config/foot" "${{USER_HOME}}/.config/MangoHud" "${{USER_HOME}}/.local/share/Steam/compatibilitytools.d" "${{USER_HOME}}/BoruDrop/BoruKopru" "${{USER_HOME}}/Pictures/Screenshots"
 cp -f /etc/boru-os/theme/default-theme "${{USER_HOME}}/.config/boru-os/theme" 2>/dev/null || true
+cp -f /etc/boru-os/wayfire/wayfire.ini "${{USER_HOME}}/.config/wayfire.ini" 2>/dev/null || true
 cp -f /etc/gtk-3.0/settings.ini "${{USER_HOME}}/.config/gtk-3.0/settings.ini" 2>/dev/null || true
 cp -f /etc/gtk-4.0/settings.ini "${{USER_HOME}}/.config/gtk-4.0/settings.ini" 2>/dev/null || true
 cp -f /etc/boru-os/theme/boru-gtk3.css "${{USER_HOME}}/.config/gtk-3.0/gtk.css" 2>/dev/null || true
@@ -234,7 +240,7 @@ if [[ -f /boot/intel-ucode.img ]]; then
 fi
 
 cat > /boot/loader/entries/boruos.conf <<ENTRY_EOF
-title   Börü OS (BoruOS v1.0)
+title   Börü OS (BoruOS v2.0)
 linux   /vmlinuz-linux
 ${{UCODE_LINES}}initrd  /initramfs-linux.img
 options root=UUID=${{ROOT_UUID}} rootflags=subvol=@ rw quiet splash loglevel=3
@@ -284,7 +290,7 @@ def build_install_plan(spec: dict[str, Any]) -> dict[str, Any]:
     steps.append({"title": "Btrfs Alt Birimlerini (@, @home, @snapshots) Bağla", "cmd": ["bash", "-c", subvol_script]})
 
     if use_pacstrap:
-        steps.append({"title": "Sistem Paketlerini Kur (pacstrap)", "cmd": ["pacstrap", "-K", mnt, "base", "linux", "linux-firmware", "btrfs-progs", "networkmanager", "hyprland", "greetd"]})
+        steps.append({"title": "Sistem Paketlerini Kur (pacstrap)", "cmd": ["pacstrap", "-K", mnt, "base", "linux", "linux-firmware", "btrfs-progs", "networkmanager", "wayfire", "xdg-desktop-portal-wlr", "swayidle", "wlopm", "greetd"]})
     else:
         src_root = "/run/archiso/airootfs" if Path("/run/archiso/airootfs/usr").is_dir() else "/"
         rsync_cmd = [
@@ -391,14 +397,35 @@ def launch_gui() -> int:
             self._populate_disk_widgets()
 
         def _build_ui(self) -> None:
-            sc = Gtk.ScrolledWindow()
-            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
-            box.set_margin_start(14)
-            box.set_margin_end(14)
-            box.set_margin_top(12)
-            box.set_margin_bottom(12)
+            from boru_ui.widgets import make_v2_shell_layout
+
+            footer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+            footer.append(make_button("Diskleri Yenile", "default", lambda _b: self._refresh_disks()))
+
+            shell, stack, nav_btns, set_active = make_v2_shell_layout(
+                nav_items=[
+                    ("mode", "Disk & Kurulum Modu"),
+                    ("account", "Hesap & Bölge"),
+                    ("install", "Özet & Kurulum"),
+                ],
+                sidebar_title="BörüKur",
+                sidebar_subtitle="BoruOS v2.0 Kurulum",
+                sidebar_footer=footer,
+                sidebar_width=216,
+            )
+            self.stack = stack
+            self.tab_btns = nav_btns
+
+            def _page() -> Gtk.Box:
+                b = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+                b.set_margin_start(20)
+                b.set_margin_end(20)
+                b.set_margin_top(18)
+                b.set_margin_bottom(18)
+                return b
 
             # Step 1: Disk & Dual-Boot Mode
+            p_mode = _page()
             dcard, din = make_card("1. Kurulum Modu & Hedef Disk / Dual-Boot Bölümleri", tight=True)
             mrow = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
             mrow.append(Gtk.Label(label="Kurulum Modu:"))
@@ -407,10 +434,6 @@ def launch_gui() -> int:
             )
             self.mode_dd.connect("notify::selected", lambda _dd, _p: self._sync_mode_visibility())
             mrow.append(self.mode_dd)
-            sp = Gtk.Box()
-            sp.set_hexpand(True)
-            mrow.append(sp)
-            mrow.append(make_button("Diskleri Yenile", "default", lambda _b: self._refresh_disks()))
             din.append(mrow)
 
             self.full_disk_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
@@ -436,10 +459,12 @@ def launch_gui() -> int:
             self.dual_boot_box.append(r2)
             self.dual_boot_box.append(self.win_badge_row)
             din.append(self.dual_boot_box)
-            box.append(dcard)
+            p_mode.append(dcard)
+            stack.add_named(p_mode, "mode")
 
             # Step 2: Account & Localization
-            ucard, uin = make_card("2. Kullanıcı Hesabı, Parola ve Bölge (Europe/Istanbul • tr)", tight=True)
+            p_acc = _page()
+            ucard, uin = make_card("2. Kullanıcı Hesabı, Parola & Bölge (Europe/Istanbul • tr)", tight=True)
             g = Gtk.Grid()
             g.set_row_spacing(8)
             g.set_column_spacing(10)
@@ -469,9 +494,11 @@ def launch_gui() -> int:
             g.attach(Gtk.Label(label="Klavye:"), 0, 2, 1, 1)
             g.attach(self.e_keymap, 1, 2, 1, 1)
             uin.append(g)
-            box.append(ucard)
+            p_acc.append(ucard)
+            stack.add_named(p_acc, "account")
 
             # Step 3: Plan Preview & Execution
+            p_inst = _page()
             acard, ain = make_card("3. Kurulum Planı & Disk İşlemi", tight=True)
             brow = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
             brow.append(make_button("Kurulum Planını Önizle (Güvenli Dry-Run)", "default", lambda _b: self._run_install(dry_run=True)))
@@ -485,13 +512,14 @@ def launch_gui() -> int:
             self.log_tv = Gtk.TextView()
             self.log_tv.set_editable(False)
             self.log_tv.set_monospace(True)
-            self.log_tv.set_size_request(-1, 200)
+            self.log_tv.set_size_request(-1, 240)
             self.log_tv.add_css_class("boru-terminal-surface")
             ain.append(self.log_tv)
-            box.append(acard)
+            p_inst.append(acard)
+            stack.add_named(p_inst, "install")
 
-            sc.set_child(box)
-            self.set_body(sc)
+            self.set_body(shell)
+            set_active("mode")
             self._sync_mode_visibility()
 
         def _sync_mode_visibility(self) -> None:

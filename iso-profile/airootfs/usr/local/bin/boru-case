@@ -105,6 +105,7 @@ def launch_gui() -> int:
         make_heading,
         make_kv_row,
         make_section_label,
+        make_v2_shell_layout,
     )
     from boru_ui.window import BoruApplication, BoruWindow  # noqa: E402
 
@@ -118,39 +119,29 @@ def launch_gui() -> int:
             self._refresh_prefixes()
 
         def _build_ui(self) -> None:
-            root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
-
-            nav = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-            nav.add_css_class("boru-toolbar")
-            self.btn_t_vault = make_button("Hesap Kasaları (boru-vault)", "default", lambda _b: self._switch("vaults"))
-            self.btn_t_vault.add_css_class("boru-tab")
-            self.btn_t_win = make_button("Sanal C:\\ & BörüWin", "default", lambda _b: self._switch("win"))
-            self.btn_t_win.add_css_class("boru-tab")
-            nav.append(self.btn_t_vault)
-            nav.append(self.btn_t_win)
-            sp = Gtk.Box()
-            sp.set_hexpand(True)
-            nav.append(sp)
-            nav.append(make_button("Yenile", "flat", lambda _b: self._refresh_all()))
-            root.append(nav)
-
-            self.stack = Gtk.Stack()
-            self.stack.set_vexpand(True)
+            footer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+            footer.append(make_button("Yenile", "default", lambda _b: self._refresh_all()))
+            shell, stack, nav_btns, set_active = make_v2_shell_layout(
+                nav_items=[
+                    ("vaults", "Hesap Kasaları"),
+                    ("win", "Sanal C:\\ & BörüWin"),
+                ],
+                on_select=lambda k: self._switch(k),
+                sidebar_title="BörüCase",
+                sidebar_subtitle="İzole Kasalar & Wine",
+                sidebar_footer=footer,
+            )
+            self.stack = stack
+            self.tab_btns = nav_btns
+            self._set_nav_active = set_active
             self.stack.add_named(self._build_vaults_tab(), "vaults")
             self.stack.add_named(self._build_win_tab(), "win")
-            root.append(self.stack)
 
-            self.set_body(root)
+            self.set_body(shell)
             self._switch("vaults")
 
         def _switch(self, name: str) -> None:
-            self.stack.set_visible_child_name(name)
-            if name == "vaults":
-                self.btn_t_vault.add_css_class("boru-tab-active")
-                self.btn_t_win.remove_css_class("boru-tab-active")
-            else:
-                self.btn_t_win.add_css_class("boru-tab-active")
-                self.btn_t_vault.remove_css_class("boru-tab-active")
+            self._set_nav_active(name)
 
         def _build_vaults_tab(self) -> Gtk.Widget:
             box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)

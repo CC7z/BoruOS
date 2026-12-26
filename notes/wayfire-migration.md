@@ -1,6 +1,6 @@
-# Wayfire Migration Notes (for future compositor transition AI)
+# Wayfire Migration Notes — TAMAMLANDI (Börü OS v2.0)
 
-Börü OS is migrating its Wayland compositor from **Hyprland** to **Wayfire** in a separate task. Do **not** modify the legacy Hyprland configs (`hyprland.conf` / `hyprland.lua`) for the new v2.0 visual language — apps are already built for Wayfire's translucent matte surface & corner-rounding expectations.
+> **Durum:** Börü OS v2.0 itibarıyla **Hyprland tamamen kaldırıldı** ve **Wayfire 0.11** (5×1 çalışma alanı, `kawase` blur, `20px` yuvarlama, `0px` çerçevesiz, özel izole `BörüKilit` + `boru-idle` + `boru-wf-ipc` + `WayfireBridge.qml`) varsayılan ve tek kompozitör olarak etkinleştirildi.
 
 ## 1. Visual & Compositor Requirements (Börü OS v2.0 / Oxygen Labs Language)
 References:

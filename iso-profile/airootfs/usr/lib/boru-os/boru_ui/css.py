@@ -123,6 +123,14 @@ button.boru-win-ctrl-close {{
   margin: 2px 10px 10px 0px;
 }}
 
+.boru-sheet-solo {{
+  background-color: {sheet_bg};
+  background-image: none;
+  border: none;
+  border-radius: 20px;
+  margin: 2px 10px 10px 10px;
+}}
+
 .boru-toolbar {{
   background-color: transparent;
   background-image: none;
@@ -163,7 +171,9 @@ button.boru-win-ctrl-close {{
 }}
 
 .boru-sheet .boru-card,
-.boru-sheet .boru-card-tight {{
+.boru-sheet .boru-card-tight,
+.boru-sheet-solo .boru-card,
+.boru-sheet-solo .boru-card-tight {{
   background-color: {p['canvas']};
   border: none;
   border-radius: 16px;
@@ -178,7 +188,8 @@ button.boru-win-ctrl-close {{
   transition: background-color 90ms cubic-bezier(0.16, 1.0, 0.3, 1.0);
 }}
 
-.boru-sheet .boru-row {{
+.boru-sheet .boru-row,
+.boru-sheet-solo .boru-row {{
   background-color: {p['canvas']};
 }}
 
@@ -462,7 +473,8 @@ listbox row {{
   transition: background-color 120ms cubic-bezier(0.16, 1.0, 0.3, 1.0);
 }}
 
-.boru-sheet listbox row {{
+.boru-sheet listbox row,
+.boru-sheet-solo listbox row {{
   background-color: {p['canvas']};
 }}
 

@@ -19,9 +19,9 @@
 }
 
 #navigator-toolbox {
-  background-color: var(--boru-surface) !important;
+  background-color: var(--boru-shell, var(--boru-surface)) !important;
   background-image: none !important;
-  border-bottom: 1px solid var(--boru-border) !important;
+  border: none !important;
 }
 
 /* Collapse traditional browser tabs, bookmarks, and clutter */
@@ -46,9 +46,9 @@
   max-height: 20px !important;
   margin: 0 !important;
   padding: 0 6px !important;
-  background-color: var(--boru-surface) !important;
+  background-color: var(--boru-shell, var(--boru-surface)) !important;
   background-image: none !important;
-  border: 0 !important;
+  border: none !important;
   display: flex !important;
   align-items: center !important;
   justify-content: flex-end !important;
@@ -61,26 +61,26 @@
   height: 0 !important;
   padding: 0 !important;
   margin: 0 !important;
-  border: 0 !important;
+  border: none !important;
   opacity: 0 !important;
   overflow: hidden !important;
-  background-color: var(--boru-surface) !important;
+  background-color: var(--boru-sheet, var(--boru-surface)) !important;
   background-image: none !important;
   transition: max-height 180ms var(--boru-ease-spring), opacity 140ms var(--boru-ease-spring);
 }
 
 #nav-bar:focus-within {
-  max-height: 32px !important;
-  height: 32px !important;
-  padding: 3px 8px !important;
+  max-height: 36px !important;
+  height: 36px !important;
+  padding: 4px 10px !important;
   opacity: 1 !important;
-  border-top: 1px solid var(--boru-border) !important;
+  border: none !important;
 }
 
 #urlbar-background {
-  background-color: var(--boru-canvas) !important;
-  border: 1px solid var(--boru-border) !important;
-  border-radius: 3px !important;
+  background-color: var(--boru-input, var(--boru-canvas)) !important;
+  border: none !important;
+  border-radius: 12px !important;
 }
 
 #urlbar-input {

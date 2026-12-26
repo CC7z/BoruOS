@@ -219,54 +219,27 @@ def launch_gui() -> int:
             self._render_profiles()
 
         def _build_ui(self) -> None:
-            sc = Gtk.ScrolledWindow()
-            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
-            box.set_margin_start(14)
-            box.set_margin_end(14)
-            box.set_margin_top(14)
-            box.set_margin_bottom(14)
+            from boru_ui.widgets import make_v2_shell_layout
 
-            # HUD Configuration Card
-            hcard, hin = make_card("Köşe Performans HUD (MangoHud — Göze Batmayan Yatay Şerit)")
-            preview = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=14)
-            preview.add_css_class("boru-terminal-surface")
-            preview.set_margin_bottom(6)
-            for txt, cls in (("FPS  144", "boru-mono"), ("GPU: 58%", "boru-ok-text"), ("CPU: 24%", "boru-info-text")):
-                lbl = Gtk.Label(label=txt)
-                lbl.add_css_class("boru-mono")
-                lbl.add_css_class(cls)
-                lbl.set_margin_start(8)
-                lbl.set_margin_end(8)
-                lbl.set_margin_top(6)
-                lbl.set_margin_bottom(6)
-                preview.append(lbl)
-            hin.append(preview)
+            shell, stack, nav_btns, set_active = make_v2_shell_layout(
+                nav_items=[
+                    ("profiles", "Oyun Profilleri"),
+                    ("hud", "Köşe Performans HUD"),
+                ],
+                sidebar_title="BörüGame",
+                sidebar_subtitle="MangoHud & Profiller",
+                sidebar_width=210,
+            )
+            self.stack = stack
+            self.tab_btns = nav_btns
 
-            hrow = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
-            hrow.append(Gtk.Label(label="HUD Etkin:"))
-            self.hud_sw = Gtk.Switch()
-            self.hud_sw.set_active(bool(self.hud_cfg.get("enabled", True)))
-            hrow.append(self.hud_sw)
-
-            hrow.append(Gtk.Label(label="Köşe:"))
-            positions = ["top-left", "top-right", "bottom-left", "bottom-right"]
-            self.pos_dd = Gtk.DropDown.new_from_strings(positions)
-            if self.hud_cfg.get("position") in positions:
-                self.pos_dd.set_selected(positions.index(self.hud_cfg["position"]))
-            hrow.append(self.pos_dd)
-
-            hrow.append(Gtk.Label(label="Font (px):"))
-            self.fsz_spin = Gtk.SpinButton.new_with_range(12, 28, 1)
-            self.fsz_spin.set_value(int(self.hud_cfg.get("font_size", 16)))
-            hrow.append(self.fsz_spin)
-
-            sp = Gtk.Box()
-            sp.set_hexpand(True)
-            hrow.append(sp)
-            hrow.append(make_button("HUD Ayarını Kaydet", "primary", lambda _b: self._save_hud(positions)))
-            hin.append(hrow)
-            hin.append(make_kv_row("Oyun İçi Canlı Aç/Kapat Kısayolu", str(self.hud_cfg.get("toggle_key", "Shift_R+F12"))))
-            box.append(hcard)
+            # Tab 1: Profiles
+            sc_p = Gtk.ScrolledWindow()
+            p_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+            p_box.set_margin_start(18)
+            p_box.set_margin_end(18)
+            p_box.set_margin_top(16)
+            p_box.set_margin_bottom(16)
 
             # New Game Profile Card
             pcard, pin = make_card("Oyun Bazlı Profil Ekle (FPS Kilidi • FSR • Otomatik Turbo)")
@@ -306,14 +279,67 @@ def launch_gui() -> int:
             prow.append(psp)
             prow.append(make_button("Profil Ekle", "primary", lambda _b: self._add_profile()))
             pin.append(prow)
-            box.append(pcard)
+            p_box.append(pcard)
 
-            box.append(make_heading("Kayıtlı Oyun Profilleri"))
+            p_box.append(make_heading("Kayıtlı Oyun Profilleri"))
             self.prof_list = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
-            box.append(self.prof_list)
+            p_box.append(self.prof_list)
+            sc_p.set_child(p_box)
+            stack.add_named(sc_p, "profiles")
 
-            sc.set_child(box)
-            self.set_body(sc)
+            # Tab 2: HUD
+            sc_h = Gtk.ScrolledWindow()
+            h_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+            h_box.set_margin_start(18)
+            h_box.set_margin_end(18)
+            h_box.set_margin_top(16)
+            h_box.set_margin_bottom(16)
+
+            hcard, hin = make_card("Köşe Performans HUD (MangoHud — Göze Batmayan Yatay Şerit)")
+            preview = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=14)
+            preview.add_css_class("boru-terminal-surface")
+            preview.set_margin_bottom(6)
+            for txt, cls in (("FPS  144", "boru-mono"), ("GPU: 58%", "boru-ok-text"), ("CPU: 24%", "boru-info-text")):
+                lbl = Gtk.Label(label=txt)
+                lbl.add_css_class("boru-mono")
+                lbl.add_css_class(cls)
+                lbl.set_margin_start(8)
+                lbl.set_margin_end(8)
+                lbl.set_margin_top(6)
+                lbl.set_margin_bottom(6)
+                preview.append(lbl)
+            hin.append(preview)
+
+            hrow = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+            hrow.append(Gtk.Label(label="HUD Etkin:"))
+            self.hud_sw = Gtk.Switch()
+            self.hud_sw.set_active(bool(self.hud_cfg.get("enabled", True)))
+            hrow.append(self.hud_sw)
+
+            hrow.append(Gtk.Label(label="Köşe:"))
+            positions = ["top-left", "top-right", "bottom-left", "bottom-right"]
+            self.pos_dd = Gtk.DropDown.new_from_strings(positions)
+            if self.hud_cfg.get("position") in positions:
+                self.pos_dd.set_selected(positions.index(self.hud_cfg["position"]))
+            hrow.append(self.pos_dd)
+
+            hrow.append(Gtk.Label(label="Font (px):"))
+            self.fsz_spin = Gtk.SpinButton.new_with_range(12, 28, 1)
+            self.fsz_spin.set_value(int(self.hud_cfg.get("font_size", 16)))
+            hrow.append(self.fsz_spin)
+
+            sp = Gtk.Box()
+            sp.set_hexpand(True)
+            hrow.append(sp)
+            hrow.append(make_button("HUD Ayarını Kaydet", "primary", lambda _b: self._save_hud(positions)))
+            hin.append(hrow)
+            hin.append(make_kv_row("Oyun İçi Canlı Aç/Kapat Kısayolu", str(self.hud_cfg.get("toggle_key", "Shift_R+F12"))))
+            h_box.append(hcard)
+            sc_h.set_child(h_box)
+            stack.add_named(sc_h, "hud")
+
+            self.set_body(shell)
+            set_active("profiles")
 
         def _save_hud(self, positions: list[str]) -> None:
             idx = self.pos_dd.get_selected()

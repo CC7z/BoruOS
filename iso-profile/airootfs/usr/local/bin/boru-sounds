@@ -150,6 +150,7 @@ def launch_gui() -> int:
         make_heading,
         make_kv_row,
         make_muted_label,
+        make_v2_shell_layout,
     )
     from boru_ui.window import BoruApplication, BoruWindow  # noqa: E402
 
@@ -163,39 +164,29 @@ def launch_gui() -> int:
             GLib.timeout_add(2500, self._on_tick)
 
         def _build_ui(self) -> None:
-            root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
-
-            nav = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-            nav.add_css_class("boru-toolbar")
-            self.btn_mix = make_button("Uygulama Karıştırıcı", "default", lambda _b: self._switch("mixer"))
-            self.btn_mix.add_css_class("boru-tab")
-            self.btn_lofi = make_button("Otomatik Odaklayıcı Lofi", "default", lambda _b: self._switch("lofi"))
-            self.btn_lofi.add_css_class("boru-tab")
-            nav.append(self.btn_mix)
-            nav.append(self.btn_lofi)
-            sp = Gtk.Box()
-            sp.set_hexpand(True)
-            nav.append(sp)
-            nav.append(make_button("Yenile", "flat", lambda _b: self._on_tick()))
-            root.append(nav)
-
-            self.stack = Gtk.Stack()
-            self.stack.set_vexpand(True)
+            footer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+            footer.append(make_button("Yenile", "default", lambda _b: self._on_tick()))
+            shell, stack, nav_btns, set_active = make_v2_shell_layout(
+                nav_items=[
+                    ("mixer", "Uygulama Karıştırıcı"),
+                    ("lofi", "Odaklayıcı Lofi"),
+                ],
+                on_select=lambda k: self._switch(k),
+                sidebar_title="BörüSounds",
+                sidebar_subtitle="PipeWire & Lofi",
+                sidebar_footer=footer,
+            )
+            self.stack = stack
+            self.tab_btns = nav_btns
+            self._set_nav_active = set_active
             self.stack.add_named(self._build_mixer_tab(), "mixer")
             self.stack.add_named(self._build_lofi_tab(), "lofi")
-            root.append(self.stack)
 
-            self.set_body(root)
+            self.set_body(shell)
             self._switch("mixer")
 
         def _switch(self, name: str) -> None:
-            self.stack.set_visible_child_name(name)
-            if name == "mixer":
-                self.btn_mix.add_css_class("boru-tab-active")
-                self.btn_lofi.remove_css_class("boru-tab-active")
-            else:
-                self.btn_lofi.add_css_class("boru-tab-active")
-                self.btn_mix.remove_css_class("boru-tab-active")
+            self._set_nav_active(name)
 
         def _build_mixer_tab(self) -> Gtk.Widget:
             sc = Gtk.ScrolledWindow()
