@@ -1,5 +1,7 @@
 # Börü OS
 
+[v2.0 Rust ve GTK4 geçiş durumu](notes/rust-gtk4-migration.md) uygulama bazında işlevleri, kalan Python bağımlılıklarını ve test adımlarını içerir.
+
 Saf **Arch Linux (`archiso`)** tabanlı, klasik masaüstü ortamı (GNOME/KDE vb.) barındırmayan, modern donanımlarla uyumlu ve GitHub Actions üzerinde bulutta ISO olarak derlenen özel işletim sistemi.
 
 ## Faz 1: Çekirdek İskelet, Açılış ve Temel Donanım Kontrolü

@@ -359,6 +359,36 @@ entry:focus,
   border: none;
 }}
 
+.boru-utilities spinbutton,
+.boru-utilities spinbutton text,
+.boru-utilities spinbutton button {{
+  background-color: {input};
+  background-image: none;
+  color: {text};
+  border: none;
+  border-radius: 9999px;
+  font-family: "{mono}", monospace;
+  font-variant-numeric: tabular-nums;
+}}
+.boru-utilities spinbutton button:hover {{
+  background-color: {hover};
+}}
+.boru-utilities checkbutton check {{
+  background-color: {input};
+  background-image: none;
+  border: none;
+  border-radius: 9999px;
+  min-width: 18px;
+  min-height: 18px;
+}}
+.boru-utilities checkbutton check:checked {{
+  background-color: {ok};
+  color: {accent_c};
+}}
+.boru-sheet.boru-utilities {{
+  padding: 20px;
+}}
+
 dropdown > button {{
   background-color: {input};
   background-image: none;

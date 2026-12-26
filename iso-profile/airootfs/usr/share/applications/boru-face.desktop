@@ -1,0 +1,9 @@
+[Desktop Entry]
+Name=BörüYüz
+Comment=Yüz kaydı ve kamera doğrulaması
+Exec=/usr/local/bin/boru-face
+Icon=boru-ayar
+Terminal=false
+Type=Application
+Categories=System;Utility;
+StartupWMClass=org.boruos.face

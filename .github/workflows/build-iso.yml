@@ -117,7 +117,7 @@ jobs:
           pacman-key --init
           pacman-key --populate archlinux
           pacman -Sy --noconfirm archlinux-keyring
-          pacman -Syu --noconfirm archiso librsvg cmake base-devel git pciutils pkgconf python curl jq rust gtk4 vte4 libpulse
+          pacman -Syu --noconfirm archiso librsvg cmake base-devel git pciutils pkgconf python curl jq rust gtk4 gtk4-layer-shell vte4 libpulse
 
       - name: Assemble Boru OS archiso profile, RyzenAdj, and native ArtCraft packages
         env:
@@ -276,8 +276,8 @@ jobs:
             done
           fi
 
-          # Build native Rust + GTK4 boru-files, boru-kurtgozu, boru-pad, boru-hesap, boru-terminal, boru-archive, boru-kesit, and boru-ayar and install into airootfs
-          cargo build --release --manifest-path "${GITHUB_WORKSPACE}/apps/Cargo.toml" -p boru-files -p boru-kurtgozu -p boru-pad -p boru-hesap -p boru-terminal -p boru-archive -p boru-kesit -p boru-ayar
+          # Build native GTK4 apps and stage their launchers and compatibility backends
+          cargo build --release --manifest-path "${GITHUB_WORKSPACE}/apps/Cargo.toml" -p boru-files -p boru-kurtgozu -p boru-pad -p boru-hesap -p boru-terminal -p boru-archive -p boru-kesit -p boru-ayar -p boru-desktop --locked
           install -m 755 "${GITHUB_WORKSPACE}/apps/target/release/boru-files" \
             "${PROFILE_DIR}/airootfs/usr/local/bin/boru-files"
           install -m 755 "${GITHUB_WORKSPACE}/apps/target/release/boru-kurtgozu" \
@@ -294,6 +294,9 @@ jobs:
             "${PROFILE_DIR}/airootfs/usr/local/bin/boru-kesit"
           install -m 755 "${GITHUB_WORKSPACE}/apps/target/release/boru-ayar" \
             "${PROFILE_DIR}/airootfs/usr/local/bin/boru-ayar"
+
+          cargo test --release --locked --manifest-path "${GITHUB_WORKSPACE}/apps/Cargo.toml" -p boru-desktop
+          bash "${GITHUB_WORKSPACE}/scripts/install-desktop.sh" "${PROFILE_DIR}/airootfs" "${GITHUB_WORKSPACE}/apps/target/release"
 
           # Run full BoruOS v1.0 verification suite (Phases 3C-1, 3C-2, 3D & 4) before mkarchiso
           python3 "${GITHUB_WORKSPACE}/scripts/verify-all.py"

@@ -15,6 +15,7 @@ from typing import Any
 
 def _load_face_module() -> Any:
     for cand in (
+        Path("/usr/local/lib/boru-v1/boru-face"),
         Path(__file__).resolve().with_name("boru-face"),
         Path("/usr/local/bin/boru-face"),
     ):
