@@ -1054,9 +1054,10 @@ pub fn parse_waydroid_apps(output: &str) -> Vec<CatalogApp> {
     let mut cur: BTreeMap<String, String> = BTreeMap::new();
     for line in output.lines().chain(std::iter::once("")) {
         let s = line.trim();
-        if s.is_empty() {
+        // Waydroid may list consecutive applications without blank separators.
+        if s.is_empty() || (s.starts_with("Name:") && cur.contains_key("packageName")) {
             if let Some(pkg) = cur.get("packageName").cloned() {
-                if !pkg.is_empty() {
+                if validate_pkg_id(&pkg).is_ok() {
                     let name = cur.get("Name").cloned().unwrap_or_else(|| pkg.clone());
                     let ver = cur
                         .get("Version")
@@ -1070,7 +1071,6 @@ pub fn parse_waydroid_apps(output: &str) -> Vec<CatalogApp> {
                 }
             }
             cur.clear();
-            continue;
         }
         if let Some((k, v)) = s.split_once(':') {
             cur.insert(k.trim().to_string(), v.trim().to_string());
@@ -2307,6 +2307,38 @@ mod tests {
         }
         header.set_cksum();
         builder.append(&header, data).expect("append raw entry");
+    }
+
+    #[test]
+    fn waydroid_consecutive_apps_keep_launch_identity() {
+        let apps = parse_waydroid_apps(
+            "Name: Bir
+packageName: org.test.one
+Name: İki
+packageName: org.test.two
+",
+        );
+        assert_eq!(apps.len(), 2);
+        assert_eq!(apps[0].name, "Bir");
+        assert_eq!(apps[1].name, "İki");
+        for app in apps {
+            assert!(app.installed);
+            let cmd = build_pkg_action_cmd(&app.source, "launch", &app.id, "").unwrap();
+            assert_eq!(cmd, ["waydroid", "app", "launch", app.id.as_str()]);
+        }
+    }
+
+    #[test]
+    fn waydroid_skips_incomplete_or_invalid_records() {
+        let data = "Name: Missing
+
+Name: Broken
+packageName: --bad
+
+packageName: org.ok";
+        let apps = parse_waydroid_apps(data);
+        assert_eq!(apps.len(), 1);
+        assert_eq!(apps[0].id, "org.ok");
     }
 
     #[test]

@@ -305,7 +305,7 @@ void boru_vte_setup_url_matches(GtkWidget *w) {
     };
     for (size_t i = 0; PATTERNS[i] != NULL; ++i) {
         GError *err = NULL;
-        VteRegex *rx = vte_regex_new_for_match(PATTERNS[i], -1, VTE_REGEX_FLAGS_DEFAULT, &err);
+        VteRegex *rx = vte_regex_new_for_match(PATTERNS[i], -1, VTE_REGEX_FLAGS_DEFAULT | BORU_PCRE2_MULTILINE, &err);
         if (rx) {
             int tag = vte_terminal_match_add_regex(t, rx, 0);
             if (tag >= 0) {

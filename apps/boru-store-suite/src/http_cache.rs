@@ -717,6 +717,7 @@ pub fn detect_image_ext(raw: &[u8]) -> Option<&'static str> {
 
 pub fn fetch_image_cached(
     url: &str,
+    allow_network: bool,
     max_bytes: usize,
     timeout_secs: u64,
     cache_root: Option<&Path>,
@@ -729,7 +730,7 @@ pub fn fetch_image_cached(
     for ext in [".png", ".jpg", ".webp", ".gif", ".svg"] {
         let cand = mroot.join(format!("{digest}{ext}"));
         if let Ok(meta) = fs::metadata(&cand) {
-            if meta.is_file() && meta.len() > 16 {
+            if meta.is_file() && meta.len() > 16 && meta.len() <= max_bytes as u64 {
                 let mtime = meta
                     .modified()
                     .ok()
@@ -743,6 +744,9 @@ pub fn fetch_image_cached(
         }
     }
 
+    if !allow_network {
+        return None;
+    }
     let raw = http_get_bytes(&clean, max_bytes, &[], timeout_secs).ok()?;
     let ext = detect_image_ext(&raw)?;
     let target = mroot.join(format!("{digest}{ext}"));
@@ -808,7 +812,7 @@ pub fn render_fallback_logo_svg(
     let w = width.max(24);
     let h = height.max(24);
 
-    let key = format!("{label_text}|{accent}|{bg}|{fg}|{w}x{h}");
+    let key = format!("{skey}|{label_text}|{accent}|{bg}|{fg}|{w}x{h}");
     let digest = &sha256_hex(key.as_bytes())[..16];
     let mroot = cache_root
         .map(PathBuf::from)
@@ -823,7 +827,7 @@ pub fn render_fallback_logo_svg(
     let bar_h = ((h as f32) * 0.12).max(4.0) as u32;
     let rx = 10u32;
 
-    let svg = if (w as f32) > (h as f32) * 1.4 {
+    let svg = if h >= 96 && (w as f32) > (h as f32) * 1.4 {
         let badge_w = ((skey.len() as u32) * 9 + 18).clamp(64, w.saturating_sub(24).max(64));
         let tag_label = xml_escape(&skey.to_uppercase().chars().take(14).collect::<String>());
         format!(
@@ -912,6 +916,32 @@ pub fn run_cmd_args(program: &str, args: &[String]) -> Result<(i32, String, Stri
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn offline_media_respects_size_limit_and_cache_key() {
+        let td = TempDirGuard::new("boru-offline-media").unwrap();
+        let url = "https://example.org/cover.svg";
+        let path = td.path().join(format!("{}.svg", &sha256_hex(url.as_bytes())[..24]));
+        let cached = |limit| fetch_image_cached(url, false, limit, 1, Some(td.path()));
+        assert_eq!(cached(512), None);
+        fs::write(&path, r#"<svg xmlns="http://www.w3.org/2000/svg"/>"#).unwrap();
+        assert_eq!(cached(20), None);
+        assert_eq!(cached(512), Some(path));
+    }
+
+    #[test]
+    fn fallback_cover_keeps_source_and_theme_separate() {
+        let td = TempDirGuard::new("boru-covers").unwrap();
+        let logo = |src, mode| {
+            render_fallback_logo_svg("Test Game", src, mode, 240, 120, Some(td.path())).unwrap()
+        };
+        let steam = logo("steam", "light");
+        let aur = logo("aur", "light");
+        assert_ne!(steam, aur);
+        assert_ne!(steam, logo("steam", "dark"));
+        assert!(fs::read_to_string(steam).unwrap().contains("STEAM"));
+        assert!(fs::read_to_string(aur).unwrap().contains("AUR"));
+    }
 
     #[test]
     fn https_validator_accepts_https_and_rejects_insecure_schemes() {

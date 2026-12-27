@@ -1188,7 +1188,17 @@ fn create_pane(state: &Rc<RefCell<AppState>>, tab_id: u64, req: &SpawnRequest) -
     {
         let fc = EventControllerFocus::new();
         let st = state.clone();
-        fc.connect_enter(move |_| set_active_pane(&st, tab_id, pane_id));
+        // GTK emits enter synchronously during tab and split mutations.
+        // Wait for those borrows to end and ignore already superseded focus.
+        fc.connect_enter(move |focus| {
+            let state = st.clone();
+            let focus = focus.clone();
+            glib::idle_add_local_once(move || {
+                if focus.contains_focus() {
+                    set_active_pane(&state, tab_id, pane_id);
+                }
+            });
+        });
         vte.widget().add_controller(fc);
     }
 

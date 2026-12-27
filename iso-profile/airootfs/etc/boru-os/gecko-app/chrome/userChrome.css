@@ -1,6 +1,6 @@
 /* Börü OS Gecko Web App Container Stylesheet
- * Enforces 20px flat titlebar + top-right 14px circular window controls.
- * Hides classic browser tabs/address clutter; Ctrl+L reveals address bar on focus.
+ * Compact flat titlebar + top-right 14px circular window controls.
+ * Keeps Firefox tabs accessible; Ctrl+L reveals address bar on focus.
  */
 
 @import url("boru-palette.css");
@@ -24,34 +24,38 @@
   border: none !important;
 }
 
-/* Collapse traditional browser tabs, bookmarks, and clutter */
-#tabbrowser-tabs,
-#TabsToolbar-customization-target,
-#alltabs-button,
-#tabs-newtab-button,
-#new-tab-button,
-#firefox-view-button,
+/* Keep native tab scrolling, overflow, new-tab and private-mode indicators. */
 #PersonalToolbar,
-.titlebar-spacer,
-.private-browsing-indicator-with-label {
+#firefox-view-button,
+.titlebar-spacer {
   display: none !important;
   visibility: collapse !important;
 }
 
-/* Ultra-slim 20px flat titlebar */
+/* Let the tab strip grow beyond the 20px minimum for larger fonts. */
+#TabsToolbar {
+  --tab-min-height: 28px !important;
+  --tab-block-margin: 2px !important;
+  color: var(--boru-text) !important;
+}
+
+#TabsToolbar .tab-content,
+#TabsToolbar .tab-label {
+  color: var(--boru-text) !important;
+}
+
+.tab-background:is([selected], [multiselected]) {
+  background: var(--boru-canvas) !important;
+}
+
 #titlebar,
 #TabsToolbar {
-  height: 20px !important;
   min-height: 20px !important;
-  max-height: 20px !important;
   margin: 0 !important;
   padding: 0 6px !important;
   background-color: var(--boru-shell, var(--boru-surface)) !important;
   background-image: none !important;
   border: none !important;
-  display: flex !important;
-  align-items: center !important;
-  justify-content: flex-end !important;
 }
 
 /* Hide URL navigation bar at rest; reveal on Ctrl+L focus */
@@ -67,6 +71,11 @@
   background-color: var(--boru-sheet, var(--boru-surface)) !important;
   background-image: none !important;
   transition: max-height 180ms var(--boru-ease-spring), opacity 140ms var(--boru-ease-spring);
+}
+
+#urlbar:not([focused]):not([open]) {
+  opacity: 0 !important;
+  pointer-events: none !important;
 }
 
 #nav-bar:focus-within {
@@ -120,7 +129,6 @@
   border: none !important;
   background-image: none !important;
   position: relative !important;
-  display: inline-flex !important;
   align-items: center !important;
   justify-content: center !important;
   cursor: pointer !important;

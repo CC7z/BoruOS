@@ -162,7 +162,18 @@ fn stage_profile(profile_dir: &Path) -> Result<(), String> {
         .map_err(|e| format!("Palet CSS yazılamadı: {e}"))
 }
 
-fn build_firefox_cmd(profile_dir: &Path, target_url: &str, isolated: bool) -> Vec<String> {
+#[derive(Clone, Copy, PartialEq)]
+enum OpenMode {
+    Tab,
+    Window,
+}
+
+fn build_firefox_cmd(
+    profile_dir: &Path,
+    target_url: &str,
+    isolated: bool,
+    mode: OpenMode,
+) -> Vec<String> {
     let firefox_bin = which("firefox")
         .map(|p| p.to_string_lossy().into_owned())
         .unwrap_or_else(|| "firefox".to_string());
@@ -176,14 +187,17 @@ fn build_firefox_cmd(profile_dir: &Path, target_url: &str, isolated: bool) -> Ve
         profile_dir.to_string_lossy().into_owned(),
     ];
     if isolated {
-        cmd.extend(["--no-remote".into(), "--new-instance".into(), target_url.into()]);
-        return cmd;
-    }
-    let has_lock = profile_dir.join(".parentlock").exists() || profile_dir.join("lock").exists();
-    if !has_lock {
+        cmd.extend(["--no-remote".into(), "--new-instance".into()]);
+    } else if !profile_dir.join(".parentlock").exists()
+        && profile_dir.join("lock").symlink_metadata().is_err()
+    {
         cmd.push("--new-instance".into());
     }
-    cmd.extend(["--new-window".into(), target_url.into()]);
+    let flag = match mode {
+        OpenMode::Tab => "--new-tab",
+        OpenMode::Window => "--new-window",
+    };
+    cmd.extend([flag.into(), target_url.into()]);
     cmd
 }
 
@@ -206,10 +220,12 @@ fn print_help() {
     println!(
         "Kullanım: boru-web [seçenekler] [hedef...]
 
-Börü OS Gecko (Firefox) Web Kapsayıcısı (20px başlık çubuğu, DuckDuckGo varsayılan)
+Börü OS Gecko (Firefox) Web Kapsayıcısı (sekmeli pencere, DuckDuckGo varsayılan)
 
 Seçenekler:
   --profile <ad>    Opsiyonel adlandırılmış izole profil
+  --new-tab         Hedefi yeni sekmede aç (bağlantılar için varsayılan)
+  --new-window      Yeni pencere aç (hedef yoksa varsayılan)
   --isolated        Bu pencere için geçici izole profil oluştur
   --resolve-only    Yalnızca hedef URL'yi çöz ve yazdır
   --dry-run         Profili hazırla ve komutu çalıştırmadan yazdır
@@ -228,6 +244,7 @@ pub fn run(args: &[String]) -> i32 {
     }
 
     let mut profile_name: Option<String> = None;
+    let mut mode = None;
     let mut isolated = false;
     let mut resolve_only = false;
     let mut dry_run = false;
@@ -236,14 +253,28 @@ pub fn run(args: &[String]) -> i32 {
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
+            "--new-tab" | "--new-window" => {
+                let requested = if args[i] == "--new-tab" {
+                    OpenMode::Tab
+                } else {
+                    OpenMode::Window
+                };
+                if mode.is_some_and(|m| m != requested) {
+                    eprintln!("[boru-web] --new-tab ve --new-window birlikte kullanılamaz.");
+                    return 2;
+                }
+                mode = Some(requested);
+            }
             "--isolated" => isolated = true,
             "--resolve-only" => resolve_only = true,
             "--dry-run" => dry_run = true,
             "--profile" => {
-                if let Some(p) = args.get(i + 1) {
-                    profile_name = Some(p.clone());
-                    i += 1;
-                }
+                let Some(p) = args.get(i + 1).filter(|p| !p.starts_with('-')) else {
+                    eprintln!("[boru-web] --profile için bir ad gerekiyor.");
+                    return 2;
+                };
+                profile_name = Some(p.clone());
+                i += 1;
             }
             s if s.starts_with("--profile=") => {
                 profile_name = s.strip_prefix("--profile=").map(ToString::to_string);
@@ -270,7 +301,12 @@ pub fn run(args: &[String]) -> i32 {
         eprintln!("[boru-web] Hata: {e}");
         return 1;
     }
-    let cmd = build_firefox_cmd(&profile_dir, &target_url, isolated);
+    let mode = mode.unwrap_or(if targets.is_empty() || isolated {
+        OpenMode::Window
+    } else {
+        OpenMode::Tab
+    });
+    let cmd = build_firefox_cmd(&profile_dir, &target_url, isolated, mode);
     if dry_run {
         println!("MOZ_ENABLE_WAYLAND=1 {}", shell_join(&cmd));
         return 0;

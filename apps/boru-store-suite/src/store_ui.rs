@@ -384,6 +384,43 @@ fn spawn_bg<T: Send + 'static, F: FnOnce() -> T + Send + 'static, C: FnOnce(T) +
     });
 }
 
+fn card_image(name: &str, source: &str, url: &str, mode: &str, online: bool, cover: bool) -> Picture {
+    let pic = Picture::new();
+    let (w, h) = if cover { (128, 64) } else { (48, 48) };
+    pic.set_size_request(w, h);
+    pic.set_can_shrink(true);
+    pic.set_valign(Align::Center);
+    pic.set_alternative_text(Some(name));
+    if let Ok(path) = render_fallback_logo_svg(name, source, mode, w as u32, h as u32, None) {
+        pic.set_filename(Some(path));
+    }
+    if let Ok(url) = validate_https_url(url) {
+        let weak = pic.downgrade();
+        glib::spawn_future_local(async move {
+            let image = gtk4::gio::spawn_blocking(move || {
+                fetch_image_cached(&url, online, 1_500_000, 6, None)
+            }).await;
+            if let (Some(pic), Ok(Some(path))) = (weak.upgrade(), image) {
+                if let Ok(texture) = gdk::Texture::from_filename(path) {
+                    pic.set_paintable(Some(&texture));
+                }
+            }
+        });
+    }
+    pic
+}
+
+fn progress_label(done: u64, total: u64, phase: &str) -> String {
+    if phase != "İndiriliyor" {
+        return phase.to_owned();
+    }
+    if total == 0 {
+        return format!("{phase} • {}", format_bytes(done));
+    }
+    let percent = (done.min(total) as u128 * 100) / total as u128;
+    format!("{phase} • %{percent}")
+}
+
 // --- BörüStore Window State ---
 
 #[derive(Clone)]
@@ -558,9 +595,9 @@ impl StoreCtx {
                 ctx.side_fx_lbl
                     .set_label(&format!("$ ₺{usd:.2} | € ₺{eur:.2}"));
                 *ctx.fx_info.borrow_mut() = res.fx;
-                ctx.render_games(&res.cards);
+                ctx.render_games(&res.cards, allow_network);
                 if ctx.games_search.text().trim().is_empty() {
-                    ctx.render_discover_games(&res.cards);
+                    ctx.render_discover_games(&res.cards, allow_network);
                 }
                 ctx.set_status(&format!(
                     "{} oyun kartı yüklendi ({}).",
@@ -575,14 +612,14 @@ impl StoreCtx {
         );
     }
 
-    fn render_discover_games(&self, cards: &[GameCard]) {
+    fn render_discover_games(&self, cards: &[GameCard], allow_network: bool) {
         clear_flowbox(&self.discover_games_box);
         for card in cards.iter().take(6) {
-            self.discover_games_box.insert(&self.build_game_card(card), -1);
+            self.discover_games_box.insert(&self.build_game_card(card, allow_network), -1);
         }
     }
 
-    fn render_games(&self, cards: &[GameCard]) {
+    fn render_games(&self, cards: &[GameCard], allow_network: bool) {
         clear_flowbox(&self.games_flow);
         if cards.is_empty() {
             self.games_flow.insert(
@@ -595,16 +632,19 @@ impl StoreCtx {
             return;
         }
         for card in cards {
-            self.games_flow.insert(&self.build_game_card(card), -1);
+            self.games_flow.insert(&self.build_game_card(card, allow_network), -1);
         }
     }
 
-    fn build_game_card(&self, card: &GameCard) -> GtkBox {
+    fn build_game_card(&self, card: &GameCard, allow_network: bool) -> GtkBox {
         let box_card = GtkBox::new(Orientation::Vertical, 8);
         box_card.add_css_class("boru-store-card");
         box_card.set_size_request(290, -1);
 
         let top = GtkBox::new(Orientation::Horizontal, 8);
+        top.append(&card_image(
+            &card.title, &card.best_store, &card.cover_url, &self._theme.mode(), allow_network, true,
+        ));
         let title = Label::new(Some(&card.title));
         title.add_css_class("boru-store-card-title");
         title.set_xalign(0.0);
@@ -613,6 +653,7 @@ impl StoreCtx {
         top.append(&title);
 
         let pdb_badge = Label::new(Some(&card.protondb.badge_text));
+        pdb_badge.set_valign(Align::Center);
         pdb_badge.add_css_class("boru-badge");
         pdb_badge.add_css_class(&card.protondb.css_class);
         pdb_badge.set_tooltip_text(Some(&card.protondb.detail));
@@ -799,13 +840,13 @@ impl StoreCtx {
         spawn_bg(
             move || catalog::search_unified_packages(&query, &sf, &cf, allow_network),
             move |items| {
-                ctx.render_apps(&items);
+                ctx.render_apps(&items, allow_network);
                 if ctx.apps_search.text().trim().is_empty()
                     && *ctx.apps_source_filter.borrow() == "all"
                 {
                     clear_flowbox(&ctx.discover_apps_box);
                     for it in items.iter().filter(|a| a.source != "artcraft").take(6) {
-                        ctx.discover_apps_box.insert(&ctx.build_app_card(it), -1);
+                        ctx.discover_apps_box.insert(&ctx.build_app_card(it, allow_network), -1);
                     }
                 }
                 ctx.set_status(&format!("{} uygulama listelendi.", items.len()));
@@ -813,7 +854,7 @@ impl StoreCtx {
         );
     }
 
-    fn render_apps(&self, items: &[CatalogApp]) {
+    fn render_apps(&self, items: &[CatalogApp], allow_network: bool) {
         clear_flowbox(&self.apps_flow);
         if items.is_empty() {
             self.apps_flow.insert(
@@ -826,36 +867,19 @@ impl StoreCtx {
             return;
         }
         for app in items {
-            self.apps_flow.insert(&self.build_app_card(app), -1);
+            self.apps_flow.insert(&self.build_app_card(app, allow_network), -1);
         }
     }
 
-    fn build_app_card(&self, app: &CatalogApp) -> GtkBox {
+    fn build_app_card(&self, app: &CatalogApp, allow_network: bool) -> GtkBox {
         let card = GtkBox::new(Orientation::Vertical, 8);
         card.add_css_class("boru-store-card");
         card.set_size_request(290, -1);
 
         let top = GtkBox::new(Orientation::Horizontal, 8);
-        let pic = Picture::new();
-        pic.set_size_request(36, 36);
-        pic.set_can_shrink(true);
-        let mode = self._theme.mode();
-        if let Ok(svg_path) = render_fallback_logo_svg(&app.name, &app.source, &mode, 48, 48, None) {
-            pic.set_filename(Some(&svg_path));
-        }
-        if !app.icon_url.is_empty() && validate_https_url(&app.icon_url).is_ok() {
-            let url_c = app.icon_url.clone();
-            let pic_c = pic.clone();
-            spawn_bg(
-                move || fetch_image_cached(&url_c, 1_500_000, 6, None),
-                move |maybe_path| {
-                    if let Some(p) = maybe_path {
-                        pic_c.set_filename(Some(&p));
-                    }
-                },
-            );
-        }
-        top.append(&pic);
+        top.append(&card_image(
+            &app.name, &app.source, &app.icon_url, &self._theme.mode(), allow_network, false,
+        ));
 
         let t = Label::new(Some(&app.name));
         t.add_css_class("boru-store-card-title");
@@ -1115,11 +1139,26 @@ impl StoreCtx {
             let rel_bg = rel_c.clone();
             let ctx2 = ctx.clone();
             let btn_c = btn.clone();
+            // Coalesce chunk callbacks so a fast download cannot flood GTK.
+            let latest = std::sync::Arc::new(std::sync::Mutex::new(None::<String>));
+            let reader = latest.clone();
+            let indicator = btn.clone();
+            btn.set_label("Bağlanıyor…");
+            let timer = glib::timeout_add_local(Duration::from_millis(100), move || {
+                if let Some(label) = reader.lock().unwrap().take() {
+                    indicator.set_label(&label);
+                }
+                glib::ControlFlow::Continue
+            });
             spawn_bg(
                 move || {
-                    catalog::install_proton_ge_release::<fn(u64, u64, &str)>(&rel_bg, None, None)
+                    catalog::install_proton_ge_release(&rel_bg, None, Some(|done, total, phase: &str| {
+                        *latest.lock().unwrap() = Some(progress_label(done, total, phase));
+                    }))
                 },
                 move |res| {
+                    timer.remove();
+                    btn_c.set_label("İndir & Kur");
                     btn_c.set_sensitive(true);
                     match res {
                         Ok((msg, _)) => {
@@ -1789,7 +1828,6 @@ fn build_and_present(app: &Application, start_tab: &str) {
         side_maint_sw.connect_state_set(move |_, state| {
             if !c.updating_maint.get() {
                 c.maint_master_sw.set_active(state);
-                c.persist_maint_cfg();
             }
             glib::Propagation::Proceed
         });
@@ -1801,8 +1839,10 @@ fn build_and_present(app: &Application, start_tab: &str) {
         ] {
             let c = ctx.clone();
             sw.connect_state_set(move |_, _| {
-                let c2 = c.clone();
-                glib::idle_add_local_once(move || c2.persist_maint_cfg());
+                if !c.updating_maint.get() {
+                    let c2 = c.clone();
+                    glib::idle_add_local_once(move || c2.persist_maint_cfg());
+                }
                 glib::Propagation::Proceed
             });
         }
@@ -2210,5 +2250,22 @@ fn cli_daemon(args: &[String]) -> ExitCode {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn progress_handles_unknown_length_and_phase_changes() {
+        assert_eq!(progress_label(2048, 0, "İndiriliyor"), "İndiriliyor • 2.0 KB");
+        assert_eq!(progress_label(1, 1, "SHA-512 doğrulanıyor"), "SHA-512 doğrulanıyor");
+    }
+
+    #[test]
+    fn progress_is_bounded_without_overflow() {
+        assert_eq!(progress_label(1, 4, "İndiriliyor"), "İndiriliyor • %25");
+        assert_eq!(progress_label(u64::MAX, 3, "İndiriliyor"), "İndiriliyor • %100");
     }
 }

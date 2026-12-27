@@ -74,7 +74,23 @@ cargo build --manifest-path apps/Cargo.toml
 cargo clippy --manifest-path apps/Cargo.toml --all-targets -- -D clippy::all -D warnings
 cargo test --manifest-path apps/Cargo.toml
 ```
-`cargo test --manifest-path apps/Cargo.toml`, tüm 14 Rust crate'inin birim testlerini ve [`apps/boru-audit`](apps/boru-audit) altındaki 6 kapsamlı sistem denetim paketini (`speed`, `optimization`, `security`, `code_quality`, `glaring_issues`, `usability_and_tokens`) çalıştırır.
+`cargo test --manifest-path apps/Cargo.toml`, tüm 14 Rust crate'inin birim testlerini ve [`apps/boru-audit`](apps/boru-audit) altındaki 7 sistem denetim paketini (`desktop_integration`, `speed`, `optimization`, `security`, `code_quality`, `glaring_issues`, `usability_and_tokens`) çalıştırır.
+
+### Masaüstü entegrasyon testleri
+
+BörüWeb bağlantıları aynı profilde yeni sekmede açar. `Super+B` veya `boru-web --new-tab` yeni sekme, `Super+W` veya `boru-web --new-window` yeni pencere açar. `--isolated` ayrı bir geçici profil kullanır.
+
+Depo kökünde yukarıdaki derlemeden sonra şu testleri çalıştırabilirsiniz. Grafik testleri için Xvfb, xauth, xdotool, D-Bus, ImageMagick ve Firefox gerekir. Her test kendi geçici ev dizinini ve sanal ekranını kullanır. Ekran görüntüleri varsayılan olarak `out/` altında kalır.
+
+```bash
+bash scripts/test-gtk.sh
+bash scripts/test-firefox.sh
+node scripts/test-panels.mjs
+```
+
+- GTK testi 25 uygulamada pencere açılışını, kritik hataları ve iki temanın görüntü parlaklığını denetler.
+- Firefox testi yerel HTML sayfalarıyla sekme ve pencere kimliklerini karşılaştırır.
+- Panel testi Node.js ile yerel bir Wayfire IPC soketi oluşturur. Gerçek `boru-wf-ipc` çıktısını üst ve sol panelin QML içindeki JavaScript ifadelerine verir. Canlı Wayfire oturumu ayrıca sınanmalıdır.
 
 ### GitHub Actions ISO Derlemesi ve Kararlı APK İmzalama
 `main` dalına push yapıldığında veya **Build Boru OS ISO** iş akışı ([`.github/workflows/build-iso.yml`](.github/workflows/build-iso.yml)) manuel tetiklendiğinde:

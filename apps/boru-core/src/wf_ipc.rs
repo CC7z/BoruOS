@@ -222,12 +222,15 @@ pub fn collect_state() -> Value {
     if socket_path().is_none() {
         return build_empty_state();
     }
-    let timeout = Duration::from_millis(1500);
+    state_from_ipc(|method| ipc_call(method, None, Duration::from_millis(1500)))
+}
+
+fn state_from_ipc(call: impl Fn(&str) -> Result<Value, String>) -> Value {
     let mut active_ws_by_output: BTreeMap<String, i64> = BTreeMap::new();
     let mut out_name_by_id: BTreeMap<i64, String> = BTreeMap::new();
     let mut focused_output = String::new();
 
-    if let Ok(outs_resp) = ipc_call("window-rules/list-outputs", None, timeout) {
+    if let Ok(outs_resp) = call("window-rules/list-outputs") {
         let mut outputs = extract_list(&outs_resp, &["outputs", "result"]);
         if outputs.is_empty() {
             if let Some(obj) = outs_resp.as_object() {
@@ -253,7 +256,7 @@ pub fn collect_state() -> Value {
         }
     }
 
-    if let Ok(fo) = ipc_call("window-rules/get-focused-output", None, timeout) {
+    if let Ok(fo) = call("window-rules/get-focused-output") {
         let info = fo
             .get("info")
             .and_then(Value::as_object)
@@ -274,7 +277,7 @@ pub fn collect_state() -> Value {
         }
     }
 
-    let raw_views = ipc_call("window-rules/list-views", None, timeout)
+    let raw_views = call("window-rules/list-views")
         .map(|v| extract_list(&v, &["views", "result"]))
         .unwrap_or_default();
 
@@ -306,13 +309,21 @@ pub fn collect_state() -> Value {
             let out_name = m.get("output").and_then(Value::as_str).unwrap_or("").to_string();
             let fullscreen = m.get("fullscreen").and_then(Value::as_bool).unwrap_or(false);
             let minimized = m.get("minimized").and_then(Value::as_bool).unwrap_or(false);
-            if fullscreen && !out_name.is_empty() && !minimized {
-                fs_by_out.insert(out_name.clone(), true);
-            }
             if !out_name.is_empty() && !minimized {
-                let wx = m.get("workspace_x").and_then(Value::as_i64).unwrap_or(0);
-                let wy = m.get("workspace_y").and_then(Value::as_i64).unwrap_or(0);
-                occupied.insert(coords_to_ws_index(wx, wy));
+                let active = active_ws_by_output.get(&out_name).copied();
+                let workspace = if obj.get("workspace").and_then(|w| w.get("x")).is_some() {
+                    coords_to_ws_index(
+                        m["workspace_x"].as_i64().unwrap_or(0),
+                        m["workspace_y"].as_i64().unwrap_or(0),
+                    )
+                } else {
+                    active.unwrap_or(1)
+                };
+                occupied.insert(workspace);
+                // A fullscreen view on a hidden workspace must not hide both panels.
+                if fullscreen && active.is_none_or(|ws| ws == workspace) {
+                    fs_by_out.insert(out_name, true);
+                }
             }
         }
         views.push(nv);
@@ -322,7 +333,7 @@ pub fn collect_state() -> Value {
     let mut active_app_id = String::new();
     let mut active_view_id: i64 = -1;
 
-    if let Ok(fv) = ipc_call("window-rules/get-focused-view", None, timeout) {
+    if let Ok(fv) = call("window-rules/get-focused-view") {
         let finfo = fv
             .get("info")
             .and_then(Value::as_object)
@@ -698,6 +709,32 @@ mod tests {
         assert_eq!(ws_index_to_coords(1), (0, 0));
         assert_eq!(ws_index_to_coords(5), (4, 0));
         assert_eq!(coords_to_ws_index(3, 0), 4);
+    }
+
+    #[test]
+    fn panels_follow_only_visible_fullscreen_views_on_each_output() {
+        let state = state_from_ipc(|method| match method {
+            "window-rules/list-outputs" => Ok(json!([
+                {"id":1, "name":"DP-1", "workspace":{"x":2}},
+                {"id":2, "name":"HDMI", "workspace":{"x":1}}
+            ])),
+            "window-rules/get-focused-output" => Ok(json!({"info":{"name":"DP-1"}})),
+            "window-rules/list-views" => Ok(json!({"value":[
+                {"id":11, "output-id":1, "fullscreen":true, "workspace":{"x":3}},
+                {"id":12, "output-id":1, "fullscreen":true, "minimized":true},
+                {"id":13, "output-id":2, "fullscreen":true, "workspace":{"x":1}},
+                {"id":14, "output-id":1, "activated":true, "app-id":"boru-web", "title":"Sekme"},
+                {"id":15, "output-id":1, "role":"desktop-environment", "fullscreen":true}
+            ]})),
+            "window-rules/get-focused-view" => Err("unavailable".into()),
+            _ => panic!("unexpected IPC method {method}"),
+        });
+        assert_eq!(state["fullscreen_by_output"], json!({"DP-1":false, "HDMI":true}));
+        assert_eq!(state["occupied_workspaces"], json!([2, 3, 4]));
+        assert_eq!(state["active_title"], "Sekme");
+        assert_eq!(state["active_app_id"], "boru-web");
+        assert_eq!(state["active_view_id"], 14);
+        assert_eq!(state["views"].as_array().unwrap().len(), 4);
     }
 
     #[test]

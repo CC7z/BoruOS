@@ -989,7 +989,7 @@ fn cmd_hardstop(args: &[String]) -> i32 {
         line.trim_end_matches(&['\r', '\n'][..]).to_string()
     };
 
-    if pw.is_empty() || (dry_run && pw == "__wrong__") {
+    if pw.is_empty() {
         eprintln!("[boru hardstop] Doğrulama reddedildi (yanlış veya boş parola).");
         return 1;
     }
@@ -1571,7 +1571,7 @@ mod tests {
     #[test]
     fn hardstop_rejects_empty_and_wrong_password() {
         assert_eq!(
-            run(&["hardstop".into(), "__wrong__".into(), "--dry-run".into()]),
+            run(&["hardstop".into(), "invalid-test-input".into(), "--dry-run".into()]),
             1
         );
         assert!(!ffi::pam_verify("root", ""));
