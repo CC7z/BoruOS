@@ -408,6 +408,11 @@ scale trough {{
   min-height: 12px;
 }}
 
+scale highlight,
+progressbar progress {{
+  margin: 0;
+}}
+
 scale highlight {{
   background-color: {accent};
   background-image: none;

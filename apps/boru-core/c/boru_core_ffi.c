@@ -28,6 +28,7 @@
  * ============================================================================ */
 
 #define BORU_PAM_SUCCESS 0
+#define BORU_PAM_DISALLOW_NULL_AUTHTOK 0x0001
 #define BORU_PAM_PROMPT_ECHO_OFF 1
 #define BORU_PAM_PROMPT_ECHO_ON 2
 #define BORU_PAM_CONV_ERR 19
@@ -40,6 +41,12 @@ struct boru_pam_message {
 struct boru_pam_response {
     char *resp;
     int resp_retcode;
+};
+
+struct boru_pam_credentials {
+    const char *username;
+    const char *password;
+    int password_requested;
 };
 
 struct boru_pam_conv {
@@ -58,7 +65,7 @@ static int boru_pam_conv_cb(int num_msg, const struct boru_pam_message **msg,
     if (num_msg <= 0 || num_msg > 64 || resp == NULL || appdata_ptr == NULL) {
         return BORU_PAM_CONV_ERR;
     }
-    const char *pw = (const char *)appdata_ptr;
+    struct boru_pam_credentials *credentials = appdata_ptr;
     struct boru_pam_response *arr =
         (struct boru_pam_response *)calloc((size_t)num_msg, sizeof(*arr));
     if (arr == NULL) {
@@ -68,7 +75,9 @@ static int boru_pam_conv_cb(int num_msg, const struct boru_pam_message **msg,
         if (msg != NULL && msg[i] != NULL &&
             (msg[i]->msg_style == BORU_PAM_PROMPT_ECHO_OFF ||
              msg[i]->msg_style == BORU_PAM_PROMPT_ECHO_ON)) {
-            arr[i].resp = strdup(pw);
+            int secret = msg[i]->msg_style == BORU_PAM_PROMPT_ECHO_OFF;
+            arr[i].resp = strdup(secret ? credentials->password : credentials->username);
+            credentials->password_requested |= secret;
             if (arr[i].resp == NULL) {
                 for (int j = 0; j < i; j++) {
                     free(arr[j].resp);
@@ -109,9 +118,10 @@ int boru_pam_verify(const char *username, const char *password) {
         return 0;
     }
 
+    struct boru_pam_credentials credentials = {username, password, 0};
     struct boru_pam_conv conv;
     conv.conv = boru_pam_conv_cb;
-    conv.appdata_ptr = (void *)password;
+    conv.appdata_ptr = &credentials;
 
     const char *services[] = {"system-auth", "login", "common-auth", "su", NULL};
     void *pamh = NULL;
@@ -129,10 +139,12 @@ int boru_pam_verify(const char *username, const char *password) {
         return 0;
     }
 
-    int rc = fn_auth(pamh, 0);
+    /* A passwordless PAM session cannot authorize a forced shutdown. */
+    credentials.password_requested = 0;
+    int rc = fn_auth(pamh, BORU_PAM_DISALLOW_NULL_AUTHTOK);
     fn_end(pamh, rc);
     dlclose(lib);
-    return (rc == BORU_PAM_SUCCESS) ? 1 : 0;
+    return rc == BORU_PAM_SUCCESS && credentials.password_requested;
 }
 
 /* ============================================================================

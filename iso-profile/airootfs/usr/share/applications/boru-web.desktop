@@ -8,3 +8,12 @@ Type=Application
 Categories=Network;WebBrowser;
 MimeType=text/html;x-scheme-handler/http;x-scheme-handler/https;
 StartupWMClass=boru-web
+Actions=new-tab;new-window;
+
+[Desktop Action new-tab]
+Name=Yeni Sekme
+Exec=/usr/local/bin/boru-web --new-tab
+
+[Desktop Action new-window]
+Name=Yeni Pencere
+Exec=/usr/local/bin/boru-web --new-window
