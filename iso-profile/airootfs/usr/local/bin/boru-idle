@@ -7,8 +7,14 @@ IDLE_CONF="${BORU_IDLE_CONFIG:-/etc/boru-os/wayfire/idle.conf}"
 
 case "${1:-}" in
   --check)
-    echo "[boru-idle] self-check OK"
-    exit 0
+    SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+    FALLBACK_CONF="${SCRIPT_DIR}/../../../etc/boru-os/wayfire/idle.conf"
+    if [[ -f "${IDLE_CONF}" ]] || [[ -f "${FALLBACK_CONF}" ]]; then
+      echo "[boru-idle] self-check OK"
+      exit 0
+    fi
+    echo "[boru-idle] Hata: idle.conf bulunamadı (${IDLE_CONF})" >&2
+    exit 1
     ;;
   --help|-h|help)
     cat <<'EOF'

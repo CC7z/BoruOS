@@ -249,7 +249,7 @@ fn write_gecko_palette(mode: &str, target: &Path) -> Result<(), String> {
     let css = if mode == "dark" {
         ":root {\n  color-scheme: dark;\n  --boru-canvas: #2B3033;\n  --boru-surface: #383E42;\n  --boru-input: #31373B;\n  --boru-border: #31373B;\n  --boru-surface-subtle: #31373B;\n  --boru-text: #F2E6D8;\n  --boru-text-muted: #BDB3A7;\n  --boru-ctrl-min: #5E8B7E;\n  --boru-ctrl-max: #D49B35;\n  --boru-ctrl-close: #C84B31;\n}\n"
     } else {
-        ":root {\n  color-scheme: light;\n  --boru-canvas: #F2E6D8;\n  --boru-surface: #FAF4EC;\n  --boru-input: #E8DAC9;\n  --boru-border: #E8DAC9;\n  --boru-surface-subtle: #E8DAC9;\n  --boru-text: #2B3033;\n  --boru-text-muted: #5C6368;\n  --boru-ctrl-min: #5E8B7E;\n  --boru-ctrl-max: #D49B35;\n  --boru-ctrl-close: #C84B31;\n}\n"
+        ":root {\n  color-scheme: light;\n  --boru-canvas: #F2E6D8;\n  --boru-surface: #FAF4EC;\n  --boru-input: #E8DAC9;\n  --boru-border: #E8DAC9;\n  --boru-surface-subtle: #E8DAC9;\n  --boru-text: #2B3033;\n  --boru-text-muted: #575E63;\n  --boru-ctrl-min: #5E8B7E;\n  --boru-ctrl-max: #D49B35;\n  --boru-ctrl-close: #C84B31;\n}\n"
     };
     atomic_write(target, css)
 }
@@ -417,9 +417,9 @@ pub fn load_face_config() -> FaceConfig {
                     .to_string();
                 if let Some(svcs) = v.get("pam_services").and_then(|x| x.as_object()) {
                     cfg.lock_screen = svcs
-                        .get("screenlock")
+                        .get("boru-lock")
+                        .or_else(|| svcs.get("screenlock"))
                         .or_else(|| svcs.get("borulock"))
-                        .or_else(|| svcs.get("hyprlock"))
                         .and_then(|b| b.as_bool())
                         .unwrap_or(true);
                     cfg.greetd = svcs.get("greetd").and_then(|b| b.as_bool()).unwrap_or(true);
@@ -440,8 +440,7 @@ pub fn face_config_to_json(cfg: &FaceConfig) -> String {
         "timeout_sec": 2.5,
         "threshold": 0.72,
         "pam_services": {
-            "screenlock": cfg.lock_screen,
-            "hyprlock": cfg.lock_screen,
+            "boru-lock": cfg.lock_screen,
             "greetd": cfg.greetd,
             "sudo": cfg.sudo_polkit,
             "polkit": cfg.sudo_polkit,

@@ -1,13 +1,12 @@
 # Börü OS Tasarım Anayasası (v2.0 — Oxygen Labs Geometri + Kum Beji / RAL 7016)
 
-Bu belge Börü OS'un tüm görsel katmanları (sistem kabuğu, paneller, BörüKontrols, yerel Rust/GTK4 ve Python/GTK4 uygulamalar, BörüStore, BörüFiles ve yardımcı araçlar) için bağlayıcı merkezi tasarım anayasasıdır.
+Bu belge Börü OS'un tüm görsel katmanları (sistem kabuğu, paneller, BörüKontrols, yerel Rust/GTK4 + C11 uygulamalar, BörüStore, BörüFiles ve yardımcı araçlar) için bağlayıcı merkezi tasarım anayasasıdır.
 
 - **Token kaynağı:** `/etc/boru-os/theme/design-tokens.json`
 - **Stil kaynağı (Web/Shell):** `/etc/boru-os/theme/boru-theme.css`
 - **GTK3 / WebKitGTK çerçeve stili:** `/etc/boru-os/theme/boru-gtk3.css`
-- **Ortak Python GTK4 kütüphanesi:** `/usr/lib/boru-os/boru_ui/`
 - **Ortak Rust GTK4 kütüphanesi:** `apps/boru-ui-rs/`
-- **Gelecek kompozitör geçiş notları (Wayfire):** `notes/wayfire-migration.md`
+- **Kompozitör geçiş notları (Wayfire 0.11):** `notes/wayfire-migration.md`
 
 ### Görsel Dil Referansları (Form, Köşe Yumuşatma ve Şeffaflık Oranları)
 Börü OS'un kendi renkleri, `0px` çerçevesizliği, gölgesiz/gradyansız yapısı ve özel seçici/slider kuralları **aynen korunurken**, dış kabuk saydamlığı, köşe yumuşatmaları ve bağlı aktif sol sekme geometrisi şu referansları izler:
@@ -26,11 +25,11 @@ Börü OS'un kendi renkleri, `0px` çerçevesizliği, gölgesiz/gradyansız yap�
 | **Yüzen İçerik Sayfası (`96%`)** | `rgba(250, 244, 236, 0.96)` | `rgba(56, 62, 66, 0.96)` | Sağdaki `20px` yuvarlatılmış ana çalışma sayfası (`.boru-sheet`) |
 | **Giriş Kutusu / Kapsül** | `#E8DAC9` (`rgb(232, 218, 201)`) | `#31373B` (`rgb(49, 55, 59)`) | Giriş kutuları, slider yolu, pasif kapsüller |
 | **Ana Metin & İkonlar** | `#2B3033` (`rgb(43, 48, 51)`) | `#F2E6D8` (`rgb(242, 230, 216)`) | Başlıklar, ölçüm değerleri, ana logo |
-| **İkincil Metin** | `#5C6368` (`rgb(92, 99, 104)`) | `#BDB3A7` (`rgb(189, 179, 167)`) | Açıklamalar, pasif sekme yazıları |
+| **İkincil Metin** | `#575E63` (`rgb(87, 94, 99)`) | `#BDB3A7` (`rgb(189, 179, 167)`) | Açıklamalar, pasif sekme yazıları |
 
 ### Mat Durum Vurguları
 - **Aydınlık:** `ok #2E5E4E`, `warn #8C5A2B`, `danger #8F342E`, `info #35536B`
-- **Karanlık:** `ok #7FB39E`, `warn #D9A76A`, `danger #D97A73`, `info #88AEC7`
+- **Karanlık:** `ok #7FB39E`, `warn #D9A76A`, `danger #E6938C`, `info #88AEC7`
 
 > **Not:** Pencere kabuğu saydamlığı saf mat alfa (`shellAlpha: 0.82`, `sheetAlpha: 0.96`) ile kurulur. Arka plan bulanıklığı kompozitör düzeyinde **Wayfire** geçişinde eklenecektir (`notes/wayfire-migration.md`); uygulama CSS dosyalarında `backdrop-filter` / `backdrop-blur` kullanılmaz.
 

@@ -1527,7 +1527,7 @@ fn save_current_image(state: &Rc<RefCell<KesitState>>, save_as: bool) {
         };
         let dlg = FileDialog::builder()
             .title("Kesiti Kaydet")
-            .initial_name(&format!("kesit.{}", fmt.extension()))
+            .initial_name(format!("kesit.{}", fmt.extension()))
             .build();
         let st_cb = state.clone();
         dlg.save(Some(&win), None::<&gio::Cancellable>, move |res| {
@@ -1787,7 +1787,7 @@ fn rebuild_gallery(state: &Rc<RefCell<KesitState>>) {
             let btn_dr = make_btn("BörüDrop", "boru-btn-flat");
             let pd = p.clone();
             let st_dr = state.clone();
-            btn_dr.connect_clicked(move |_| match send_to_borudrop(&[pd.clone()], "boru-kesit") {
+            btn_dr.connect_clicked(move |_| match send_to_borudrop(std::slice::from_ref(&pd), "boru-kesit") {
                 Ok(m) => st_dr.borrow().shell.show_toast(&m, "ok"),
                 Err(e) => st_dr.borrow().shell.show_toast(&e, "danger"),
             });

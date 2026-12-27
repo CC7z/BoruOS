@@ -6,4 +6,9 @@ application/x-msi=boru-win-msi.desktop
 x-scheme-handler/http=boru-web.desktop
 x-scheme-handler/https=boru-web.desktop
 text/html=boru-web.desktop
-
+inode/directory=boru-files.desktop
+text/plain=boru-pad.desktop
+image/png=boru-kurtgozu.desktop
+image/jpeg=boru-kurtgozu.desktop
+application/zip=boru-archive.desktop
+application/x-tar=boru-archive.desktop

@@ -20,7 +20,10 @@ use gtk4::Application;
 use crate::currency::{
     convert_currency, parse_frankfurter_json, parse_tcmb_xml, set_manual_rate, CurrencyState,
 };
-use crate::graph::{evaluate_workspace, export_graph_png, GraphItem, ParsedStmt, TableData, Viewport};
+use crate::graph::{
+    evaluate_workspace, export_graph_png, GraphItem, GraphRenderOptions, ParsedStmt, TableData,
+    Viewport,
+};
 use crate::history::{load_history, save_history, HistoryEntry};
 use crate::math_engine::{eval_str, float_to_fraction, format_number, EvalContext};
 use crate::units::convert_unit;
@@ -119,7 +122,20 @@ fn run_self_check() -> Result<(), String> {
 
     // PNG export smoke check
     let png_path = env::temp_dir().join(format!("boru-hesap-test-{}.png", std::process::id()));
-    export_graph_png(&png_path, 320, 200, vp, &ev_p, &TableData::default(), true, true, false)?;
+    export_graph_png(
+        &png_path,
+        320,
+        200,
+        vp,
+        &ev_p,
+        &TableData::default(),
+        GraphRenderOptions {
+            show_grid: true,
+            show_axes: true,
+            dark: false,
+            selected_poi: None,
+        },
+    )?;
     let png_len = fs::metadata(&png_path).map(|m| m.len()).unwrap_or(0);
     let _ = fs::remove_file(&png_path);
     if png_len < 200 {

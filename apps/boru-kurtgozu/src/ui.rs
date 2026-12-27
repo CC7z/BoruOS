@@ -45,7 +45,7 @@ enum BgMsg {
     },
     MetadataReady {
         gen: u64,
-        meta: MediaMetadata,
+        meta: Box<MediaMetadata>,
     },
     ThumbReady {
         dir_gen: u64,
@@ -411,7 +411,7 @@ impl UiRefs {
             let tx_c = tx.clone();
             thread::spawn(move || {
                 let meta = read_metadata(&it_c, true);
-                let _ = tx_c.send(BgMsg::MetadataReady { gen, meta });
+                let _ = tx_c.send(BgMsg::MetadataReady { gen, meta: Box::new(meta) });
             });
         }
 
@@ -517,7 +517,7 @@ impl UiRefs {
         if vw < 32.0 || vh < 32.0 || w <= 0 || h <= 0 {
             return 100.0;
         }
-        ((vw / w as f64).min(vh / h as f64) * 100.0).min(100.0).max(5.0)
+        ((vw / w as f64).min(vh / h as f64) * 100.0).clamp(5.0, 100.0)
     }
 
     fn set_zoom_pct(&self, pct: f64) {
@@ -641,7 +641,7 @@ impl UiRefs {
 
         let dlg = FileDialog::builder()
             .title("Farklı Kaydet")
-            .initial_name(&format!("duzenlenmis_{}", item.name))
+            .initial_name(format!("duzenlenmis_{}", item.name))
             .build();
         let ui = self.clone();
         dlg.save(Some(&self.shell.window), gio::Cancellable::NONE, move |res| {
@@ -1260,7 +1260,7 @@ impl UiRefs {
                     self.refresh_badges(&item, Some(&meta));
                 }
                 self.render_inspector(Some(&meta));
-                self.state.borrow_mut().current_meta = Some(meta);
+                self.state.borrow_mut().current_meta = Some(*meta);
             }
             BgMsg::ThumbReady { dir_gen, path, thumb_path } => {
                 if self.state.borrow().dir_gen != dir_gen {
@@ -2478,7 +2478,7 @@ pub fn build_and_present(app: &Application, initial_path: Option<PathBuf>) {
             };
             if already {
                 u.lbl_error_title.set_label("Video oynatılamadı");
-                u.lbl_error_detail.set_label(&err.message());
+                u.lbl_error_detail.set_label(err.message());
                 u.stage_stack.set_visible_child_name("error");
                 return;
             }

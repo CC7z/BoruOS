@@ -647,7 +647,7 @@ PanelWindow {
                                 anchors.right: parent.right
                                 visible: searchInput.text.length === 0
                                 text: root.pinnedDir
-                                    ? "Komut yazın (git status, python3 ..., boru-wincmd ...) · Shift+Enter: Foot"
+                                    ? "Komut yazın (git status, cargo run, boru checkup ...) · Shift+Enter: Foot"
                                     : "Uygulama, klasör (Tab=Kilitle), C:, ? web, = hesap, > komut..."
                                 font.family: root.pinnedDir ? Theme.fontMono : Theme.fontSans
                                 font.pixelSize: 12
@@ -921,7 +921,7 @@ PanelWindow {
                                     return root.cmdOutput.length > 0 ? root.cmdOutput : "(çıktı boş, exit " + root.cmdExitCode + ")";
                                 }
                                 return root.pinnedDir
-                                    ? `Kilitli çalışma alanı: ${root.pinnedDir.path}\n\nBir kabuk komutu yazıp Enter'a basın (ör. git status, ls -la, python3 app.py, boru-wincmd status).\nHarici terminal için Shift+Enter, kilidi kaldırmak için Backspace kullanın.`
+                                    ? `Kilitli çalışma alanı: ${root.pinnedDir.path}\n\nBir kabuk komutu yazıp Enter'a basın (ör. git status, ls -la, cargo run, boru checkup).\nHarici terminal için Shift+Enter, kilidi kaldırmak için Backspace kullanın.`
                                     : "";
                             }
                             font.family: Theme.fontMono

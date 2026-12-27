@@ -222,18 +222,20 @@ Singleton {
         root.quickNotesText = content;
         root.notesStatus = "Kaydediliyor...";
         notesSaveProc.exec([
-            "python3",
+            "sh",
             "-c",
-            "import os, sys; from pathlib import Path; p = Path(os.environ.get('XDG_DATA_HOME') or Path.home() / '.local/share') / 'boru-os' / 'quick-notes.txt'; p.parent.mkdir(parents=True, exist_ok=True); p.write_text(sys.argv[1], encoding='utf-8')",
+            "dir=\"${XDG_DATA_HOME:-$HOME/.local/share}/boru-os\"; mkdir -p \"$dir\" && tmp=\"$dir/quick-notes.txt.tmp.$$\" && printf '%s' \"$1\" > \"$tmp\" && mv -f \"$tmp\" \"$dir/quick-notes.txt\"",
+            "_",
             String(content)
         ]);
     }
 
     function copyTextToClipboard(text) {
         textCopyProc.exec([
-            "python3",
+            "sh",
             "-c",
-            "import subprocess, sys; subprocess.run(['wl-copy'], input=sys.argv[1].encode('utf-8'), check=False)",
+            "printf '%s' \"$1\" | wl-copy",
+            "_",
             String(text)
         ]);
     }
@@ -534,9 +536,9 @@ Singleton {
     Process {
         id: notesLoadProc
         command: [
-            "python3",
+            "sh",
             "-c",
-            "import os; from pathlib import Path; p = Path(os.environ.get('XDG_DATA_HOME') or Path.home() / '.local/share') / 'boru-os' / 'quick-notes.txt'; print(p.read_text(encoding='utf-8') if p.is_file() else '', end='')"
+            "p=\"${XDG_DATA_HOME:-$HOME/.local/share}/boru-os/quick-notes.txt\"; [ -f \"$p\" ] && cat \"$p\" || true"
         ]
         running: true
         stdout: StdioCollector {

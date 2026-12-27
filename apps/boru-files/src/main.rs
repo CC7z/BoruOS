@@ -92,7 +92,7 @@ fn run_self_check() -> Result<(), String> {
 
     // URI list parsing
     let uris = parse_uri_list("file:///tmp/merhaba%20dunya.txt\n# comment\n/tmp/a.txt\n");
-    if uris.len() != 2 || uris[0] != PathBuf::from("/tmp/merhaba dunya.txt") {
+    if uris.len() != 2 || uris[0] != std::path::Path::new("/tmp/merhaba dunya.txt") {
         return Err(format!("URI ayrıştırma hatalı: {:?}", uris));
     }
 

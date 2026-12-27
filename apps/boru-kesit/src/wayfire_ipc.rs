@@ -1,5 +1,5 @@
-//! Native Wayfire Unix-Socket IPC & XDG Desktop Portal (D-Bus) fallback protocols.
-//! Zero Hyprland dependency — engineered natively for Wayfire & standard Wayland.
+//! Native Wayfire 0.11 Unix-Socket IPC & XDG Desktop Portal (D-Bus) fallback protocols.
+//! Engineered natively for Wayfire 0.11 & standard Wayland.
 
 use std::cell::RefCell;
 use std::collections::HashMap;

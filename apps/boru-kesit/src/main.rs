@@ -109,7 +109,7 @@ fn main() -> ExitCode {
         return match capture_screenshot(mode, &dir, fmt, cfg.quality, cfg.auto_copy_clipboard) {
             Ok((path, _)) => {
                 if drop_flag {
-                    let _ = send_to_borudrop(&[path.clone()], "boru-kesit");
+                    let _ = send_to_borudrop(std::slice::from_ref(&path), "boru-kesit");
                 }
                 println!("{}", path.display());
                 ExitCode::SUCCESS
@@ -184,7 +184,7 @@ fn run_self_check() -> Result<(), String> {
             return Err(format!("P3 renk hatası: {s2:?}"));
         }
         let mut p6_3x3 = b"P6\n3 3\n255\n".to_vec();
-        p6_3x3.extend(std::iter::repeat(0x88u8).take(27));
+        p6_3x3.extend(std::iter::repeat_n(0x88u8, 27));
         let patch = parse_ppm_image(&p6_3x3)?;
         if patch.dimensions() != (3, 3) {
             return Err("P6 3x3 yama boyut hatası".into());
@@ -227,7 +227,7 @@ fn run_self_check() -> Result<(), String> {
         // 3. file:// URI decoder
         let dec = decode_file_uri("file:///tmp/B%C3%B6r%C3%BC%20Kesit.png")
             .ok_or_else(|| "URI çözümlenemedi".to_string())?;
-        if dec != PathBuf::from("/tmp/Börü Kesit.png") {
+        if dec != std::path::Path::new("/tmp/Börü Kesit.png") {
             return Err(format!("Beklenmeyen URI çözümü: {dec:?}"));
         }
 
@@ -269,11 +269,13 @@ fn run_self_check() -> Result<(), String> {
 
         // 6. Config round-trip
         let cfg_p = base.join("kesit.json");
-        let mut cfg = KesitConfig::default();
-        cfg.borudrop_enabled = false;
-        cfg.delay_sec = 7;
-        cfg.quality = 82;
-        cfg.output_format = OutputFormat::Webp;
+        let mut cfg = KesitConfig {
+            borudrop_enabled: false,
+            delay_sec: 7,
+            quality: 82,
+            output_format: OutputFormat::Webp,
+            ..Default::default()
+        };
         cfg.push_color(s1);
         cfg.push_color(s2);
         save_config_to(&cfg, &cfg_p)?;

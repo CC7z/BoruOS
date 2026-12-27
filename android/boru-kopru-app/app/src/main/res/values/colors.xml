@@ -4,7 +4,7 @@
     <color name="boru_surface_light">#FAF4EC</color>
     <color name="boru_input_light">#E8DAC9</color>
     <color name="boru_text_light">#2B3033</color>
-    <color name="boru_muted_light">#5C6368</color>
+    <color name="boru_muted_light">#575E63</color>
     <color name="boru_hint_light">#6E6862</color>
 
     <color name="boru_canvas_dark">#2B3033</color>

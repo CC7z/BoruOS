@@ -66,14 +66,6 @@ PanelWindow {
         anchors.fill: parent
         color: Theme.shellBg
 
-        Rectangle {
-            anchors.left: parent.left
-            anchors.right: parent.right
-            anchors.bottom: parent.bottom
-            height: 1
-            color: Theme.border
-        }
-
         // LEFT ZONE: Emblem + Workspaces + Group + Active Title
         Row {
             id: leftRow

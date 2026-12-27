@@ -60,7 +60,7 @@ impl Palette {
             input: "#E8DAC9".into(),
             surface_hover: "#DFCEBA".into(),
             text: "#2B3033".into(),
-            muted: "#5C6368".into(),
+            muted: "#575E63".into(),
             accent: "#2B3033".into(),
             accent_contrast: "#FAF4EC".into(),
             ok: "#2E5E4E".into(),
@@ -84,7 +84,7 @@ impl Palette {
             accent_contrast: "#2B3033".into(),
             ok: "#7FB39E".into(),
             warn: "#D9A76A".into(),
-            danger: "#D97A73".into(),
+            danger: "#E6938C".into(),
             info: "#88AEC7".into(),
         }
     }

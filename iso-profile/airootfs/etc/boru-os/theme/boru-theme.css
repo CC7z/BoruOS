@@ -16,7 +16,7 @@
   --boru-border: #E8DAC9;
   --boru-surface-subtle: #E8DAC9;
   --boru-text: #2B3033;
-  --boru-text-muted: #5C6368;
+  --boru-text-muted: #575E63;
   --boru-accent: #2B3033;
   --boru-accent-contrast: #FAF4EC;
   --boru-ok: #2E5E4E;
@@ -70,7 +70,7 @@
   --boru-accent-contrast: #2B3033;
   --boru-ok: #7FB39E;
   --boru-warn: #D9A76A;
-  --boru-danger: #D97A73;
+  --boru-danger: #E6938C;
   --boru-info: #88AEC7;
 }
 
@@ -91,7 +91,7 @@
     --boru-accent-contrast: #2B3033;
     --boru-ok: #7FB39E;
     --boru-warn: #D9A76A;
-    --boru-danger: #D97A73;
+    --boru-danger: #E6938C;
     --boru-info: #88AEC7;
   }
 }

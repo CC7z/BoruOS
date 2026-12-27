@@ -151,26 +151,27 @@ impl VteTerminalWidget {
         let mut envv_ptrs: Vec<*const c_char> = c_envv.iter().map(|s| s.as_ptr()).collect();
         envv_ptrs.push(ptr::null());
 
-        let boxed: Box<Box<dyn Fn(i32, Option<&str>)>> = Box::new(Box::new(on_spawned));
+        type SpawnCallback = Box<dyn Fn(i32, Option<&str>)>;
+        let boxed: Box<SpawnCallback> = Box::new(Box::new(on_spawned));
         let user_data = Box::into_raw(boxed) as *mut c_void;
 
         extern "C" fn spawned_trampoline(pid: c_int, err: *const c_char, data: *mut c_void) {
             if data.is_null() {
                 return;
             }
-            let cb = unsafe { &*(data as *const Box<dyn Fn(i32, Option<&str>)>) };
+            let cb = unsafe { &*(data as *const SpawnCallback) };
             let err_opt = if err.is_null() {
                 None
             } else {
                 unsafe { CStr::from_ptr(err).to_str().ok() }
             };
-            cb(pid as i32, err_opt);
+            cb(pid, err_opt);
         }
 
         extern "C" fn destroy_spawn(data: *mut c_void) {
             if !data.is_null() {
                 unsafe {
-                    drop(Box::from_raw(data as *mut Box<dyn Fn(i32, Option<&str>)>));
+                    drop(Box::from_raw(data as *mut SpawnCallback));
                 }
             }
         }
@@ -291,7 +292,7 @@ impl VteTerminalWidget {
         extern "C" fn exit_trampoline(status: c_int, data: *mut c_void) {
             if !data.is_null() {
                 let f = unsafe { &*(data as *const Box<dyn Fn(i32)>) };
-                f(status as i32);
+                f(status);
             }
         }
 

@@ -9,9 +9,14 @@ LOCK_QML="/etc/boru-os/quickshell/BoruLock.qml"
 
 case "${1:-}" in
   --check)
-    [[ -n "${LOCK_QML}" ]]
-    echo "[boru-lock] self-check OK"
-    exit 0
+    SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+    FALLBACK_QML="${SCRIPT_DIR}/../../../etc/boru-os/quickshell/BoruLock.qml"
+    if [[ -f "${LOCK_QML}" ]] || [[ -f "${FALLBACK_QML}" ]]; then
+      echo "[boru-lock] self-check OK"
+      exit 0
+    fi
+    echo "[boru-lock] Hata: BoruLock.qml bulunamadı (${LOCK_QML})" >&2
+    exit 1
     ;;
   --help|-h|help)
     cat <<'EOF'
@@ -23,9 +28,16 @@ EOF
     exit 0
     ;;
   --status)
-    if pgrep -f "BoruLock.qml" >/dev/null 2>&1; then
-      echo "locked"
-      exit 0
+    if [[ ! -e "${LOCK_FILE}" ]]; then
+      echo "unlocked"
+      exit 1
+    fi
+    if exec 9<"${LOCK_FILE}" 2>/dev/null; then
+      if ! flock -n 9; then
+        echo "locked"
+        exit 0
+      fi
+      flock -u 9
     fi
     echo "unlocked"
     exit 1

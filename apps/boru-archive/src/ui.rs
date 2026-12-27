@@ -34,7 +34,7 @@ use crate::config::{load_config, save_config, ArchiveConfig};
 use crate::crypto::{
     decrypt_to_dir, device_key_path, encrypt_path, ensure_device_key,
     evaluate_password_strength, export_device_key, fingerprint_hex, import_device_key,
-    inspect_boruenc_header, key_fingerprint, verify_boruenc_integrity, BoruKeyMode,
+    inspect_boruenc_header, key_fingerprint, verify_boruenc_integrity, BoruKeyMode, EncryptConfig,
 };
 use crate::disk_vault::{
     create_virtual_vault, encrypt_physical_partition, list_block_devices, unlock_and_mount_luks,
@@ -1626,10 +1626,10 @@ pub fn launch_window(app: &Application, initial_path: Option<PathBuf>) {
                 return;
             }
             let src = PathBuf::from(&src_s);
-            let dk = if km == BoruKeyMode::DeviceBound {
+            let dk = if km == BoruKeyMode::DeviceBound || mode != "encrypt" {
                 ensure_device_key().ok()
             } else {
-                ensure_device_key().ok()
+                None
             };
             match mode.as_str() {
                 "encrypt" => {
@@ -1643,7 +1643,13 @@ pub fn launch_window(app: &Application, initial_path: Option<PathBuf>) {
                         PathBuf::from(&out_s)
                     };
                     run_bg_job(&st, "BörüOS ile şifreleniyor...", move |cancel, tx| {
-                        let r = encrypt_path(&src, &out_p, &pw, km, dk.as_ref(), wipe, &cancel, &|f, m| {
+                        let enc_cfg = EncryptConfig {
+                            passphrase: &pw,
+                            key_mode: km,
+                            device_key: dk.as_ref(),
+                            secure_wipe: wipe,
+                        };
+                        let r = encrypt_path(&src, &out_p, &enc_cfg, &cancel, &|f, m| {
                             let _ = tx.send(BgEvent::Progress(f, m.into()));
                         });
                         let _ = tx.send(BgEvent::Done(r, None));

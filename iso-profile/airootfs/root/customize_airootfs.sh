@@ -79,11 +79,30 @@ cp /etc/xdg/foot/foot.ini /home/boru/.config/foot/foot.ini
 cp /etc/boru-os/mangohud/MangoHud.conf /home/boru/.config/MangoHud/MangoHud.conf
 chown -R boru:boru /home/boru
 
-# Global `börü win` / `boru win` wrapper symlink + interactive bash integration
-if [[ -f /usr/local/bin/boru ]]; then
-  chmod 755 /usr/local/bin/boru
-  ln -sf /usr/local/bin/boru /usr/local/bin/börü
-fi
+# Idempotent creation of all 38 pure-Rust multicall applet symlinks under /usr/local/bin
+for applet in \
+  boru börü boru-wf-ipc boru-powerd boru-power boru-netctl boru-vault \
+  boru-node boru-win boru-wincmd boru-artcraft boru-web boru-dropd \
+  boru-launcher-index boru-kisad boru-golged boru-lofi-daemon \
+  boru-lofi-gen boru-face-auth; do
+  ln -sf boru-core "/usr/local/bin/${applet}"
+done
+
+for applet in \
+  boru-nabiz boru-kur boru-hosgeldin boru-face boru-serv boru-case \
+  boru-game boru-kisa boru-sounds boru-sozluk boru-qr boru-golge \
+  boru-yedek boru-kalem; do
+  ln -sf boru-desktop "/usr/local/bin/${applet}"
+done
+
+for applet in boru-store boru-apps; do
+  ln -sf boru-store-suite "/usr/local/bin/${applet}"
+done
+
+for applet in boru-koprud boru-kopru boru-kopru-overlay; do
+  ln -sf boru-kopru-suite "/usr/local/bin/${applet}"
+done
+
 if [[ -f /etc/bash.bashrc && -f /etc/profile.d/boru-win-shell.sh ]]; then
   if ! grep -q 'boru-win-shell.sh' /etc/bash.bashrc; then
     printf '\n[ -r /etc/profile.d/boru-win-shell.sh ] && . /etc/profile.d/boru-win-shell.sh\n' >> /etc/bash.bashrc
@@ -107,7 +126,7 @@ EOF
   fi
 fi
 
-# 4. Prepare shared directories, vaults, nodes, BörüWin prefixes, and native ArtCraft bin directory
+# 4. Prepare shared directories, vaults, nodes, BörüWin prefixes, BörüYüz store, and native ArtCraft bin directory
 mkdir -p \
   /run/boru-power \
   /var/lib/boru-power \
@@ -118,7 +137,15 @@ mkdir -p \
   /opt/artcraft/bin \
   /var/cache/boru-artcraft \
   /srv/boru-shared/SteamLibrary
-chmod 1777 \
+chgrp wheel \
+  /var/lib/boru-vaults \
+  /var/lib/boru-nodes \
+  /var/lib/boru-win \
+  /var/lib/boru-win/prefixes \
+  /var/lib/boru-face \
+  /var/cache/boru-artcraft \
+  /srv/boru-shared/SteamLibrary
+chmod 2775 \
   /var/lib/boru-vaults \
   /var/lib/boru-nodes \
   /var/lib/boru-win \
@@ -132,7 +159,7 @@ if [[ -f /opt/microsoft/powershell/7/pwsh ]]; then
   ln -sf /opt/microsoft/powershell/7/pwsh /usr/local/bin/pwsh
 fi
 
-# 5. Verify & log embedded native ArtCraft packages, binaries, BörüWin tools, and Phase 3A Ecosystem
+# 5. Verify & log embedded native ArtCraft packages, BörüWin tools, Wayfire + Quickshell + Gecko, and 12 Pure Rust binaries
 echo "[customize_airootfs] Installed native ArtCraft pacman packages:"
 pacman -Q \
   photocraft vectorcraft filmcraft lightcraft pdfcraft \
@@ -184,7 +211,6 @@ for req_file in \
   /etc/boru-os/quickshell/BoruDrop.qml \
   /etc/bash_completion.d/boru \
   /etc/greetd/config.toml \
-  /usr/lib/boru-os/boru_cli.py \
   /usr/share/wayland-sessions/boru-wayfire.desktop \
   /usr/local/bin/boru-session \
   /usr/local/bin/boru-wf-ipc \
@@ -195,44 +221,50 @@ for req_file in \
   /usr/local/bin/boru-shot \
   /usr/local/bin/boru-launcher-index \
   /usr/local/bin/boru-dropd; do
-  if [[ ! -f "${req_file}" ]]; then
+  if [[ ! -e "${req_file}" ]]; then
     echo "[customize_airootfs] ERROR: Missing Phase 3A/3B file: ${req_file}" >&2
     exit 1
   fi
 done
 
-echo "[customize_airootfs] Verifying Phase 3C-1 GTK4 UI Library & 12 Native Apps:"
-for pkg in gtk4 python-cairo mpv 7zip unrar unzip zip tar mangohud iproute2 nftables nmap arp-scan bluez bluez-utils pipewire-alsa gstreamer gst-plugins-base gst-plugins-good gst-plugins-bad gst-plugins-ugly gst-libav libheif libavif libjxl libraw vte4 cryptsetup polkit python-gobject python-psutil wireplumber; do
+echo "[customize_airootfs] Verifying Native Rust + GTK4 + C11 Stack & System Packages:"
+for pkg in gtk4 mpv 7zip unrar unzip zip tar mangohud iproute2 nftables nmap arp-scan bluez bluez-utils pipewire-alsa gstreamer gst-plugins-base gst-plugins-good gst-plugins-bad gst-plugins-ugly gst-libav libheif libavif libjxl libraw vte4 cryptsetup polkit wireplumber; do
   pacman -Q "${pkg}"
 done
 
+for rust_bin in \
+  boru-files \
+  boru-kurtgozu \
+  boru-pad \
+  boru-hesap \
+  boru-terminal \
+  boru-archive \
+  boru-kesit \
+  boru-ayar \
+  boru-core \
+  boru-desktop \
+  boru-store-suite \
+  boru-kopru-suite; do
+  if [[ ! -x "/usr/local/bin/${rust_bin}" ]]; then
+    echo "[customize_airootfs] ERROR: Missing compiled Rust binary: /usr/local/bin/${rust_bin}" >&2
+    exit 1
+  fi
+  "/usr/local/bin/${rust_bin}" --check
+done
+
+# Verify key multicall symlinks resolve and pass --check
+for applet_check in boru boru-wf-ipc boru-face-auth boru-kur boru-hosgeldin boru-store boru-apps boru-koprud boru-kopru; do
+  if [[ ! -L "/usr/local/bin/${applet_check}" ]]; then
+    echo "[customize_airootfs] ERROR: Missing multicall symlink: /usr/local/bin/${applet_check}" >&2
+    exit 1
+  fi
+  "/usr/local/bin/${applet_check}" --check
+done
+
 for req_3c1 in \
-  /usr/lib/boru-os/boru_ui/__init__.py \
-  /usr/lib/boru-os/boru_ui/tokens.py \
-  /usr/lib/boru-os/boru_ui/css.py \
-  /usr/lib/boru-os/boru_ui/helpers.py \
-  /usr/lib/boru-os/boru_ui/theme.py \
-  /usr/lib/boru-os/boru_ui/window.py \
-  /usr/lib/boru-os/boru_ui/widgets.py \
   /etc/boru-os/mangohud/MangoHud.conf \
   /etc/profile.d/boru-win-shell.sh \
   /usr/share/polkit-1/actions/org.boruos.netctl.policy \
-  /usr/local/bin/boru-files \
-  /usr/local/bin/boru-kurtgozu \
-  /usr/local/bin/boru-pad \
-  /usr/local/bin/boru-hesap \
-  /usr/local/bin/boru-nabiz \
-  /usr/local/bin/boru-netctl \
-  /usr/local/bin/boru-kesit \
-  /usr/local/bin/boru-terminal \
-  /usr/local/bin/boru \
-  /usr/local/bin/boru-archive \
-  /usr/local/bin/boru-ayar \
-  /usr/local/bin/boru-case \
-  /usr/local/bin/boru-game \
-  /usr/local/bin/boru-sounds \
-  /usr/local/bin/boru-lofi-daemon \
-  /usr/local/bin/boru-lofi-gen \
   /usr/share/applications/boru-files.desktop \
   /usr/share/applications/boru-kurtgozu.desktop \
   /usr/share/applications/boru-pad.desktop \
@@ -251,29 +283,7 @@ for req_3c1 in \
   fi
 done
 
-# Compile-check boru_ui, boru_cli, boru-wf-ipc and all Phase 3C-1 Python tools inside target rootfs
-python3 -m py_compile \
-  /usr/lib/boru-os/boru_cli.py \
-  /usr/lib/boru-os/boru_ui/*.py \
-  /usr/local/bin/boru-wf-ipc \
-  /usr/local/bin/boru-nabiz \
-  /usr/local/bin/boru-netctl \
-  /usr/local/bin/boru-case \
-  /usr/local/bin/boru-game \
-  /usr/local/bin/boru-sounds \
-  /usr/local/bin/boru-lofi-daemon \
-  /usr/local/bin/boru-lofi-gen
-
-/usr/local/bin/boru-files --check
-/usr/local/bin/boru-kurtgozu --check
-/usr/local/bin/boru-pad --check
-/usr/local/bin/boru-hesap --check
-/usr/local/bin/boru-terminal --check
-/usr/local/bin/boru-archive --check
-/usr/local/bin/boru-kesit --check
-/usr/local/bin/boru-ayar --check
-
-# Generate 3 offline warm analog ambient/lofi .ogg tracks for BörüSounds
+# Generate 3 offline warm analog ambient/lofi .ogg tracks for BörüSounds (via pure-Rust boru-lofi-gen)
 echo "[customize_airootfs] Generating 3 offline ambient/lofi .ogg tracks..."
 mkdir -p /usr/share/boru-os/sounds/lofi
 /usr/local/bin/boru-lofi-gen --output-dir /usr/share/boru-os/sounds/lofi
@@ -290,8 +300,8 @@ for ogg in 01-kum-beji-huzur.ogg 02-gece-yagmuru-doku.ogg 03-derin-odak-analog.o
 done
 ls -lh /usr/share/boru-os/sounds/lofi/
 
-echo "[customize_airootfs] Verifying Phase 3C-2 Advanced 7 Apps & BörüKöprü Ecosystem:"
-for pkg in wf-recorder ffmpeg zbar gtk4-layer-shell python-websockets python-aiohttp python-qrcode python-pillow python-evdev avahi nss-mdns openssh; do
+echo "[customize_airootfs] Verifying Phase 3C-2 Advanced Apps & BörüKöprü Ecosystem:"
+for pkg in wf-recorder ffmpeg zbar gtk4-layer-shell avahi nss-mdns openssh; do
   pacman -Q "${pkg}"
 done
 
@@ -300,18 +310,6 @@ for req_3c2 in \
   /etc/modules-load.d/boru-uinput.conf \
   /usr/share/boru-os/sozluk/core-dict.json \
   /usr/share/boru-os/android/boru-kopru.apk \
-  /usr/local/bin/boru-kisa \
-  /usr/local/bin/boru-kisad \
-  /usr/local/bin/boru-golge \
-  /usr/local/bin/boru-golged \
-  /usr/local/bin/boru-yedek \
-  /usr/local/bin/boru-serv \
-  /usr/local/bin/boru-sozluk \
-  /usr/local/bin/boru-qr \
-  /usr/local/bin/boru-kalem \
-  /usr/local/bin/boru-kopru \
-  /usr/local/bin/boru-koprud \
-  /usr/local/bin/boru-kopru-overlay \
   /usr/share/applications/boru-kisa.desktop \
   /usr/share/applications/boru-golge.desktop \
   /usr/share/applications/boru-yedek.desktop \
@@ -319,9 +317,11 @@ for req_3c2 in \
   /usr/share/applications/boru-sozluk.desktop \
   /usr/share/applications/boru-qr.desktop \
   /usr/share/applications/boru-kalem.desktop \
-  /usr/share/applications/boru-kopru.desktop; do
+  /usr/share/applications/boru-kopru.desktop \
+  /usr/share/applications/boru-store.desktop \
+  /usr/share/applications/boru-apps.desktop; do
   if [[ ! -f "${req_3c2}" ]]; then
-    echo "[customize_airootfs] ERROR: Missing Phase 3C-2 file: ${req_3c2}" >&2
+    echo "[customize_airootfs] ERROR: Missing Phase 3C-2/3D file: ${req_3c2}" >&2
     exit 1
   fi
 done
@@ -333,46 +333,8 @@ if (( apk_sz < 500000 )); then
 fi
 echo "[customize_airootfs] Verified /usr/share/boru-os/android/boru-kopru.apk (${apk_sz} bytes)"
 
-python3 -m py_compile \
-  /usr/local/bin/boru-kisa \
-  /usr/local/bin/boru-kisad \
-  /usr/local/bin/boru-golge \
-  /usr/local/bin/boru-golged \
-  /usr/local/bin/boru-yedek \
-  /usr/local/bin/boru-serv \
-  /usr/local/bin/boru-sozluk \
-  /usr/local/bin/boru-qr \
-  /usr/local/bin/boru-kalem \
-  /usr/local/bin/boru-kopru \
-  /usr/local/bin/boru-koprud \
-  /usr/local/bin/boru-kopru-overlay
-
-echo "[customize_airootfs] Verifying Phase 3D BörüStore & BörüApps:"
-pacman -Q python-requests
-
-for req_3d in \
-  /usr/lib/boru-os/boru_store/__init__.py \
-  /usr/lib/boru-os/boru_store/http_cache.py \
-  /usr/lib/boru-os/boru_store/games.py \
-  /usr/lib/boru-os/boru_store/catalog.py \
-  /usr/lib/boru-os/boru_store/maintainer.py \
-  /usr/local/bin/boru-store \
-  /usr/local/bin/boru-apps \
-  /usr/share/applications/boru-store.desktop \
-  /usr/share/applications/boru-apps.desktop; do
-  if [[ ! -f "${req_3d}" ]]; then
-    echo "[customize_airootfs] ERROR: Missing Phase 3D file: ${req_3d}" >&2
-    exit 1
-  fi
-done
-
-python3 -m py_compile \
-  /usr/lib/boru-os/boru_store/*.py \
-  /usr/local/bin/boru-store \
-  /usr/local/bin/boru-apps
-
-echo "[customize_airootfs] Verifying Phase 4 (BoruOS v2.0 — BörüYüz, BörüKur, BörüHoşgeldin, BörüKilit, 26 SVG Icons):"
-for pkg in swayidle python-opencv v4l-utils parted dosfstools e2fsprogs arch-install-scripts; do
+echo "[customize_airootfs] Verifying Phase 4 (BoruOS v2.0 — Pure C11 BörüYüz, BörüKur, BörüHoşgeldin, BörüKilit, 26 SVG Icons):"
+for pkg in swayidle v4l-utils parted dosfstools e2fsprogs arch-install-scripts; do
   pacman -Q "${pkg}"
 done
 
@@ -393,10 +355,6 @@ for req_4 in \
   /usr/share/icons/BoruOS/index.theme \
   /usr/local/bin/boru-lock \
   /usr/local/bin/boru-idle \
-  /usr/local/bin/boru-face \
-  /usr/local/bin/boru-face-auth \
-  /usr/local/bin/boru-kur \
-  /usr/local/bin/boru-hosgeldin \
   /usr/share/applications/boru-kur.desktop \
   /usr/share/applications/boru-hosgeldin.desktop; do
   if [[ ! -f "${req_4}" ]]; then
@@ -410,12 +368,6 @@ if (( svg_cnt < 26 )); then
   echo "[customize_airootfs] ERROR: Expected at least 26 BoruOS SVG icons, found ${svg_cnt}" >&2
   exit 1
 fi
-
-python3 -m py_compile \
-  /usr/local/bin/boru-face \
-  /usr/local/bin/boru-face-auth \
-  /usr/local/bin/boru-kur \
-  /usr/local/bin/boru-hosgeldin
 
 echo "[customize_airootfs] Enabled system services:"
 systemctl is-enabled greetd.service seatd.service NetworkManager.service avahi-daemon.service boru-powerd.service boru-battery-limit.service || true

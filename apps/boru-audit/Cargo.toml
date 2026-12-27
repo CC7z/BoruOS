@@ -1,0 +1,11 @@
+[package]
+name = "boru-audit"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Börü OS v2.0 saf Rust sistem denetim, hız, optimizasyon, güvenlik, kod kalitesi ve tasarım token parite doğrulama paketi"
+
+[dependencies]
+boru-ui-rs = { path = "../boru-ui-rs" }
+serde_json = "1"
+regex = "1"

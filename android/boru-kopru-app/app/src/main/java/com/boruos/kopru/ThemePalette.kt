@@ -35,7 +35,7 @@ object ThemePalette {
         surface = Color.parseColor("#FAF4EC"),
         inputBg = Color.parseColor("#E8DAC9"),
         text = Color.parseColor("#2B3033"),
-        muted = Color.parseColor("#5C6368"),
+        muted = Color.parseColor("#575E63"),
         hint = Color.parseColor("#6E6862"),
         accent = Color.parseColor("#2B3033"),
         accentContrast = Color.parseColor("#FAF4EC"),
@@ -57,7 +57,7 @@ object ThemePalette {
         accentContrast = Color.parseColor("#2B3033"),
         ok = Color.parseColor("#7FB39E"),
         warn = Color.parseColor("#D9A76A"),
-        danger = Color.parseColor("#D97A73"),
+        danger = Color.parseColor("#E6938C"),
         info = Color.parseColor("#88AEC7"),
     )
 

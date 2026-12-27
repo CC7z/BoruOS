@@ -320,7 +320,7 @@ pub fn unlock_and_mount_luks(
     };
 
     let key = derive_luks2_key_material(passphrase, key_mode, device_key, &uuid)?;
-    let mapper_name = format!("boru_luks_{}", &uuid.replace('-', "").chars().take(12).collect::<String>());
+    let mapper_name = format!("boru_luks_{}", uuid.replace('-', "").chars().take(12).collect::<String>());
     let mp_str = mount_dir.to_string_lossy().into_owned();
 
     let script = r#"

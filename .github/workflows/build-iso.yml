@@ -119,15 +119,26 @@ jobs:
           name: BoruKopru-Android-APK
           path: out-apk
 
+      - name: Cache Rust / Cargo toolchain artifacts
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            apps/target
+          key: ${{ runner.os }}-cargo-${{ hashFiles('apps/Cargo.lock', 'apps/**/Cargo.toml') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-
+
       - name: Initialize pacman and install archiso + build toolchain
         run: |
           set -euo pipefail
           pacman-key --init
           pacman-key --populate archlinux
           pacman -Sy --noconfirm archlinux-keyring
-          pacman -Syu --noconfirm archiso librsvg cmake base-devel git pciutils pkgconf python curl jq rust gtk4 vte4 libpulse
+          pacman -Syu --noconfirm archiso librsvg cmake base-devel git pciutils pkgconf curl jq rust gtk4 vte4 libpulse
 
-      - name: Assemble Boru OS archiso profile, RyzenAdj, and native ArtCraft packages
+      - name: Assemble Boru OS archiso profile, RyzenAdj, 12 Rust binaries, and native ArtCraft packages
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -174,7 +185,7 @@ jobs:
           "${PROFILE_DIR}/airootfs/usr/local/bin/boru-stage-pwsh" \
             --root "${PROFILE_DIR}/airootfs"
 
-          # Verify umu-launcher & Phase 3A package availability in Arch repos (with AUR fallback for quickshell-git if ever absent)
+          # Verify umu-launcher & Phase 3A/4 package availability in Arch repos (with AUR fallback for quickshell-git if ever absent)
           UMU_CHECK_DB="/tmp/boru-umu-db"
           rm -rf "${UMU_CHECK_DB}"
           mkdir -p "${UMU_CHECK_DB}"
@@ -197,12 +208,12 @@ jobs:
             echo "[build-iso] umu-launcher resmi Arch multilib deposunda dogrulandi."
           fi
 
-          for p3_pkg in wayfire xdg-desktop-portal-wlr wlopm wlr-randr firefox greetd seatd gtk4 python-cairo mpv 7zip unrar mangohud nftables arp-scan vte4 cryptsetup bluez gst-plugins-bad gst-plugins-ugly gst-libav libheif libavif libjxl libraw wf-recorder ffmpeg zbar gtk4-layer-shell python-websockets python-aiohttp python-qrcode python-pillow python-evdev avahi nss-mdns openssh python-requests swayidle python-opencv v4l-utils parted dosfstools e2fsprogs arch-install-scripts; do
+          for p3_pkg in wayfire xdg-desktop-portal-wlr wlopm wlr-randr firefox greetd seatd gtk4 mpv 7zip unrar mangohud nftables arp-scan vte4 cryptsetup bluez gst-plugins-bad gst-plugins-ugly gst-libav libheif libavif libjxl libraw wf-recorder ffmpeg zbar gtk4-layer-shell avahi nss-mdns openssh swayidle v4l-utils parted dosfstools e2fsprogs arch-install-scripts; do
             pacman --config "${PROFILE_DIR}/pacman.conf" --dbpath "${UMU_CHECK_DB}" -Si "${p3_pkg}" >/dev/null 2>&1
           done
 
           if pacman --config "${PROFILE_DIR}/pacman.conf" --dbpath "${UMU_CHECK_DB}" -Si quickshell >/dev/null 2>&1; then
-            echo "[build-iso] Phase 3A/3C-1/3C-2 resmi Arch paketleri dogrulandi."
+            echo "[build-iso] Phase 3A/3C/4 resmi Arch paketleri dogrulandi."
           else
             echo "[build-iso] quickshell resmi depoda bulunamadi; AUR quickshell-git yerel repoya derleniyor..."
             id -u builder >/dev/null 2>&1 || useradd -m builder
@@ -219,8 +230,42 @@ jobs:
           fi
           rm -rf "${UMU_CHECK_DB}"
 
-          # Download and stage real native ArtCraft Linux packages (.pkg.tar.zst / .AppImage)
-          chmod 755 "${PROFILE_DIR}/airootfs/usr/local/bin/boru-artcraft"
+          # Build ALL 12 native Rust release binaries FIRST and install with 38 multicall symlinks
+          cargo build --release --manifest-path "${GITHUB_WORKSPACE}/apps/Cargo.toml" \
+            -p boru-files -p boru-kurtgozu -p boru-pad -p boru-hesap \
+            -p boru-terminal -p boru-archive -p boru-kesit -p boru-ayar \
+            -p boru-core -p boru-desktop -p boru-store-suite -p boru-kopru-suite
+
+          for rust_bin in \
+            boru-files boru-kurtgozu boru-pad boru-hesap \
+            boru-terminal boru-archive boru-kesit boru-ayar \
+            boru-core boru-desktop boru-store-suite boru-kopru-suite; do
+            install -m 755 "${GITHUB_WORKSPACE}/apps/target/release/${rust_bin}" \
+              "${PROFILE_DIR}/airootfs/usr/local/bin/${rust_bin}"
+          done
+
+          # Create all 38 multicall symlinks BEFORE invoking boru-artcraft stage-repo
+          for applet in \
+            boru börü boru-wf-ipc boru-powerd boru-power boru-netctl boru-vault \
+            boru-node boru-win boru-wincmd boru-artcraft boru-web boru-dropd \
+            boru-launcher-index boru-kisad boru-golged boru-lofi-daemon \
+            boru-lofi-gen boru-face-auth; do
+            ln -sf boru-core "${PROFILE_DIR}/airootfs/usr/local/bin/${applet}"
+          done
+          for applet in \
+            boru-nabiz boru-kur boru-hosgeldin boru-face boru-serv boru-case \
+            boru-game boru-kisa boru-sounds boru-sozluk boru-qr boru-golge \
+            boru-yedek boru-kalem; do
+            ln -sf boru-desktop "${PROFILE_DIR}/airootfs/usr/local/bin/${applet}"
+          done
+          for applet in boru-store boru-apps; do
+            ln -sf boru-store-suite "${PROFILE_DIR}/airootfs/usr/local/bin/${applet}"
+          done
+          for applet in boru-koprud boru-kopru boru-kopru-overlay; do
+            ln -sf boru-kopru-suite "${PROFILE_DIR}/airootfs/usr/local/bin/${applet}"
+          done
+
+          # Download and stage real native ArtCraft Linux packages (.pkg.tar.zst / .AppImage) via Rust boru-artcraft
           mkdir -p \
             "${PROFILE_DIR}/airootfs/opt/artcraft/bin" \
             "${PROFILE_DIR}/airootfs/usr/share/applications"
@@ -284,27 +329,9 @@ jobs:
             done
           fi
 
-          # Build native Rust + GTK4 boru-files, boru-kurtgozu, boru-pad, boru-hesap, boru-terminal, boru-archive, boru-kesit, and boru-ayar and install into airootfs
-          cargo build --release --manifest-path "${GITHUB_WORKSPACE}/apps/Cargo.toml" -p boru-files -p boru-kurtgozu -p boru-pad -p boru-hesap -p boru-terminal -p boru-archive -p boru-kesit -p boru-ayar
-          install -m 755 "${GITHUB_WORKSPACE}/apps/target/release/boru-files" \
-            "${PROFILE_DIR}/airootfs/usr/local/bin/boru-files"
-          install -m 755 "${GITHUB_WORKSPACE}/apps/target/release/boru-kurtgozu" \
-            "${PROFILE_DIR}/airootfs/usr/local/bin/boru-kurtgozu"
-          install -m 755 "${GITHUB_WORKSPACE}/apps/target/release/boru-pad" \
-            "${PROFILE_DIR}/airootfs/usr/local/bin/boru-pad"
-          install -m 755 "${GITHUB_WORKSPACE}/apps/target/release/boru-hesap" \
-            "${PROFILE_DIR}/airootfs/usr/local/bin/boru-hesap"
-          install -m 755 "${GITHUB_WORKSPACE}/apps/target/release/boru-terminal" \
-            "${PROFILE_DIR}/airootfs/usr/local/bin/boru-terminal"
-          install -m 755 "${GITHUB_WORKSPACE}/apps/target/release/boru-archive" \
-            "${PROFILE_DIR}/airootfs/usr/local/bin/boru-archive"
-          install -m 755 "${GITHUB_WORKSPACE}/apps/target/release/boru-kesit" \
-            "${PROFILE_DIR}/airootfs/usr/local/bin/boru-kesit"
-          install -m 755 "${GITHUB_WORKSPACE}/apps/target/release/boru-ayar" \
-            "${PROFILE_DIR}/airootfs/usr/local/bin/boru-ayar"
-
-          # Run full BoruOS v2.0 verification suite (Phases 3C-1, 3C-2, 3D, 4 & Token Parity) before mkarchiso
-          python3 "${GITHUB_WORKSPACE}/scripts/verify-all.py" --require-rust-tests
+          # Run strict Rust clippy + full BoruOS v2.0 workspace & boru-audit test suite before mkarchiso
+          cargo clippy --manifest-path "${GITHUB_WORKSPACE}/apps/Cargo.toml" --all-targets -- -D clippy::all -D warnings
+          cargo test --manifest-path "${GITHUB_WORKSPACE}/apps/Cargo.toml"
 
       - name: Build ISO with mkarchiso
         run: |

@@ -26,7 +26,15 @@ import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.InetAddress
 import java.security.MessageDigest
+import java.security.SecureRandom
+import java.security.cert.CertificateException
+import java.security.cert.X509Certificate
 import java.util.concurrent.TimeUnit
+import javax.net.ssl.HostnameVerifier
+import javax.net.ssl.SSLContext
+import javax.net.ssl.SSLSession
+import javax.net.ssl.TrustManager
+import javax.net.ssl.X509TrustManager
 
 data class ArchiveItem(
     val id: String,
@@ -39,6 +47,7 @@ data class ArchiveItem(
 object KopruSession {
     private const val PREFS_NAME = "boru_kopru_prefs"
     private const val KEY_AUTO_CLIPBOARD = "auto_clipboard_sync"
+    private const val KEY_PINNED_FP = "pinned_tls_fingerprint"
 
     @Volatile var client: KopruClient? = null
     @Volatile var lastClipboardHash: String = ""
@@ -62,9 +71,40 @@ object KopruSession {
         prefs.edit().putBoolean(KEY_AUTO_CLIPBOARD, enabled).apply()
     }
 
+    fun getPinnedFingerprint(context: Context): String {
+        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        return prefs.getString(KEY_PINNED_FP, "") ?: ""
+    }
+
+    fun setPinnedFingerprint(context: Context, fp: String) {
+        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        prefs.edit().putString(KEY_PINNED_FP, fp).apply()
+    }
+
+    fun normalizeFingerprint(raw: String?): String? {
+        if (raw == null) return null
+        val cleaned = raw.trim().replace(":", "").replace(" ", "").uppercase()
+        if (cleaned.length != 64) return null
+        if (!cleaned.all { it in '0'..'9' || it in 'A'..'F' }) return null
+        return cleaned
+    }
+
+    fun hexToBytes(hex64: String): ByteArray {
+        val out = ByteArray(hex64.length / 2)
+        for (i in out.indices) {
+            val hi = Character.digit(hex64[i * 2], 16)
+            val lo = Character.digit(hex64[i * 2 + 1], 16)
+            out[i] = ((hi shl 4) or lo).toByte()
+        }
+        return out
+    }
+
+    fun sha256Bytes(data: ByteArray): ByteArray {
+        return MessageDigest.getInstance("SHA-256").digest(data)
+    }
+
     fun sha256Hex(text: String): String {
-        val md = MessageDigest.getInstance("SHA-256")
-        val bytes = md.digest(text.toByteArray(Charsets.UTF_8))
+        val bytes = sha256Bytes(text.toByteArray(Charsets.UTF_8))
         return bytes.joinToString("") { "%02x".format(it) }
     }
 
@@ -92,16 +132,13 @@ class KopruClient(private val context: Context) {
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val http = OkHttpClient.Builder()
-        .pingInterval(15, TimeUnit.SECONDS)
-        .connectTimeout(6, TimeUnit.SECONDS)
-        .readTimeout(25, TimeUnit.SECONDS)
-        .build()
+    private var http: OkHttpClient? = null
 
     @Volatile var host: String = ""
     @Volatile var httpPort: Int = 8765
     @Volatile var udpPort: Int = 8766
     @Volatile var pin: String = ""
+    @Volatile var certFingerprint: String = ""
     @Volatile var connected: Boolean = false
 
     private var ws: WebSocket? = null
@@ -111,7 +148,63 @@ class KopruClient(private val context: Context) {
 
     var listener: Listener? = null
 
-    fun connect(targetHost: String, targetHttpPort: Int, targetUdpPort: Int, targetPin: String) {
+    private fun buildPinnedHttpClient(expectedHost: String, normalizedFp: String): OkHttpClient {
+        val expectedDigest = KopruSession.hexToBytes(normalizedFp)
+        val trustManager = object : X509TrustManager {
+            override fun checkClientTrusted(chain: Array<X509Certificate>?, authType: String?) {
+                throw CertificateException("İstemci sertifikası desteklenmiyor")
+            }
+
+            override fun checkServerTrusted(chain: Array<X509Certificate>?, authType: String?) {
+                if (chain == null || chain.isEmpty()) {
+                    throw CertificateException("Sunucu TLS sertifikası boş")
+                }
+                val actualDigest = KopruSession.sha256Bytes(chain[0].encoded)
+                if (!MessageDigest.isEqual(actualDigest, expectedDigest)) {
+                    throw CertificateException("Sunucu TLS sertifika parmak izi QR ile eşleşmedi")
+                }
+            }
+
+            override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
+        }
+
+        val sslContext = SSLContext.getInstance("TLS").apply {
+            init(null, arrayOf<TrustManager>(trustManager), SecureRandom())
+        }
+
+        val hostnameVerifier = HostnameVerifier { hostname, session: SSLSession ->
+            if (!hostname.equals(expectedHost, ignoreCase = true)) {
+                return@HostnameVerifier false
+            }
+            val peers = try {
+                session.peerCertificates
+            } catch (_: Exception) {
+                null
+            }
+            if (peers == null || peers.isEmpty()) {
+                return@HostnameVerifier false
+            }
+            val leaf = peers[0] as? X509Certificate ?: return@HostnameVerifier false
+            val actualDigest = KopruSession.sha256Bytes(leaf.encoded)
+            MessageDigest.isEqual(actualDigest, expectedDigest)
+        }
+
+        return OkHttpClient.Builder()
+            .sslSocketFactory(sslContext.socketFactory, trustManager)
+            .hostnameVerifier(hostnameVerifier)
+            .pingInterval(15, TimeUnit.SECONDS)
+            .connectTimeout(6, TimeUnit.SECONDS)
+            .readTimeout(25, TimeUnit.SECONDS)
+            .build()
+    }
+
+    fun connect(
+        targetHost: String,
+        targetHttpPort: Int,
+        targetUdpPort: Int,
+        targetPin: String,
+        targetFingerprint: String = "",
+    ) {
         disconnect()
         host = targetHost.trim()
         httpPort = targetHttpPort
@@ -123,6 +216,28 @@ class KopruClient(private val context: Context) {
             return
         }
 
+        // Fail-closed TLS pinning: refuse connection unless a valid 64-hex SHA-256 fingerprint is pinned.
+        val normalizedFp = KopruSession.normalizeFingerprint(targetFingerprint)
+        if (normalizedFp == null) {
+            certFingerprint = ""
+            http = null
+            listener?.onConnectionChanged(false, "TLS parmak izi (fp) gerekli — QR ile eşleştirin")
+            return
+        }
+
+        val pinnedClient = try {
+            buildPinnedHttpClient(host, normalizedFp)
+        } catch (e: Exception) {
+            certFingerprint = ""
+            http = null
+            listener?.onConnectionChanged(false, "TLS başlatılamadı: ${e.message ?: "Hata"}")
+            return
+        }
+
+        certFingerprint = normalizedFp
+        http = pinnedClient
+        KopruSession.setPinnedFingerprint(context, normalizedFp)
+
         scope.launch {
             try {
                 udpAddr = InetAddress.getByName(host)
@@ -131,14 +246,17 @@ class KopruClient(private val context: Context) {
             }
         }
 
-        val wsUrl = "ws://$host:$httpPort/ws?pin=$pin"
-        val req = Request.Builder().url(wsUrl).build()
-        listener?.onConnectionChanged(false, "Bağlanıyor: $host:$httpPort...")
+        val wsUrl = "wss://$host:$httpPort/ws?pin=$pin"
+        val req = Request.Builder()
+            .url(wsUrl)
+            .header("X-Boru-Pin", pin)
+            .build()
+        listener?.onConnectionChanged(false, "TLS bağlanıyor: $host:$httpPort...")
 
-        ws = http.newWebSocket(req, object : WebSocketListener() {
+        ws = pinnedClient.newWebSocket(req, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
                 connected = true
-                listener?.onConnectionChanged(true, "Bağlı ($host:$httpPort)")
+                listener?.onConnectionChanged(true, "TLS Bağlı ($host:$httpPort)")
                 fetchArchive()
             }
 
@@ -148,7 +266,7 @@ class KopruClient(private val context: Context) {
                     when (obj.optString("type")) {
                         "paired" -> {
                             connected = obj.optBoolean("ok", true)
-                            listener?.onConnectionChanged(connected, "Eşleşti ($host)")
+                            listener?.onConnectionChanged(connected, "TLS Eşleşti ($host)")
                             if (obj.has("auto_clipboard")) {
                                 val remoteAuto = obj.optBoolean("auto_clipboard", true)
                                 KopruSession.setAutoClipboardEnabled(context, remoteAuto)
@@ -183,7 +301,7 @@ class KopruClient(private val context: Context) {
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
                 connected = false
-                listener?.onConnectionChanged(false, "Bağlantı kesildi: ${t.message ?: "Hata"}")
+                listener?.onConnectionChanged(false, "TLS bağlantı kesildi: ${t.message ?: "Hata"}")
             }
 
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
@@ -200,6 +318,7 @@ class KopruClient(private val context: Context) {
         } catch (_: Exception) {
         }
         ws = null
+        http = null
         try {
             udpSocket?.close()
         } catch (_: Exception) {
@@ -236,6 +355,7 @@ class KopruClient(private val context: Context) {
     }
 
     fun sendClipboard(text: String, sha256: String = KopruSession.sha256Hex(text)) {
+        if (!connected || certFingerprint.isEmpty()) return
         if (!KopruSession.isAutoClipboardEnabled(context) || text.isEmpty()) return
         val obj = JSONObject()
             .put("type", "clipboard_set")
@@ -245,15 +365,20 @@ class KopruClient(private val context: Context) {
     }
 
     fun sendClipboardSyncToggle(enabled: Boolean) {
+        if (!connected || certFingerprint.isEmpty()) return
         sendWsJson(JSONObject().put("type", "clipboard_sync_toggle").put("enabled", enabled))
     }
 
     fun fetchArchive() {
-        if (host.isEmpty()) return
+        val pinned = http ?: return
+        if (host.isEmpty() || certFingerprint.isEmpty()) return
         scope.launch {
             try {
-                val req = Request.Builder().url("http://$host:$httpPort/api/archive").build()
-                http.newCall(req).execute().use { resp ->
+                val req = Request.Builder()
+                    .url("https://$host:$httpPort/api/archive")
+                    .header("X-Boru-Pin", pin)
+                    .build()
+                pinned.newCall(req).execute().use { resp ->
                     val body = resp.body?.string() ?: return@use
                     val obj = JSONObject(body)
                     val arr = obj.optJSONArray("items") ?: JSONArray()
@@ -265,8 +390,9 @@ class KopruClient(private val context: Context) {
     }
 
     fun uploadUri(resolver: ContentResolver, uri: Uri, onDone: (Boolean, String) -> Unit) {
-        if (host.isEmpty() || pin.isEmpty()) {
-            onDone(false, "Önce PC'ye bağlanın")
+        val pinned = http
+        if (host.isEmpty() || pin.isEmpty() || certFingerprint.isEmpty() || pinned == null) {
+            onDone(false, "Önce TLS ile PC'ye bağlanın")
             return
         }
         scope.launch {
@@ -282,16 +408,17 @@ class KopruClient(private val context: Context) {
                     .build()
 
                 val req = Request.Builder()
-                    .url("http://$host:$httpPort/api/upload?pin=$pin")
+                    .url("https://$host:$httpPort/api/upload?pin=$pin")
+                    .header("X-Boru-Pin", pin)
                     .post(body)
                     .build()
 
-                http.newCall(req).execute().use { resp ->
+                pinned.newCall(req).execute().use { resp ->
                     if (resp.isSuccessful) {
                         fetchArchive()
                         onDone(true, "Gönderildi: $name")
                     } else {
-                        onDone(false, "Yükleme hatası HTTP ${resp.code}")
+                        onDone(false, "Yükleme hatası HTTPS ${resp.code}")
                     }
                 }
             } catch (e: Exception) {

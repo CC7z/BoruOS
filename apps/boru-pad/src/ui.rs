@@ -704,7 +704,7 @@ impl UiRefs {
         let stem = title.rsplit_once('.').map(|(a, _)| a).unwrap_or(&title);
         let dlg = FileDialog::builder()
             .title("HTML Olarak Dışa Aktar")
-            .initial_name(&format!("{stem}.html"))
+            .initial_name(format!("{stem}.html"))
             .build();
         let ui = self.clone();
         dlg.save(Some(&self.shell.window), gio::Cancellable::NONE, move |res| {
@@ -1863,7 +1863,7 @@ pub fn build_and_present(app: &Application, initial_files: Vec<PathBuf>) {
             let fg_act = if dark { (0.949, 0.902, 0.847) } else { (0.169, 0.188, 0.200) };
 
             cr.set_source_rgb(bg.0, bg.1, bg.2);
-            let _ = cr.rectangle(0.0, 0.0, width as f64, height as f64);
+            cr.rectangle(0.0, 0.0, width as f64, height as f64);
             let _ = cr.fill();
 
             let font_sz = (u.state.borrow().font_size * 0.88).clamp(9.0, 22.0);
@@ -2237,10 +2237,12 @@ pub fn build_and_present(app: &Application, initial_files: Vec<PathBuf>) {
         tv_key.connect_key_pressed(move |_, key, _, mods| {
             let shift = mods.contains(ModifierType::SHIFT_MASK);
             let ctrl = mods.contains(ModifierType::CONTROL_MASK);
-            if !ctrl && !shift && matches!(key, Key::Return | Key::KP_Enter) {
-                if u.handle_smart_enter() {
-                    return glib::Propagation::Stop;
-                }
+            if !ctrl
+                && !shift
+                && matches!(key, Key::Return | Key::KP_Enter)
+                && u.handle_smart_enter()
+            {
+                return glib::Propagation::Stop;
             }
             if !ctrl && (key == Key::Tab || key == Key::ISO_Left_Tab) {
                 let has_sel = u.buffer.selection_bounds().is_some();

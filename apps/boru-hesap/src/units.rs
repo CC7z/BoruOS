@@ -76,7 +76,7 @@ pub const CATEGORIES: &[UnitCategory] = &[
             UnitDef { name: "Hektar", symbol: "ha", to_base: 10_000.0 },
             UnitDef { name: "Kilometrekare", symbol: "km²", to_base: 1e6 },
             UnitDef { name: "Dönüm", symbol: "dön", to_base: 1000.0 },
-            UnitDef { name: "Akre", symbol: "ac", to_base: 4046.856_422_4 },
+            UnitDef { name: "Akre", symbol: "ac", to_base: 4_046.856_422_4 },
         ],
     },
     UnitCategory {
@@ -121,7 +121,7 @@ pub const CATEGORIES: &[UnitCategory] = &[
             UnitDef { name: "Kilopascal", symbol: "kPa", to_base: 1000.0 },
             UnitDef { name: "Bar", symbol: "bar", to_base: 100_000.0 },
             UnitDef { name: "Atmosfer", symbol: "atm", to_base: 101_325.0 },
-            UnitDef { name: "PSI", symbol: "psi", to_base: 6894.757_293 },
+            UnitDef { name: "PSI", symbol: "psi", to_base: 6_894.757_293 },
             UnitDef { name: "mmHg", symbol: "mmHg", to_base: 133.322_387 },
         ],
     },

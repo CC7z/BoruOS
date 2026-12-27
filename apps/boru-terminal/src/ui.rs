@@ -592,7 +592,7 @@ pub fn launch_window(
         default_cwd: if start_cwd.is_dir() {
             start_cwd.clone()
         } else {
-            PathBuf::from(glib::home_dir())
+            glib::home_dir()
         },
         stack,
         tab_strip,
@@ -1029,7 +1029,7 @@ pub fn launch_window(
     let init_cwd = if start_cwd.is_dir() {
         start_cwd
     } else {
-        PathBuf::from(glib::home_dir())
+        glib::home_dir()
     };
     add_tab(
         &state,
@@ -2020,7 +2020,18 @@ fn rebuild_tabs(state: &Rc<RefCell<AppState>>) {
         drawer_tabs.remove(&c);
     }
 
-    let snapshot: Vec<(usize, u64, String, bool, bool, bool, usize, bool)> = {
+    struct TabSnapshot {
+        idx: usize,
+        tab_id: u64,
+        title: String,
+        is_active: bool,
+        has_root: bool,
+        has_win: bool,
+        pane_count: usize,
+        renaming: bool,
+    }
+
+    let snapshot: Vec<TabSnapshot> = {
         let s = state.borrow();
         s.tabs
             .iter()
@@ -2031,21 +2042,31 @@ fn rebuild_tabs(state: &Rc<RefCell<AppState>>) {
                     .as_deref()
                     .unwrap_or(&t.title)
                     .to_string();
-                (
+                TabSnapshot {
                     idx,
-                    t.id,
-                    display_title,
-                    idx == s.active_tab_idx,
-                    s.tab_has_root(t),
-                    s.tab_has_win(t),
-                    t.panes.len(),
-                    t.renaming,
-                )
+                    tab_id: t.id,
+                    title: display_title,
+                    is_active: idx == s.active_tab_idx,
+                    has_root: s.tab_has_root(t),
+                    has_win: s.tab_has_win(t),
+                    pane_count: t.panes.len(),
+                    renaming: t.renaming,
+                }
             })
             .collect()
     };
 
-    for (idx, tab_id, title, is_active, has_root, has_win, pane_count, renaming) in snapshot {
+    for TabSnapshot {
+        idx,
+        tab_id,
+        title,
+        is_active,
+        has_root,
+        has_win,
+        pane_count,
+        renaming,
+    } in snapshot
+    {
         // Top capsule tab pill
         let pill = GtkBox::new(Orientation::Horizontal, 4);
         pill.add_css_class("boru-term-tab-pill");

@@ -1,0 +1,27 @@
+[package]
+name = "boru-kopru-suite"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "BörüKöprü v2.0 multicall suite (boru-koprud, boru-kopru, boru-kopru-overlay) — Pure Rust + GTK4 + TLS HTTPS/WSS + QR Certificate Pinning"
+
+[[bin]]
+name = "boru-kopru-suite"
+path = "src/main.rs"
+
+[dependencies]
+boru-ui-rs = { path = "../boru-ui-rs" }
+gtk4 = { version = "0.9", features = ["v4_14"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+libc = "0.2"
+qrcode = { version = "0.14", default-features = false }
+rcgen = { version = "0.13", default-features = false, features = ["crypto", "ring", "pem"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+rustls-pemfile = "2"
+tokio = { version = "1", features = ["rt-multi-thread", "net", "io-util", "sync", "time", "process", "macros", "signal", "fs"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12", "logging"] }
+tokio-tungstenite = "0.24"
+futures-util = "0.3"

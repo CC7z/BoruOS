@@ -1,0 +1,19 @@
+[package]
+name = "boru-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "BoruOS v2.0 GTK4-free ultra-fast Rust + C11 multicall core suite (19 applets)"
+
+[[bin]]
+name = "boru-core"
+path = "src/main.rs"
+
+[dependencies]
+serde_json = "1"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+sha2 = "0.10"
+rand = "0.8"
+
+[build-dependencies]
+cc = "1"

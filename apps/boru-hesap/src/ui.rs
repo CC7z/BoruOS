@@ -27,7 +27,8 @@ use crate::currency::{
 };
 use crate::graph::{
     evaluate_workspace, export_graph_png, graph_color_hex, graph_presets, render_graph_to_cairo,
-    GraphEvaluation, GraphItem, ParsedStmt, RegressionKind, TableData, Viewport,
+    GraphEvaluation, GraphItem, GraphRenderOptions, ParsedStmt, RegressionKind, TableData,
+    Viewport,
 };
 use crate::history::{load_history, load_prefs, save_history, save_prefs, HistoryEntry, Prefs};
 use crate::math_engine::{
@@ -391,10 +392,12 @@ impl GraphWs {
                         st.viewport,
                         eval,
                         &st.table,
-                        st.show_grid,
-                        st.show_axes,
-                        dark,
-                        st.selected_poi,
+                        GraphRenderOptions {
+                            show_grid: st.show_grid,
+                            show_axes: st.show_axes,
+                            dark,
+                            selected_poi: st.selected_poi,
+                        },
                     );
                 }
             });
@@ -543,7 +546,20 @@ impl GraphWs {
                             let dark = get_active_theme() == "dark";
                             let st = w2.state.borrow();
                             if let Some(eval) = &st.last_eval {
-                                match export_graph_png(&dest, 1200, 800, st.viewport, eval, &st.table, st.show_grid, st.show_axes, dark) {
+                                match export_graph_png(
+                                    &dest,
+                                    1200,
+                                    800,
+                                    st.viewport,
+                                    eval,
+                                    &st.table,
+                                    GraphRenderOptions {
+                                        show_grid: st.show_grid,
+                                        show_axes: st.show_axes,
+                                        dark,
+                                        selected_poi: None,
+                                    },
+                                ) {
                                     Ok(()) => w2.shell.show_toast("Grafik PNG olarak kaydedildi.", "ok"),
                                     Err(e) => w2.shell.show_toast(&e, "danger"),
                                 }

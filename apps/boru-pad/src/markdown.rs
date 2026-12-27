@@ -222,8 +222,8 @@ pub fn parse_markdown(src: &str) -> Vec<MdBlock> {
         let trimmed = line.trim();
 
         // Fenced code block
-        if trimmed.starts_with("```") {
-            let lang = trimmed[3..].trim().to_string();
+        if let Some(rest) = trimmed.strip_prefix("```") {
+            let lang = rest.trim().to_string();
             let mut code_lines = Vec::new();
             i += 1;
             while i < lines.len() && !lines[i].trim().starts_with("```") {

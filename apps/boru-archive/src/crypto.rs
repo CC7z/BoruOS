@@ -243,37 +243,41 @@ fn write_secret_file(path: &Path, data: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
-fn derive_mixed_key(
-    passphrase: &str,
-    pepper: &[u8; 32],
+struct KdfKeyInput<'a> {
+    passphrase: &'a str,
+    pepper: &'a [u8; 32],
     key_mode: BoruKeyMode,
-    device_key: Option<&[u8; 32]>,
-    salt: &[u8; 16],
+    device_key: Option<&'a [u8; 32]>,
+    salt: &'a [u8; 16],
     kdf: KdfParams,
+}
+
+fn derive_mixed_key(
+    input: &KdfKeyInput<'_>,
     info: &[u8],
     out: &mut [u8],
 ) -> Result<(), String> {
-    let mut material = Zeroizing::new(Vec::with_capacity(passphrase.len() + 68));
-    material.extend_from_slice(passphrase.as_bytes());
+    let mut material = Zeroizing::new(Vec::with_capacity(input.passphrase.len() + 68));
+    material.extend_from_slice(input.passphrase.as_bytes());
     material.push(0xFF);
-    material.extend_from_slice(pepper);
-    material.push(key_mode as u8);
-    if key_mode == BoruKeyMode::DeviceBound {
-        let dk = device_key.ok_or_else(|| {
+    material.extend_from_slice(input.pepper);
+    material.push(input.key_mode as u8);
+    if input.key_mode == BoruKeyMode::DeviceBound {
+        let dk = input.device_key.ok_or_else(|| {
             "Bu dosya cihaza kilitli (.borukey gerekli). Ayarlar bölümünden cihaz anahtarını içe aktarın.".to_string()
         })?;
         material.extend_from_slice(dk);
     }
 
-    let params = Params::new(kdf.m_cost_kib, kdf.t_cost, kdf.p_cost, Some(32))
+    let params = Params::new(input.kdf.m_cost_kib, input.kdf.t_cost, input.kdf.p_cost, Some(32))
         .map_err(|e| format!("Argon2id parametre hatası: {e}"))?;
     let argon2 = Argon2::new(Algorithm::Argon2id, Version::V0x13, params);
     let mut raw_kdf = Zeroizing::new([0u8; 32]);
     argon2
-        .hash_password_into(&material, salt, raw_kdf.as_mut())
+        .hash_password_into(&material, input.salt, raw_kdf.as_mut())
         .map_err(|e| format!("Anahtar türetme hatası: {e}"))?;
 
-    let hk = Hkdf::<Sha256>::new(Some(salt), raw_kdf.as_ref());
+    let hk = Hkdf::<Sha256>::new(Some(input.salt), raw_kdf.as_ref());
     hk.expand(info, out)
         .map_err(|_| "HKDF genişletme hatası.".to_string())?;
     Ok(())
@@ -287,16 +291,15 @@ pub fn derive_boruenc_key(
     kdf: KdfParams,
 ) -> Result<Zeroizing<[u8; 32]>, String> {
     let mut out = Zeroizing::new([0u8; 32]);
-    derive_mixed_key(
+    let input = KdfKeyInput {
         passphrase,
-        &BORU_OS_UNIVERSAL_PEPPER,
+        pepper: &BORU_OS_UNIVERSAL_PEPPER,
         key_mode,
         device_key,
         salt,
         kdf,
-        b"BORU-OS-BORUENC2-XCHACHA20POLY1305",
-        out.as_mut(),
-    )?;
+    };
+    derive_mixed_key(&input, b"BORU-OS-BORUENC2-XCHACHA20POLY1305", out.as_mut())?;
     Ok(out)
 }
 
@@ -314,16 +317,15 @@ pub fn derive_luks2_key_material(
     salt.copy_from_slice(&digest[..16]);
 
     let mut out = Zeroizing::new([0u8; 64]);
-    derive_mixed_key(
+    let input = KdfKeyInput {
         passphrase,
-        &BORU_OS_LUKS_PEPPER,
+        pepper: &BORU_OS_LUKS_PEPPER,
         key_mode,
         device_key,
-        &salt,
-        KdfParams::standard(),
-        b"BORU-OS-LUKS2-AES-XTS-512",
-        out.as_mut(),
-    )?;
+        salt: &salt,
+        kdf: KdfParams::standard(),
+    };
+    derive_mixed_key(&input, b"BORU-OS-LUKS2-AES-XTS-512", out.as_mut())?;
     Ok(out)
 }
 
@@ -380,7 +382,7 @@ fn parse_header(raw: [u8; HEADER_LEN]) -> Result<ParsedHeader, String> {
     let m_cost_kib = u32::from_le_bytes(raw[12..16].try_into().unwrap());
     let t_cost = u32::from_le_bytes(raw[16..20].try_into().unwrap());
     let p_cost = u32::from_le_bytes(raw[20..24].try_into().unwrap());
-    if m_cost_kib < 1024 || m_cost_kib > 2 * 1024 * 1024 || t_cost == 0 || p_cost == 0 {
+    if !(1024..=2 * 1024 * 1024).contains(&m_cost_kib) || t_cost == 0 || p_cost == 0 {
         return Err("Geçersiz KDF parametreleri.".into());
     }
     let mut salt = [0u8; 16];
@@ -426,24 +428,28 @@ pub fn inspect_boruenc_header(path: &Path) -> Result<BoruEncHeaderInfo, String> 
     })
 }
 
+pub struct EncryptConfig<'a> {
+    pub passphrase: &'a str,
+    pub key_mode: BoruKeyMode,
+    pub device_key: Option<&'a [u8; 32]>,
+    pub secure_wipe: bool,
+}
+
 pub fn encrypt_path(
     src: &Path,
     out_path: &Path,
-    passphrase: &str,
-    key_mode: BoruKeyMode,
-    device_key: Option<&[u8; 32]>,
-    secure_wipe: bool,
+    cfg: &EncryptConfig<'_>,
     cancel: &AtomicBool,
     progress: &dyn Fn(f64, &str),
 ) -> Result<String, String> {
     encrypt_path_with_kdf(
         src,
         out_path,
-        passphrase,
-        key_mode,
-        device_key,
+        cfg.passphrase,
+        cfg.key_mode,
+        cfg.device_key,
         KdfParams::standard(),
-        secure_wipe,
+        cfg.secure_wipe,
         cancel,
         progress,
     )
@@ -852,7 +858,7 @@ fn read_and_decrypt_meta(
         .read_exact(&mut len_buf)
         .map_err(|_| "Üstveri uzunluğu okunamadı (dosya kesilmiş).".to_string())?;
     let meta_len = u32::from_le_bytes(len_buf) as usize;
-    if meta_len < 16 || meta_len > 64 * 1024 {
+    if !(16..=64 * 1024).contains(&meta_len) {
         return Err("Geçersiz üstveri boyutu.".into());
     }
     let mut meta_ct = vec![0u8; meta_len];
@@ -893,7 +899,7 @@ fn decrypt_chunks(
             .read_exact(&mut len_buf)
             .map_err(|_| "Şifreli dosya beklenmeden sona erdi (kesilmiş dosya).".to_string())?;
         let ct_len = u32::from_le_bytes(len_buf) as usize;
-        if ct_len < 16 || ct_len > CHUNK_SIZE + 64 {
+        if !(16..=CHUNK_SIZE + 64).contains(&ct_len) {
             return Err("Geçersiz şifreli parça boyutu.".into());
         }
         let mut ct = vec![0u8; ct_len];

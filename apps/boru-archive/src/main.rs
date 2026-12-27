@@ -207,10 +207,12 @@ fn try_cli_mode(args: &[String]) -> Option<ExitCode> {
             match crate::crypto::encrypt_path(
                 Path::new(&src),
                 Path::new(&out),
-                &pw,
-                km,
-                dk.as_ref(),
-                false,
+                &crate::crypto::EncryptConfig {
+                    passphrase: &pw,
+                    key_mode: km,
+                    device_key: dk.as_ref(),
+                    secure_wipe: false,
+                },
                 &cancel,
                 &|_, _| {},
             ) {
@@ -312,8 +314,8 @@ fn run_self_check() -> Result<(), String> {
 
         // 2. ZIP plain + AES-256 encrypted + add/delete
         let z_plain = base.join("plain.zip");
-        create_archive(&[f1.clone()], &z_plain, 6, None, &cancel, &|_, _| {})?;
-        add_to_archive(&z_plain, &[f2.clone()], None, 6, &cancel, &|_, _| {})?;
+        create_archive(std::slice::from_ref(&f1), &z_plain, 6, None, &cancel, &|_, _| {})?;
+        add_to_archive(&z_plain, std::slice::from_ref(&f2), None, 6, &cancel, &|_, _| {})?;
         let s_add = inspect_archive(&z_plain, None)?;
         if s_add.file_count != 2 {
             return Err("ZIP ekleme başarısız".into());
@@ -325,7 +327,7 @@ fn run_self_check() -> Result<(), String> {
         }
 
         let z_enc = base.join("enc.zip");
-        create_archive(&[f1.clone()], &z_enc, 6, Some("BoruPass#1"), &cancel, &|_, _| {})?;
+        create_archive(std::slice::from_ref(&f1), &z_enc, 6, Some("BoruPass#1"), &cancel, &|_, _| {})?;
         let s_enc = inspect_archive(&z_enc, None)?;
         if !s_enc.is_encrypted {
             return Err("AES-256 ZIP şifreli bayrağı algılanmadı".into());
@@ -498,8 +500,10 @@ fn run_self_check() -> Result<(), String> {
 
         // 8. Config round-trip
         let cfg_p = base.join("archive.json");
-        let mut cfg = ArchiveConfig::default();
-        cfg.borudrop_enabled = false;
+        let mut cfg = ArchiveConfig {
+            borudrop_enabled: false,
+            ..Default::default()
+        };
         cfg.record_recent(&tzst);
         cfg.record_vault("TestKasa", &base.join("test.boruvault"));
         save_config_to(&cfg, &cfg_p)?;

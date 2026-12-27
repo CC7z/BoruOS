@@ -8,7 +8,8 @@
   --boru-border: #E8DAC9;
   --boru-surface-subtle: #E8DAC9;
   --boru-text: #2B3033;
-  --boru-text-muted: #5C6368;
+  --boru-text-muted: #575E63;
+  --boru-danger: #8F342E;
   --boru-ctrl-min: #5E8B7E;
   --boru-ctrl-max: #D49B35;
   --boru-ctrl-close: #C84B31;
@@ -26,5 +27,6 @@
     --boru-surface-subtle: #31373B;
     --boru-text: #F2E6D8;
     --boru-text-muted: #BDB3A7;
+    --boru-danger: #E6938C;
   }
 }

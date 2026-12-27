@@ -707,11 +707,9 @@ impl FilesController {
                 c.paste_clipboard();
                 return glib::Propagation::Stop;
             }
-            if is_ctrl && matches!(keyval, gdk::Key::a | gdk::Key::A) {
-                if !c.entry_focused() {
-                    c.select_all();
-                    return glib::Propagation::Stop;
-                }
+            if is_ctrl && matches!(keyval, gdk::Key::a | gdk::Key::A) && !c.entry_focused() {
+                c.select_all();
+                return glib::Propagation::Stop;
             }
             if is_ctrl && keyval == gdk::Key::_1 {
                 c.set_view_mode(ViewMode::List);
@@ -741,11 +739,9 @@ impl FilesController {
                 c.prompt_rename();
                 return glib::Propagation::Stop;
             }
-            if keyval == gdk::Key::Delete {
-                if !c.entry_focused() {
-                    c.trash_selection();
-                    return glib::Propagation::Stop;
-                }
+            if keyval == gdk::Key::Delete && !c.entry_focused() {
+                c.trash_selection();
+                return glib::Propagation::Stop;
             }
             if keyval == gdk::Key::Escape {
                 if c.data.borrow().preview_open {
@@ -1526,7 +1522,7 @@ impl FilesController {
         let pd = entry.path.clone();
         let c_drop = self.clone();
         add("BörüDrop'a Gönder", "boru-btn-flat", &pop, Box::new(move || {
-            match send_to_borudrop(&[pd.clone()], "boru-files") {
+            match send_to_borudrop(std::slice::from_ref(&pd), "boru-files") {
                 Ok(m) => c_drop.shell.show_toast(&m, "ok"),
                 Err(e) => c_drop.shell.show_toast(&e, "danger"),
             }
@@ -1555,7 +1551,7 @@ impl FilesController {
         let ptr = entry.path.clone();
         let c_tr = self.clone();
         add("Çöpe At", "boru-btn-danger", &pop, Box::new(move || {
-            match move_to_trash(&[ptr.clone()]) {
+            match move_to_trash(std::slice::from_ref(&ptr)) {
                 Ok(m) => {
                     c_tr.shell.show_toast(&m, "ok");
                     c_tr.reload_current();

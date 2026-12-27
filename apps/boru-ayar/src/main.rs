@@ -247,9 +247,11 @@ mod tests {
     #[test]
     fn gtk_settings_sync_preserves_font_and_theme() {
         let dir = env::temp_dir().join(format!("boru-ayar-test-{}", std::process::id()));
-        let mut s = config::BoruSettings::default();
-        s.font_size_pt = 12;
-        s.a11y_reduce_motion = true;
+        let s = config::BoruSettings {
+            font_size_pt: 12,
+            a11y_reduce_motion: true,
+            ..Default::default()
+        };
         config::sync_gtk_settings("dark", &s, &dir).expect("sync ok");
         let gtk4_ini = std::fs::read_to_string(dir.join("gtk-4.0/settings.ini")).expect("read ok");
         assert!(gtk4_ini.contains("IBM Plex Sans 12"));

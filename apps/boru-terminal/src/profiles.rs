@@ -428,7 +428,7 @@ pub fn vte_colors_for_mode(is_dark: bool) -> VteThemeColors {
             bg: "#2B3033",
             cursor: "#FAF4EC",
             palette: [
-                "#2B3033", "#D97A73", "#7FB39E", "#D9A76A",
+                "#2B3033", "#E6938C", "#7FB39E", "#D9A76A",
                 "#88AEC7", "#BDB3A7", "#5E8B7E", "#F2E6D8",
                 "#4A5156", "#C84B31", "#7FB39E", "#D49B35",
                 "#88AEC7", "#F2E6D8", "#5E8B7E", "#FAF4EC",
@@ -442,9 +442,9 @@ pub fn vte_colors_for_mode(is_dark: bool) -> VteThemeColors {
             cursor: "#2B3033",
             palette: [
                 "#2B3033", "#8F342E", "#2E5E4E", "#8C5A2B",
-                "#35536B", "#5C6368", "#5E8B7E", "#E8DAC9",
+                "#35536B", "#575E63", "#5E8B7E", "#E8DAC9",
                 "#4A5156", "#C84B31", "#2E5E4E", "#D49B35",
-                "#35536B", "#5C6368", "#5E8B7E", "#F2E6D8",
+                "#35536B", "#575E63", "#5E8B7E", "#F2E6D8",
             ],
         }
     }

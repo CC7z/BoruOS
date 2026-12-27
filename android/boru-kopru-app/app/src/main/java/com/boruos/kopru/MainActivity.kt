@@ -43,6 +43,7 @@ class MainActivity : AppCompatActivity(), KopruClient.Listener {
     private lateinit var hostInput: EditText
     private lateinit var portInput: EditText
     private lateinit var pinInput: EditText
+    private lateinit var fpInput: EditText
     private lateinit var archiveContainer: LinearLayout
 
     private lateinit var pairCard: LinearLayout
@@ -269,6 +270,18 @@ class MainActivity : AppCompatActivity(), KopruClient.Listener {
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(8) }
+        }.also { themedInputs.add(it) }
+
+        fpInput = EditText(this).apply {
+            hint = "TLS Sertifika Parmak İzi (SHA-256, QR ile dolar)"
+            setText(KopruSession.getPinnedFingerprint(this@MainActivity))
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+            typeface = Typeface.MONOSPACE
+            isSingleLine = true
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply { bottomMargin = dp(12) }
         }.also { themedInputs.add(it) }
 
@@ -305,7 +318,13 @@ class MainActivity : AppCompatActivity(), KopruClient.Listener {
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
             setOnClickListener {
                 val p = portInput.text.toString().toIntOrNull() ?: 8765
-                client.connect(hostInput.text.toString(), p, 8766, pinInput.text.toString())
+                client.connect(
+                    hostInput.text.toString(),
+                    p,
+                    8766,
+                    pinInput.text.toString(),
+                    fpInput.text.toString(),
+                )
             }
         }
         btnRow.addView(btnQr)
@@ -315,6 +334,7 @@ class MainActivity : AppCompatActivity(), KopruClient.Listener {
         pairCard.addView(hostInput)
         pairCard.addView(portInput)
         pairCard.addView(pinInput)
+        pairCard.addView(fpInput)
         pairCard.addView(btnRow)
         col.addView(pairCard)
         sc.addView(col)
@@ -676,10 +696,19 @@ class MainActivity : AppCompatActivity(), KopruClient.Listener {
                 val p = if (u.port > 0) u.port else 8765
                 val qPin = u.getQueryParameter("pin") ?: ""
                 val qUdp = u.getQueryParameter("udp")?.toIntOrNull() ?: 8766
+                val qFp = KopruSession.normalizeFingerprint(u.getQueryParameter("fp"))
                 hostInput.setText(h)
                 portInput.setText(p.toString())
                 pinInput.setText(qPin)
-                client.connect(h, p, qUdp, qPin)
+                if (qFp == null) {
+                    fpInput.setText("")
+                    onConnectionChanged(false, "QR kodda geçerli TLS parmak izi (fp) yok")
+                    Toast.makeText(this, "Güvensiz QR: TLS parmak izi (fp) eksik", Toast.LENGTH_LONG).show()
+                    return
+                }
+                fpInput.setText(qFp)
+                KopruSession.setPinnedFingerprint(this, qFp)
+                client.connect(h, p, qUdp, qPin, qFp)
             }
         } catch (_: Exception) {
         }
@@ -723,7 +752,7 @@ class MainActivity : AppCompatActivity(), KopruClient.Listener {
         runOnUiThread {
             hostInput.setText(host)
             portInput.setText(port.toString())
-            Toast.makeText(this, "PC bulundu: $host:$port (PIN girin)", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "PC bulundu: $host:$port (QR tara veya PIN + TLS parmak izi gir)", Toast.LENGTH_SHORT).show()
         }
     }
 }

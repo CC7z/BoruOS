@@ -292,7 +292,7 @@ fn decode_animated_gif(path: &Path) -> Result<DecodedImage, String> {
     for frame_res in dec.into_frames().take(180) {
         let frame = frame_res.map_err(|e| e.to_string())?;
         let (num, den) = frame.delay().numer_denom_ms();
-        let ms = if den > 0 { (num / den).max(20) } else { 80 };
+        let ms = num.checked_div(den).map_or(80, |v| v.max(20));
         let rgba = cap_frame(DynamicImage::ImageRgba8(frame.into_buffer()), 1080);
         frames_out.push((rgba, ms));
     }
@@ -326,7 +326,7 @@ fn decode_animated_webp(path: &Path) -> Result<DecodedImage, String> {
     for frame_res in dec.into_frames().take(180) {
         let frame = frame_res.map_err(|e| e.to_string())?;
         let (num, den) = frame.delay().numer_denom_ms();
-        let ms = if den > 0 { (num / den).max(20) } else { 80 };
+        let ms = num.checked_div(den).map_or(80, |v| v.max(20));
         let rgba = cap_frame(DynamicImage::ImageRgba8(frame.into_buffer()), 1080);
         frames_out.push((rgba, ms));
     }

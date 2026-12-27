@@ -849,11 +849,11 @@ fn fit_regression(norm: &str, table: &TableData, ctx: &mut EvalContext) -> Parse
 fn fit_poly(pts: &[(f64, f64)], deg: usize) -> Option<Vec<f64>> {
     let m = deg + 1;
     let mut mat = vec![vec![0.0_f64; m + 1]; m];
-    for i in 0..m {
-        for j in 0..m {
-            mat[i][j] = pts.iter().map(|p| p.0.powi((i + j) as i32)).sum();
+    for (i, row) in mat.iter_mut().enumerate() {
+        for (j, cell) in row.iter_mut().enumerate().take(m) {
+            *cell = pts.iter().map(|p| p.0.powi((i + j) as i32)).sum();
         }
-        mat[i][m] = pts.iter().map(|p| p.1 * p.0.powi(i as i32)).sum();
+        row[m] = pts.iter().map(|p| p.1 * p.0.powi(i as i32)).sum();
     }
     // Gaussian elimination with partial pivoting
     for col in 0..m {
@@ -868,8 +868,8 @@ fn fit_poly(pts: &[(f64, f64)], deg: usize) -> Option<Vec<f64>> {
         }
         mat.swap(col, pivot);
         let div = mat[col][col];
-        for j in col..=m {
-            mat[col][j] /= div;
+        for cell in &mut mat[col][col..=m] {
+            *cell /= div;
         }
         for row in 0..m {
             if row == col {
@@ -900,6 +900,22 @@ fn nice_step(range: f64, target_ticks: f64) -> f64 {
     mult * pow10
 }
 
+#[derive(Clone, Copy, Debug)]
+pub struct GraphRenderOptions {
+    pub show_grid: bool,
+    pub show_axes: bool,
+    pub dark: bool,
+    pub selected_poi: Option<usize>,
+}
+
+struct PlotSurface<'a> {
+    cr: &'a Context,
+    w: f64,
+    h: f64,
+    vp: Viewport,
+    ctx: &'a EvalContext,
+}
+
 pub fn render_graph_to_cairo(
     cr: &Context,
     w: f64,
@@ -907,15 +923,12 @@ pub fn render_graph_to_cairo(
     vp: Viewport,
     eval: &GraphEvaluation,
     table: &TableData,
-    show_grid: bool,
-    show_axes: bool,
-    dark: bool,
-    selected_poi: Option<usize>,
+    opts: GraphRenderOptions,
 ) {
     if w < 10.0 || h < 10.0 {
         return;
     }
-    let (bg, grid_c, axis_c, text_c) = if dark {
+    let (bg, grid_c, axis_c, text_c) = if opts.dark {
         (
             (0.192, 0.216, 0.231),
             (0.280, 0.305, 0.322),
@@ -932,13 +945,13 @@ pub fn render_graph_to_cairo(
     };
 
     cr.set_source_rgb(bg.0, bg.1, bg.2);
-    let _ = cr.rectangle(0.0, 0.0, w, h);
+    cr.rectangle(0.0, 0.0, w, h);
     let _ = cr.fill();
 
     // Adaptive grid
     let step_x = nice_step(vp.width(), 10.0);
     let step_y = nice_step(vp.height(), 8.0);
-    if show_grid {
+    if opts.show_grid {
         cr.set_source_rgb(grid_c.0, grid_c.1, grid_c.2);
         cr.set_line_width(1.0);
         let mut gx = (vp.x_min / step_x).floor() * step_x;
@@ -959,7 +972,7 @@ pub fn render_graph_to_cairo(
     }
 
     // Axes & tick labels
-    if show_axes {
+    if opts.show_axes {
         let (ox, oy) = vp.world_to_screen(0.0, 0.0, w, h);
         cr.set_source_rgb(axis_c.0, axis_c.1, axis_c.2);
         cr.set_line_width(1.8);
@@ -997,6 +1010,14 @@ pub fn render_graph_to_cairo(
         }
     }
 
+    let surf = PlotSurface {
+        cr,
+        w,
+        h,
+        vp,
+        ctx: &eval.ctx,
+    };
+
     // Plot curves & inequalities
     for row in &eval.rows {
         if !row.visible {
@@ -1007,24 +1028,24 @@ pub fn render_graph_to_cairo(
             ParsedStmt::ExplicitY { expr }
             | ParsedStmt::FuncDef { body: expr, single_var_x: true, .. }
             | ParsedStmt::Regression { curve_expr: expr, .. } => {
-                draw_explicit_y(cr, w, h, vp, &eval.ctx, expr, col, 2.4, false);
+                draw_explicit_y(&surf, expr, col, 2.4, false);
             }
             ParsedStmt::ExplicitX { expr } => {
-                draw_explicit_x(cr, w, h, vp, &eval.ctx, expr, col);
+                draw_explicit_x(&surf, expr, col);
             }
             ParsedStmt::Polar { expr } => {
-                draw_polar(cr, w, h, vp, &eval.ctx, expr, col);
+                draw_polar(&surf, expr, col);
             }
             ParsedStmt::Parametric { x_expr, y_expr, t_min, t_max } => {
-                draw_parametric(cr, w, h, vp, &eval.ctx, x_expr, y_expr, *t_min, *t_max, col);
+                draw_parametric(&surf, x_expr, y_expr, *t_min, *t_max, col);
             }
             ParsedStmt::ImplicitEq { lhs, rhs } => {
-                draw_implicit(cr, w, h, vp, &eval.ctx, lhs, rhs, col, false);
+                draw_implicit(&surf, lhs, rhs, col, false);
             }
             ParsedStmt::Inequality { lhs, rhs, op } => {
-                draw_inequality_shade(cr, w, h, vp, &eval.ctx, lhs, rhs, *op, col);
+                draw_inequality_shade(&surf, lhs, rhs, *op, col);
                 let dashed = matches!(op, IneqOp::Lt | IneqOp::Gt);
-                draw_implicit(cr, w, h, vp, &eval.ctx, lhs, rhs, col, dashed);
+                draw_implicit(&surf, lhs, rhs, col, dashed);
             }
             ParsedStmt::PointLiteral { x, y } => {
                 let (sx, sy) = vp.world_to_screen(*x, *y, w, h);
@@ -1053,7 +1074,7 @@ pub fn render_graph_to_cairo(
         if sx < -10.0 || sx > w + 10.0 || sy < -10.0 || sy > h + 10.0 {
             continue;
         }
-        let is_sel = selected_poi == Some(idx);
+        let is_sel = opts.selected_poi == Some(idx);
         let r = if is_sel { 6.0 } else { 3.8 };
         cr.set_source_rgb(axis_c.0, axis_c.1, axis_c.2);
         if is_sel {
@@ -1074,7 +1095,7 @@ pub fn render_graph_to_cairo(
             let bx = (sx + 10.0).min(w - bw - 6.0);
             let by = (sy - 26.0).max(6.0);
             cr.set_source_rgba(bg.0, bg.1, bg.2, 0.96);
-            let _ = cr.rectangle(bx, by, bw, 20.0);
+            cr.rectangle(bx, by, bw, 20.0);
             let _ = cr.fill();
             cr.set_source_rgb(text_c.0, text_c.1, text_c.2);
             cr.set_font_size(11.0);
@@ -1085,16 +1106,13 @@ pub fn render_graph_to_cairo(
 }
 
 fn draw_explicit_y(
-    cr: &Context,
-    w: f64,
-    h: f64,
-    vp: Viewport,
-    ctx: &EvalContext,
+    surf: &PlotSurface<'_>,
     expr: &Expr,
     col: (f64, f64, f64),
     lw: f64,
     dashed: bool,
 ) {
+    let &PlotSurface { cr, w, h, vp, ctx } = surf;
     cr.set_source_rgb(col.0, col.1, col.2);
     cr.set_line_width(lw);
     if dashed {
@@ -1136,15 +1154,8 @@ fn draw_explicit_y(
     cr.set_dash(&[], 0.0);
 }
 
-fn draw_explicit_x(
-    cr: &Context,
-    w: f64,
-    h: f64,
-    vp: Viewport,
-    ctx: &EvalContext,
-    expr: &Expr,
-    col: (f64, f64, f64),
-) {
+fn draw_explicit_x(surf: &PlotSurface<'_>, expr: &Expr, col: (f64, f64, f64)) {
+    let &PlotSurface { cr, w, h, vp, ctx } = surf;
     cr.set_source_rgb(col.0, col.1, col.2);
     cr.set_line_width(2.4);
     let samples = (h as usize).clamp(240, 800);
@@ -1175,15 +1186,8 @@ fn draw_explicit_x(
     }
 }
 
-fn draw_polar(
-    cr: &Context,
-    w: f64,
-    h: f64,
-    vp: Viewport,
-    ctx: &EvalContext,
-    expr: &Expr,
-    col: (f64, f64, f64),
-) {
+fn draw_polar(surf: &PlotSurface<'_>, expr: &Expr, col: (f64, f64, f64)) {
+    let &PlotSurface { cr, w, h, vp, ctx } = surf;
     cr.set_source_rgb(col.0, col.1, col.2);
     cr.set_line_width(2.4);
     let t_max = if ctx.degrees { 360.0 } else { 2.0 * PI };
@@ -1211,17 +1215,14 @@ fn draw_polar(
 }
 
 fn draw_parametric(
-    cr: &Context,
-    w: f64,
-    h: f64,
-    vp: Viewport,
-    ctx: &EvalContext,
+    surf: &PlotSurface<'_>,
     x_expr: &Expr,
     y_expr: &Expr,
     t_min: f64,
     t_max: f64,
     col: (f64, f64, f64),
 ) {
+    let &PlotSurface { cr, w, h, vp, ctx } = surf;
     cr.set_source_rgb(col.0, col.1, col.2);
     cr.set_line_width(2.4);
     let steps = 400usize;
@@ -1247,16 +1248,13 @@ fn draw_parametric(
 }
 
 fn draw_inequality_shade(
-    cr: &Context,
-    w: f64,
-    h: f64,
-    vp: Viewport,
-    ctx: &EvalContext,
+    surf: &PlotSurface<'_>,
     lhs: &Expr,
     rhs: &Expr,
     op: IneqOp,
     col: (f64, f64, f64),
 ) {
+    let &PlotSurface { cr, w, h, vp, ctx } = surf;
     cr.set_source_rgba(col.0, col.1, col.2, 0.22);
     let cols = 72usize;
     let rows = 48usize;
@@ -1276,7 +1274,7 @@ fn draw_inequality_shade(
                     IneqOp::Ge => d >= 0.0,
                 };
                 if ok {
-                    let _ = cr.rectangle(c as f64 * cw, r as f64 * ch, cw + 0.5, ch + 0.5);
+                    cr.rectangle(c as f64 * cw, r as f64 * ch, cw + 0.5, ch + 0.5);
                 }
             }
         }
@@ -1286,16 +1284,13 @@ fn draw_inequality_shade(
 
 /// Marching Squares contour renderer for implicit equations (`x^2 + y^2 = 9`, `2x + y = 3`).
 fn draw_implicit(
-    cr: &Context,
-    w: f64,
-    h: f64,
-    vp: Viewport,
-    ctx: &EvalContext,
+    surf: &PlotSurface<'_>,
     lhs: &Expr,
     rhs: &Expr,
     col: (f64, f64, f64),
     dashed: bool,
 ) {
+    let &PlotSurface { cr, w, h, vp, ctx } = surf;
     cr.set_source_rgb(col.0, col.1, col.2);
     cr.set_line_width(2.3);
     if dashed {
@@ -1307,12 +1302,12 @@ fn draw_implicit(
     let nx = 84usize;
     let ny = 60usize;
     let mut grid = vec![vec![0.0_f64; nx + 1]; ny + 1];
-    for r in 0..=ny {
+    for (r, row) in grid.iter_mut().enumerate() {
         let sy = (r as f64) / (ny as f64) * h;
-        for c in 0..=nx {
+        for (c, cell) in row.iter_mut().enumerate() {
             let sx = (c as f64) / (nx as f64) * w;
             let (x, y) = vp.screen_to_world(sx, sy, w, h);
-            grid[r][c] = eval_xy(lhs, ctx, x, y)
+            *cell = eval_xy(lhs, ctx, x, y)
                 .and_then(|l| Some(l - eval_xy(rhs, ctx, x, y)?))
                 .unwrap_or(f64::NAN);
         }
@@ -1370,9 +1365,7 @@ pub fn export_graph_png(
     vp: Viewport,
     eval: &GraphEvaluation,
     table: &TableData,
-    show_grid: bool,
-    show_axes: bool,
-    dark: bool,
+    opts: GraphRenderOptions,
 ) -> Result<(), String> {
     let surface = ImageSurface::create(Format::ARgb32, width, height)
         .map_err(|e| format!("PNG yüzeyi oluşturulamadı: {e}"))?;
@@ -1385,10 +1378,10 @@ pub fn export_graph_png(
             vp,
             eval,
             table,
-            show_grid,
-            show_axes,
-            dark,
-            None,
+            GraphRenderOptions {
+                selected_poi: None,
+                ..opts
+            },
         );
     }
     let mut file = File::create(path).map_err(|e| format!("Dosya oluşturulamadı: {e}"))?;

@@ -42,6 +42,7 @@ write_gecko_palette() {
   --boru-surface-subtle: #31373B;
   --boru-text: #F2E6D8;
   --boru-text-muted: #BDB3A7;
+  --boru-danger: #E6938C;
   --boru-ctrl-min: #5E8B7E;
   --boru-ctrl-max: #D49B35;
   --boru-ctrl-close: #C84B31;
@@ -59,7 +60,8 @@ EOF
   --boru-border: #E8DAC9;
   --boru-surface-subtle: #E8DAC9;
   --boru-text: #2B3033;
-  --boru-text-muted: #5C6368;
+  --boru-text-muted: #575E63;
+  --boru-danger: #8F342E;
   --boru-ctrl-min: #5E8B7E;
   --boru-ctrl-max: #D49B35;
   --boru-ctrl-close: #C84B31;
@@ -112,7 +114,7 @@ cursor=2B3033 F2E6D8
 selection-foreground=2B3033
 selection-background=F2E6D8
 regular0=2B3033
-regular1=D97A73
+regular1=E6938C
 regular2=7FB39E
 regular3=D9A76A
 regular4=88AEC7

@@ -70,9 +70,6 @@ xdg-desktop-portal-gtk
 
 # Isolation, Power & System Runtime
 bubblewrap
-python
-python-psutil
-python-gobject
 gtk3
 webkit2gtk-4.1
 
@@ -102,9 +99,8 @@ grim
 slurp
 foot
 
-# Phase 3C-1: Native GTK4 Desktop Suite & System Utilities
+# Phase 3C-1: Native Rust + GTK4 Desktop Suite & System Utilities
 gtk4
-python-cairo
 mpv
 7zip
 unrar
@@ -133,26 +129,17 @@ vte4
 polkit
 cryptsetup
 
-# Phase 3C-2: Automation, Replay, DevOps, Overlay & BoruKopru
+# Phase 3C-2: Automation, Replay, DevOps, Overlay & BoruKopru (Pure Rust TLS)
 wf-recorder
 ffmpeg
 zbar
 gtk4-layer-shell
-python-websockets
-python-aiohttp
-python-qrcode
-python-pillow
-python-evdev
 avahi
 nss-mdns
 openssh
 
-# Phase 3D: BoruStore & BoruApps
-python-requests
-
-# Phase 4: BoruOS v2.0 (BoruYuz, Custom BoruKilit/Idle & Bare-Metal Installer)
+# Phase 4: BoruOS v2.0 (Pure C11 V4L2 BoruYuz, Custom BoruKilit/Idle & Bare-Metal Installer)
 swayidle
-python-opencv
 v4l-utils
 parted
 dosfstools

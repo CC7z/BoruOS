@@ -3019,7 +3019,7 @@ fn refresh_storage(ctx: &AppCtx) {
                 r.append(&make_badge("BAĞLI", "ok"));
                 let open_b = make_btn("Klasörler'de Aç", "primary");
                 open_b.connect_clicked(move |_| {
-                    let _ = spawn_detached("boru-files", &[mp.clone()], None);
+                    let _ = spawn_detached("boru-files", std::slice::from_ref(&mp), None);
                 });
                 let um_b = make_btn("Ayır", "default");
                 let c = ctx.clone();

@@ -463,6 +463,6 @@ pub fn list_recent_screenshots(dir: &Path) -> Vec<PathBuf> {
             .unwrap_or(std::time::UNIX_EPOCH);
         items.push((mt, p));
     }
-    items.sort_by(|a, b| b.0.cmp(&a.0));
+    items.sort_by_key(|a| std::cmp::Reverse(a.0));
     items.into_iter().map(|(_, p)| p).collect()
 }

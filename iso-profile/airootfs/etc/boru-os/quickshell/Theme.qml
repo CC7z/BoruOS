@@ -20,7 +20,7 @@ Singleton {
     readonly property color border: isDark ? "#31373B" : "#E8DAC9"
     readonly property color surfaceSubtle: isDark ? "#31373B" : "#E8DAC9"
     readonly property color textPrimary: isDark ? "#F2E6D8" : "#2B3033"
-    readonly property color textSecondary: isDark ? "#BDB3A7" : "#5C6368"
+    readonly property color textSecondary: isDark ? "#BDB3A7" : "#575E63"
     readonly property color accent: isDark ? "#F2E6D8" : "#2B3033"
     readonly property color accentContrast: isDark ? "#2B3033" : "#FAF4EC"
     readonly property int cardRadius: 16
@@ -34,7 +34,7 @@ Singleton {
     // Matte Status Accents
     readonly property color ok: isDark ? "#7FB39E" : "#2E5E4E"
     readonly property color warn: isDark ? "#D9A76A" : "#8C5A2B"
-    readonly property color danger: isDark ? "#D97A73" : "#8F342E"
+    readonly property color danger: isDark ? "#E6938C" : "#8F342E"
     readonly property color info: isDark ? "#88AEC7" : "#35536B"
 
     // Window Decoration Lock (20px flat titlebar + top-right 14px circular buttons)

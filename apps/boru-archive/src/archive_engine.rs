@@ -1145,7 +1145,7 @@ fn extract_tar_stream<R: Read>(
             entry.unpack(&out_path).map_err(|e| format!("Çıkarma hatası: {e}"))?;
         }
         idx += 1;
-        if idx % 20 == 0 {
+        if idx.is_multiple_of(20) {
             progress(0.5, &format!("Açılıyor: {raw_name}"));
         }
     }

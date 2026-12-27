@@ -61,9 +61,14 @@ class ClipboardSyncService : Service() {
         val digest = KopruSession.sha256Hex(text)
         if (digest == KopruSession.lastClipboardHash) return
 
+        val activeClient = KopruSession.client ?: return
+        if (!activeClient.connected || KopruSession.normalizeFingerprint(activeClient.certFingerprint) == null) {
+            return
+        }
+
         KopruSession.lastClipboardHash = digest
         KopruSession.lastClipboardText = text
-        KopruSession.client?.sendClipboard(text, digest)
+        activeClient.sendClipboard(text, digest)
     }
 
     private fun createNotificationChannel() {
@@ -74,7 +79,7 @@ class ClipboardSyncService : Service() {
                 "BörüKöprü Otomatik Pano",
                 NotificationManager.IMPORTANCE_LOW,
             ).apply {
-                description = "PC ve Android arasında SHA-256 korumalı canlı pano eşitlemesi"
+                description = "PC ve Android arasında TLS + SHA-256 korumalı canlı pano eşitlemesi"
                 setShowBadge(false)
             }
             nm.createNotificationChannel(ch)
@@ -89,8 +94,8 @@ class ClipboardSyncService : Service() {
             Notification.Builder(this)
         }
         return builder
-            .setContentTitle("BörüKöprü Otomatik Pano Açık")
-            .setContentText("Kopyalanan metinler PC BörüDrop ile eşitleniyor")
+            .setContentTitle("BörüKöprü Otomatik Pano Açık (TLS)")
+            .setContentText("Kopyalanan metinler şifreli olarak PC BörüDrop ile eşitleniyor")
             .setSmallIcon(R.mipmap.ic_launcher)
             .setOngoing(true)
             .build()

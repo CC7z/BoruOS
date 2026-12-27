@@ -1,0 +1,17 @@
+[package]
+name = "boru-desktop"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Börü OS v2.0 14-applet multicall native Rust + GTK4 + C11 V4L2 desktop suite"
+
+[dependencies]
+boru-ui-rs = { path = "../boru-ui-rs" }
+gtk4 = { version = "0.9", features = ["v4_14"] }
+serde_json = "1"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+qrcode = "0.14"
+libc = "0.2"
+
+[build-dependencies]
+cc = "1"

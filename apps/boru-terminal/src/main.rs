@@ -161,7 +161,7 @@ fn run_self_check() -> Result<(), String> {
     // 3. OSC-7 URI decoding
     let dec = decode_osc7_uri("file://boru-pc/home/user/B%C3%B6r%C3%BC%20OS")
         .ok_or_else(|| "OSC-7 çözümleme başarısız".to_string())?;
-    if dec != PathBuf::from("/home/user/Börü OS") {
+    if dec != Path::new("/home/user/Börü OS") {
         return Err(format!("Beklenmeyen OSC-7 sonucu: {dec:?}"));
     }
 
@@ -173,10 +173,12 @@ fn run_self_check() -> Result<(), String> {
 
     // 5. Config round-trip
     let tmp_cfg = env::temp_dir().join(format!("boru-term-check-{}.json", std::process::id()));
-    let mut cfg = TerminalConfig::default();
-    cfg.font_size = 13.0;
-    cfg.opacity = 0.88;
-    cfg.always_dark = true;
+    let mut cfg = TerminalConfig {
+        font_size: 13.0,
+        opacity: 0.88,
+        always_dark: true,
+        ..Default::default()
+    };
     cfg.custom_profiles.push(TermProfile {
         id: "t1".into(),
         name: "Test SSH".into(),

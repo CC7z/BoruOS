@@ -431,7 +431,7 @@ fn parse_jpeg_header(raw: &[u8], meta: &mut MediaMetadata, is_dng: &mut bool) {
             break;
         }
         let seg = &raw[i + 2..i + seg_len];
-        if matches!(marker, 0xC0 | 0xC1 | 0xC2 | 0xC3) && seg.len() >= 5 {
+        if matches!(marker, 0xC0..=0xC3) && seg.len() >= 5 {
             meta.height = u16_be(seg, 1).map(|v| v as u32);
             meta.width = u16_be(seg, 3).map(|v| v as u32);
         } else if marker == 0xE1 && seg.len() > 6 && &seg[..6] == b"Exif\0\0" {
@@ -812,10 +812,8 @@ fn parse_ifd(
                     *exif_ifd = Some(val_off);
                 }
             }
-            0x8825 => {
-                if val_off > 0 && val_off < data.len() {
-                    *gps_ifd = Some(val_off);
-                }
+            0x8825 if val_off > 0 && val_off < data.len() => {
+                *gps_ifd = Some(val_off);
             }
             _ => {}
         }

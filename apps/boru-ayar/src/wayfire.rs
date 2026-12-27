@@ -1,5 +1,5 @@
-//! Native Wayfire Unix-Socket IPC client & comment-preserving atomic `wayfire.ini` editor.
-//! Zero Hyprland dependencies.
+//! Native Wayfire 0.11 Unix-Socket IPC client & comment-preserving atomic `wayfire.ini` editor.
+//! Built directly for Wayfire 0.11.
 
 use std::env;
 use std::fs;

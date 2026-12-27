@@ -136,7 +136,7 @@ pub fn palette_color_for_token(kind: TokenKind, dark: bool) -> &'static str {
             TokenKind::Number => "#35536B",
             TokenKind::Heading => "#2B3033",
             TokenKind::Bold => "#2B3033",
-            TokenKind::Italic => "#5C6368",
+            TokenKind::Italic => "#575E63",
             TokenKind::Code => "#2E5E4E",
             TokenKind::Link => "#35536B",
             TokenKind::Key => "#8F342E",
@@ -410,10 +410,10 @@ fn tokenize_html(text: &str) -> Vec<HighlightSpan> {
     let mut spans = Vec::new();
     let mut i = 0usize;
     while i < chars.len() {
-        if i + 3 < chars.len() && &chars[i..i + 4] == ['<', '!', '-', '-'] {
+        if i + 3 < chars.len() && chars[i..i + 4] == ['<', '!', '-', '-'] {
             let start = i;
             i += 4;
-            while i + 2 < chars.len() && &chars[i..i + 3] != ['-', '-', '>'] {
+            while i + 2 < chars.len() && chars[i..i + 3] != ['-', '-', '>'] {
                 i += 1;
             }
             i = (i + 3).min(chars.len());
@@ -561,11 +561,14 @@ fn tokenize_code(text: &str, lang: Language) -> Vec<HighlightSpan> {
         // Strings
         if ch == '"' || ch == '\'' || (lang == Language::JavaScript && ch == '`') {
             // Avoid mistaking Rust lifetimes ('a) for strings
-            if lang == Language::Rust && ch == '\'' {
-                if i + 2 < chars.len() && chars[i + 2] != '\'' && chars[i + 1] != '\\' {
-                    i += 1;
-                    continue;
-                }
+            if lang == Language::Rust
+                && ch == '\''
+                && i + 2 < chars.len()
+                && chars[i + 2] != '\''
+                && chars[i + 1] != '\\'
+            {
+                i += 1;
+                continue;
             }
             let start = i;
             i += 1;

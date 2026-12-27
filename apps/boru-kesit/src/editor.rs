@@ -288,13 +288,12 @@ pub fn apply_mosaic_blur(
                     count += 1;
                 }
             }
-            if count > 0 {
-                let avg = Rgba([
-                    (sr / count) as u8,
-                    (sg / count) as u8,
-                    (sb / count) as u8,
-                    255,
-                ]);
+            if let (Some(r), Some(g), Some(b)) = (
+                sr.checked_div(count),
+                sg.checked_div(count),
+                sb.checked_div(count),
+            ) {
+                let avg = Rgba([r as u8, g as u8, b as u8, 255]);
                 for py in by..bh_end {
                     for px in bx..bw_end {
                         img.put_pixel(px as u32, py as u32, avg);

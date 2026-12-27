@@ -18,6 +18,13 @@ ShellRoot {
     property bool unlocking: false
     property string pendingPassword: ""
     property int shakeSeq: 0
+    property bool capsLockOn: false
+
+    function refreshCapsLock() {
+        if (!capsLockProc.running) {
+            capsLockProc.running = true;
+        }
+    }
 
     Process {
         id: userProc
@@ -31,6 +38,43 @@ ShellRoot {
                 }
             }
         }
+    }
+
+    Process {
+        id: capsLockProc
+        command: ["sh", "-c", "for f in /sys/class/leds/*capslock*/brightness; do [ -r \"$f\" ] && cat \"$f\"; done 2>/dev/null"]
+        running: true
+        stdout: StdioCollector {
+            onStreamFinished: {
+                const raw = (this.text || "").trim();
+                if (raw.length > 0) {
+                    const parts = raw.split(/\s+/);
+                    let active = false;
+                    for (let i = 0; i < parts.length; i++) {
+                        if (Number(parts[i]) > 0) {
+                            active = true;
+                            break;
+                        }
+                    }
+                    lockRoot.capsLockOn = active;
+                }
+            }
+        }
+    }
+
+    Timer {
+        id: capsSyncTimer
+        interval: 80
+        repeat: false
+        onTriggered: lockRoot.refreshCapsLock()
+    }
+
+    Timer {
+        id: capsPollTimer
+        interval: 1500
+        repeat: true
+        running: !lockRoot.unlocking
+        onTriggered: lockRoot.refreshCapsLock()
     }
 
     PamContext {
@@ -392,6 +436,19 @@ ShellRoot {
                                     pwInput.text = "";
                                     lockRoot.submitPassword(val);
                                 }
+
+                                Keys.onPressed: (event) => {
+                                    event.accepted = false;
+                                    if (event.key === Qt.Key_CapsLock) {
+                                        lockRoot.capsLockOn = !lockRoot.capsLockOn;
+                                        capsSyncTimer.restart();
+                                    } else {
+                                        if (event.modifiers & Qt.CapsLock) {
+                                            lockRoot.capsLockOn = true;
+                                        }
+                                        lockRoot.refreshCapsLock();
+                                    }
+                                }
                             }
 
                             Text {
@@ -405,6 +462,43 @@ ShellRoot {
                                 font.family: Theme.fontSans
                                 font.pixelSize: 13
                                 color: Theme.textSecondary
+                            }
+                        }
+
+                        // Caps Lock matte warning capsule (0px borderless v2.0)
+                        Rectangle {
+                            id: capsWarnCapsule
+                            visible: lockRoot.capsLockOn
+                            anchors.horizontalCenter: parent.horizontalCenter
+                            height: 28
+                            width: Math.min(340, capsRow.implicitWidth + 24)
+                            radius: 14
+                            color: Theme.warn
+                            border.width: 0
+
+                            Row {
+                                id: capsRow
+                                anchors.centerIn: parent
+                                spacing: 7
+
+                                Rectangle {
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    width: 6
+                                    height: 6
+                                    radius: 3
+                                    border.width: 0
+                                    color: Theme.accentContrast
+                                }
+
+                                Text {
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    text: "CAPS LOCK AÇIK"
+                                    font.family: Theme.fontMono
+                                    font.pixelSize: 11
+                                    font.weight: Font.Bold
+                                    font.letterSpacing: 0.6
+                                    color: Theme.accentContrast
+                                }
                             }
                         }
 
