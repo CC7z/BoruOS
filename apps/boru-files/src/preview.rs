@@ -156,7 +156,7 @@ pub fn render_quick_preview(
                     }
                 }
             }
-            let open_btn = Button::with_label("KurtGözü'nde Aç");
+            let open_btn = Button::with_label("Görü’de aç");
             open_btn.add_css_class("boru-btn-primary");
             let pb = path.to_path_buf();
             open_btn.connect_clicked(move |_| open_file_smart(&pb));

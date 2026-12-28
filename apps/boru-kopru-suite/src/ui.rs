@@ -334,7 +334,7 @@ impl UiCtx {
             if !it.path.is_empty() && Path::new(&it.path).is_file() {
                 if let Some(parent) = Path::new(&it.path).parent() {
                     let parent_str = parent.display().to_string();
-                    let open_btn = make_btn("Klasörlerde Aç", "default");
+                    let open_btn = make_btn("Dizin’de aç", "default");
                     open_btn.connect_clicked(move |_| {
                         let _ = spawn_detached("boru-files", std::slice::from_ref(&parent_str), None);
                     });

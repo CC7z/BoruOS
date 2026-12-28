@@ -1,4 +1,4 @@
-//! BörüApps v2.0 GTK4 UI (`boru-ui-rs` BoruWindowShell + 20px floating sheet + connected sidebar)
+//! Otağ v2.0 GTK4 UI (`boru-ui-rs` BoruWindowShell + 20px floating sheet + connected sidebar)
 //! for Kurulu Uygulamalar, Proton-GE Yönetimi, ArtCraft, and Flatpak / BörüWin management.
 
 use std::cell::RefCell;
@@ -24,7 +24,7 @@ use gtk4::{
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::catalog::{self, ArtCraftApp, InstalledProton, ProtonRelease};
+use crate::catalog::{self, InstalledProton, ProtonRelease};
 use crate::games;
 use crate::http_cache::{
     config_dir, data_dir, find_in_path, home_dir, now_iso, run_cmd_args, write_atomic_json,
@@ -75,6 +75,8 @@ pub struct LibraryEntry {
     pub launch_count: u64,
     #[serde(default)]
     pub description: String,
+    #[serde(default)]
+    pub icon: String,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -702,6 +704,7 @@ pub fn scan_native_desktop_entries(user_data: Option<&Path>) -> Vec<LibraryEntry
                 .unwrap_or_else(|| format!("Yerel uygulama ({})", cmd[0]));
             entries.push(LibraryEntry {
                 id: format!("native:{stem}"),
+                icon: de.get("Icon").cloned().unwrap_or_default(),
                 name,
                 source: "native".into(),
                 kind: kind.into(),
@@ -947,9 +950,9 @@ pub fn execute_launch_plan(entry: &LibraryEntry, plan: &LaunchPlan) -> Result<St
     Ok(format!("{} başlatıldı.", entry.name))
 }
 
-// --- GTK4 BörüApps Window ---
+// --- GTK4 Otağ Window ---
 
-fn spawn_bg<T: Send + 'static, F: FnOnce() -> T + Send + 'static, C: FnOnce(T) + 'static>(
+pub(crate) fn spawn_bg<T: Send + 'static, F: FnOnce() -> T + Send + 'static, C: FnOnce(T) + 'static>(
     work: F,
     on_done: C,
 ) {
@@ -988,8 +991,6 @@ struct AppsCtx {
     // Proton-GE
     proton_local_box: GtkBox,
     proton_remote_box: GtkBox,
-    // ArtCraft
-    artcraft_flow: FlowBox,
     // Flatpak / BörüWin
     flatpak_box: GtkBox,
     boruwin_box: GtkBox,
@@ -1016,10 +1017,10 @@ impl AppsCtx {
     }
 
     fn refresh_all(&self) {
-        self.set_status("Kurulu uygulamalar, Proton-GE, ArtCraft, Flatpak ve BörüWin taranıyor...");
+        self.set_status("Kurulu uygulamalar, Proton-GE, Flatpak ve BörüWin taranıyor...");
         let ctx = self.clone();
         spawn_bg(
-            || collect_unified_library(true, None, None, None, None),
+            crate::otag::visible_library,
             move |entries| {
                 let count = entries.len();
                 *ctx.lib_entries.borrow_mut() = entries;
@@ -1029,7 +1030,6 @@ impl AppsCtx {
             },
         );
         self.refresh_proton_local();
-        self.refresh_artcraft();
     }
 
     fn render_installed(&self) {
@@ -1269,73 +1269,6 @@ impl AppsCtx {
         row
     }
 
-    fn refresh_artcraft(&self) {
-        let apps = catalog::load_artcraft_registry(None);
-        clear_flowbox(&self.artcraft_flow);
-        for ac in &apps {
-            self.artcraft_flow.insert(&self.build_artcraft_card(ac), -1);
-        }
-    }
-
-    fn build_artcraft_card(&self, ac: &ArtCraftApp) -> GtkBox {
-        let card = GtkBox::new(Orientation::Vertical, 8);
-        card.add_css_class("boru-store-card");
-        card.set_size_request(280, -1);
-
-        let top = GtkBox::new(Orientation::Horizontal, 8);
-        let t = Label::new(Some(&ac.name));
-        t.add_css_class("boru-store-card-title");
-        t.set_xalign(0.0);
-        t.set_hexpand(true);
-        top.append(&t);
-        top.append(&make_badge(&ac.category, "info"));
-        if ac.installed {
-            top.append(&make_badge("Kurulu", "ok"));
-        }
-        card.append(&top);
-
-        let desc = Label::new(Some(&ac.summary));
-        desc.add_css_class("boru-store-desc");
-        desc.set_xalign(0.0);
-        desc.set_wrap(true);
-        card.append(&desc);
-
-        if !ac.binary_path.is_empty() {
-            card.append(&make_muted(&ac.binary_path));
-        }
-
-        let actions = GtkBox::new(Orientation::Horizontal, 8);
-        let item = catalog::make_catalog_app(
-            "artcraft",
-            "artcraft",
-            &ac.slug,
-            &ac.name,
-            "Yaratıcı",
-            &ac.summary,
-        );
-        if ac.installed {
-            let b_run = make_btn("Başlat", "primary");
-            let it = item.clone();
-            let ctx = self.clone();
-            b_run.connect_clicked(move |_| ctx.run_catalog_action(it.clone(), "launch"));
-            actions.append(&b_run);
-
-            let b_rm = make_btn("Kaldır", "danger");
-            let it2 = item;
-            let ctx2 = self.clone();
-            b_rm.connect_clicked(move |_| ctx2.run_catalog_action(it2.clone(), "remove"));
-            actions.append(&b_rm);
-        } else {
-            let b_inst = make_btn("Kur", "primary");
-            let it = item;
-            let ctx = self.clone();
-            b_inst.connect_clicked(move |_| ctx.run_catalog_action(it.clone(), "install"));
-            actions.append(&b_inst);
-        }
-        card.append(&actions);
-        card
-    }
-
     fn run_catalog_action(&self, item: catalog::CatalogApp, action: &str) {
         let act = action.to_string();
         self.set_status(&format!("{} ({act}) çalıştırılıyor...", item.name));
@@ -1471,13 +1404,19 @@ fn make_flow() -> FlowBox {
     fb
 }
 
-pub fn launch_gui(initial_tab: &str) -> ExitCode {
+fn launch_gui(initial_tab: &str) -> ExitCode {
     let app = Application::builder()
         .application_id("org.boruos.apps")
         .build();
     let start_tab = initial_tab.to_string();
     app.connect_activate(move |a| {
-        build_and_present(a, &start_tab);
+        if let Some(window) = a.active_window() {
+            window.close();
+        } else if matches!(start_tab.as_str(), "proton" | "flatpak_win") {
+            build_and_present(a, &start_tab);
+        } else {
+            crate::otag::present(a);
+        }
     });
     let code = app.run_with_args::<&str>(&[]);
     if code == glib::ExitCode::SUCCESS {
@@ -1493,8 +1432,8 @@ fn build_and_present(app: &Application, start_tab: &str) {
 
     let shell = BoruWindowShell::new(
         app,
-        "BörüApps",
-        "Kurulu Uygulamalar • Proton-GE • ArtCraft • Flatpak / BörüWin",
+        "Otağ",
+        "Kurulu Uygulamalar • Proton-GE • Flatpak / BörüWin",
         1200,
         760,
         true,
@@ -1510,18 +1449,7 @@ fn build_and_present(app: &Application, start_tab: &str) {
     side.set_size_request(248, -1);
     side.set_vexpand(true);
 
-    let brand = GtkBox::new(Orientation::Vertical, 2);
-    brand.set_margin_start(8);
-    brand.set_margin_end(8);
-    let b_t = Label::new(Some("BörüApps"));
-    b_t.add_css_class("boru-heading");
-    b_t.set_xalign(0.0);
-    let b_s = Label::new(Some("Birleşik Kütüphane & Çalışma Ortamı"));
-    b_s.add_css_class("boru-caption");
-    b_s.set_xalign(0.0);
-    brand.append(&b_t);
-    brand.append(&b_s);
-    side.append(&brand);
+
 
     let nav_inner = GtkBox::new(Orientation::Vertical, 4);
     nav_inner.append(&make_section("Yönetim"));
@@ -1529,7 +1457,6 @@ fn build_and_present(app: &Application, start_tab: &str) {
     for (k, lbl) in [
         ("installed", "Kurulu Uygulamalar"),
         ("proton", "Proton-GE Yönetimi"),
-        ("artcraft", "ArtCraft"),
         ("flatpak_win", "Flatpak / BörüWin"),
     ] {
         let btn = make_nav_btn(lbl);
@@ -1596,7 +1523,6 @@ fn build_and_present(app: &Application, start_tab: &str) {
         ("games", "Oyunlar"),
         ("vault", "Kasalar / Steam"),
         ("flatpak", "Flatpak"),
-        ("artcraft", "ArtCraft"),
         ("boruwin", "BörüWin"),
         ("native", "Linux Yerel"),
     ] {
@@ -1632,14 +1558,6 @@ fn build_and_present(app: &Application, start_tab: &str) {
     pr_page.append(&make_scroll(&proton_remote_box));
     stack.add_named(&pr_page, Some("proton"));
 
-    // 3. ArtCraft Tab
-    let ac_page = GtkBox::new(Orientation::Vertical, 12);
-    ac_page.add_css_class("boru-store-viewport");
-    ac_page.append(&make_heading("ArtCraft Yaratıcı Paket (17 Yerel Rust Aracı)"));
-    let artcraft_flow = make_flow();
-    ac_page.append(&make_scroll(&artcraft_flow));
-    stack.add_named(&ac_page, Some("artcraft"));
-
     // 4. Flatpak / BörüWin Tab
     let fw_page = GtkBox::new(Orientation::Vertical, 14);
     fw_page.add_css_class("boru-store-viewport");
@@ -1674,7 +1592,7 @@ fn build_and_present(app: &Application, start_tab: &str) {
     right.append(&stack);
     root.append(&right);
 
-    let status_lbl = Label::new(Some("BörüApps v2.0 hazır."));
+    let status_lbl = Label::new(Some("Otağ v2.0 hazır."));
     status_lbl.set_xalign(0.0);
     status_lbl.add_css_class("boru-mono");
     shell.set_statusbar(Some(&status_lbl));
@@ -1695,7 +1613,6 @@ fn build_and_present(app: &Application, start_tab: &str) {
         lib_flow,
         proton_local_box,
         proton_remote_box,
-        artcraft_flow,
         flatpak_box,
         boruwin_box,
         wiz_name: wiz_name.clone(),
@@ -1774,7 +1691,7 @@ fn build_and_present(app: &Application, start_tab: &str) {
         });
     }
 
-    let valid = ["installed", "proton", "artcraft", "flatpak_win"];
+    let valid = ["installed", "proton", "flatpak_win"];
     let target = if valid.contains(&start_tab) {
         start_tab
     } else {
@@ -1789,16 +1706,16 @@ fn build_and_present(app: &Application, start_tab: &str) {
 
 pub fn print_help() {
     println!(
-        "boru-apps — Börü OS v2.0 BörüApps (Saf Rust + GTK4)\n\
+        "boru-apps — Börü OS v2.0 Otağ (Saf Rust + GTK4)\n\
          \n\
          Kullanım:\n\
-           boru-apps [--tab <sekme>]                   BörüApps penceresini açar\n\
+           boru-apps                                   Otağ’ı açar\n\
            boru-apps --check                           GTK4 başlatmadan duman testi çalıştırır\n\
            boru-apps --help                            Bu yardım metnini gösterir\n\
            boru-apps list [--source S] [--json]        Birleşik kütüphaneyi listeler\n\
            boru-apps launch <id|ad> [--hud] [--turbo] [--dry-run]\n\
          \n\
-         Sekmeler: installed | proton | artcraft | flatpak_win"
+         Yönetim araçları: --tab proton | --tab flatpak_win"
     );
 }
 
@@ -1952,7 +1869,7 @@ pub fn run_cli(args: &[String]) -> ExitCode {
                 }
                 i += 1;
             }
-            let mut entries = collect_unified_library(true, None, None, None, None);
+            let mut entries = crate::otag::visible_library();
             if source != "all" {
                 entries.retain(|e| e.source == source);
             }
@@ -1974,7 +1891,7 @@ pub fn run_cli(args: &[String]) -> ExitCode {
             let hud = args.iter().any(|a| a == "--hud");
             let turbo = args.iter().any(|a| a == "--turbo");
             let dry_run = args.iter().any(|a| a == "--dry-run");
-            let entries = collect_unified_library(true, None, None, None, None);
+            let entries = crate::otag::visible_library();
             let Some(matched) = entries
                 .into_iter()
                 .find(|e| e.id == *target || e.name.eq_ignore_ascii_case(target))

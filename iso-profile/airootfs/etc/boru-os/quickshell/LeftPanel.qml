@@ -277,7 +277,7 @@ PanelWindow {
                     cursorShape: Qt.PointingHandCursor
                     onClicked: {
                         root.panelStage = 0;
-                        WayfireBridge.launchDetached(["boru-shot", "area"]);
+                        WayfireBridge.launchDetached(["boru-kesit"]);
                     }
                 }
             }
@@ -670,7 +670,7 @@ PanelWindow {
                                     cursorShape: Qt.PointingHandCursor
                                     onClicked: {
                                         root.panelStage = 0;
-                                        WayfireBridge.launchDetached(["boru-shot", "area"]);
+                                        WayfireBridge.launchDetached(["boru-kesit"]);
                                     }
                                 }
                             }

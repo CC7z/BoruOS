@@ -167,7 +167,7 @@ pub fn parse_device_key_text(text: &str) -> Result<[u8; 32], String> {
     let prefix = parts.next().unwrap_or("");
     let hex_key = parts.next().unwrap_or("");
     let fp_part = parts.next().unwrap_or("");
-    if prefix != "BORUKEY-V2" || hex_key.len() != 64 || fp_part.len() != 16 || parts.next().is_some()
+    if !hex_key.is_ascii() || prefix != "BORUKEY-V2" || hex_key.len() != 64 || fp_part.len() != 16 || parts.next().is_some()
     {
         return Err("Geçersiz .borukey anahtar dosyası biçimi.".into());
     }
@@ -225,12 +225,13 @@ pub fn import_device_key(src: &Path, dst: &Path) -> Result<String, String> {
 }
 
 fn write_secret_file(path: &Path, data: &[u8]) -> Result<(), String> {
-    let tmp = path.with_extension("tmp");
+    use std::os::unix::fs::OpenOptionsExt;
+    let tmp = path.with_extension(format!("{}.tmp", rand::random::<u64>()));
     {
         let mut f = OpenOptions::new()
-            .create(true)
+            .create_new(true)
+            .mode(0o600)
             .write(true)
-            .truncate(true)
             .open(&tmp)
             .map_err(|e| format!("Anahtar dosyası açılamadı: {e}"))?;
         f.set_permissions(fs::Permissions::from_mode(0o600))
@@ -239,8 +240,9 @@ fn write_secret_file(path: &Path, data: &[u8]) -> Result<(), String> {
             .map_err(|e| format!("Anahtar yazılamadı: {e}"))?;
         f.sync_all().map_err(|e| format!("Disk eşitleme hatası: {e}"))?;
     }
-    fs::rename(&tmp, path).map_err(|e| format!("Anahtar taşınamadı: {e}"))?;
-    Ok(())
+    let result = fs::hard_link(&tmp, path).map_err(|e| format!("Anahtar kaydedilemedi: {e}"));
+    let _ = fs::remove_file(tmp);
+    result
 }
 
 struct KdfKeyInput<'a> {
@@ -264,7 +266,7 @@ fn derive_mixed_key(
     material.push(input.key_mode as u8);
     if input.key_mode == BoruKeyMode::DeviceBound {
         let dk = input.device_key.ok_or_else(|| {
-            "Bu dosya cihaza kilitli (.borukey gerekli). Ayarlar bölümünden cihaz anahtarını içe aktarın.".to_string()
+            "Bu dosya cihaza kilitli (.borukey gerekli). Cihaz anahtarınızı kontrol edin.".to_string()
         })?;
         material.extend_from_slice(dk);
     }

@@ -6,7 +6,7 @@ _boru_completions() {
   prev="${COMP_WORDS[COMP_CWORD-1]}"
   sub="${COMP_WORDS[1]:-}"
 
-  local top_cmds="sifre gizli gamer yayin hardstop doktor checkup kimlik kilit odak anlik kurtar pencere kasa dugum theme power win drop help"
+  local top_cmds="sifre gizli gamer yayin hardstop doktor checkup kimlik kilit odak anlik kurtar pencere kasa dugum theme power win drop mykey help"
 
   if (( COMP_CWORD == 1 )); then
     COMPREPLY=( $(compgen -W "${top_cmds}" -- "${cur}") )

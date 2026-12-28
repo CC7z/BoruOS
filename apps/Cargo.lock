@@ -127,11 +127,9 @@ name = "boru-archive"
 version = "2.0.0"
 dependencies = [
  "argon2",
- "boru-ui-rs",
  "chacha20poly1305",
  "chrono",
  "flate2",
- "gtk4",
  "hkdf",
  "libc",
  "rand",
@@ -169,11 +167,13 @@ dependencies = [
 name = "boru-core"
 version = "2.0.0"
 dependencies = [
+ "boru-archive",
  "cc",
  "chrono",
  "rand",
  "serde_json",
  "sha2",
+ "zeroize",
 ]
 
 [[package]]
@@ -273,15 +273,18 @@ dependencies = [
 name = "boru-store-suite"
 version = "2.0.0"
 dependencies = [
+ "argon2",
  "boru-ui-rs",
  "chrono",
  "flate2",
  "gtk4",
+ "rand",
  "serde",
  "serde_json",
  "sha2",
  "tar",
  "ureq",
+ "zeroize",
 ]
 
 [[package]]

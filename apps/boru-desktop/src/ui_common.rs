@@ -534,7 +534,7 @@ impl V2ShellLayout {
     pub fn new(
         nav_items: &[(&str, &str)],
         sidebar_title: &str,
-        sidebar_subtitle: &str,
+        _sidebar_subtitle: &str,
         sidebar_footer: Option<&Widget>,
         sidebar_width: i32,
         on_select: Option<NavCallback>,
@@ -549,23 +549,13 @@ impl V2ShellLayout {
         sidebar.set_hexpand(false);
         sidebar.set_vexpand(true);
 
-        if !sidebar_title.is_empty() || !sidebar_subtitle.is_empty() {
+        if !sidebar_title.is_empty() {
             let head = GtkBox::new(Orientation::Vertical, 2);
             head.set_margin_start(10);
             head.set_margin_end(14);
             head.set_margin_top(4);
             head.set_margin_bottom(10);
-            if !sidebar_title.is_empty() {
-                head.append(&make_heading(sidebar_title));
-            }
-            if !sidebar_subtitle.is_empty() {
-                let sl = Label::new(Some(sidebar_subtitle));
-                sl.set_xalign(0.0);
-                sl.set_ellipsize(pango::EllipsizeMode::End);
-                sl.add_css_class("boru-muted");
-                sl.add_css_class("boru-caption");
-                head.append(&sl);
-            }
+            head.append(&make_heading(sidebar_title));
             sidebar.append(&head);
         }
 

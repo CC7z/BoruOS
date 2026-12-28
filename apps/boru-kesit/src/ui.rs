@@ -1,5 +1,5 @@
 //! Börü OS v2.0 GTK4 UI for BörüKesit:
-//! Wayfire multi-protocol capture, async countdown, full Cairo annotation editor,
+//! Wayfire multi-protocol capture,  full Cairo annotation editor,
 //! focused HEX/RGB 10x magnifier color picker with persistent swatches, gallery, and BörüDrop control.
 
 use std::cell::RefCell;
@@ -21,7 +21,7 @@ use gtk4::prelude::*;
 use gtk4::{
     Align, Application, Box as GtkBox, Button, ContentFit, DrawingArea, Entry, EventControllerKey,
     EventControllerMotion, FileDialog, GestureDrag, Label, Orientation, Picture,
-    PolicyType, PropagationPhase, Revealer, RevealerTransitionType, Scale, ScrolledWindow, Stack,
+    PolicyType, PropagationPhase, Revealer, Scale, ScrolledWindow, Stack,
     Switch,
 };
 use image::RgbaImage;
@@ -87,8 +87,6 @@ struct KesitState {
     active_nav: String,
 
     // Capture & countdown
-    countdown_gen: u64,
-    countdown_rem: u32,
     busy_capture: bool,
 
     // Editor state
@@ -112,8 +110,6 @@ struct KesitState {
     // Widgets
     nav_buttons: Vec<(String, Button)>,
     stack: Stack,
-    countdown_rev: Revealer,
-    countdown_lbl: Label,
     canvas: DrawingArea,
     empty_rev: Revealer,
     text_rev: Revealer,
@@ -138,6 +134,7 @@ impl KesitState {
     fn sync_actions(&self) {
         let has_doc = self.doc.is_some();
         let drop_on = self.config.borudrop_enabled;
+        if let Some((_, edit)) = self.nav_buttons.first() { edit.set_sensitive(has_doc); }
         self.btn_copy_img.set_sensitive(has_doc);
         self.btn_save.set_sensitive(has_doc);
         self.btn_save_as.set_sensitive(has_doc);
@@ -197,107 +194,30 @@ pub fn launch_window(app: &Application, initial_image: Option<PathBuf>) {
         true,
     );
 
-    let root = GtkBox::new(Orientation::Horizontal, 0);
-    root.set_hexpand(true);
-    root.set_vexpand(true);
-
-    // ---- LEFT TRANSLUCENT SIDEBAR ----
-    let sidebar = GtkBox::new(Orientation::Vertical, 6);
-    sidebar.add_css_class("boru-sidebar");
-    sidebar.set_size_request(248, -1);
-    sidebar.set_vexpand(true);
-
-    sidebar.append(&section_lbl("MODÜLLER"));
-    let mut nav_buttons = Vec::new();
-    for (id, label) in [
-        ("editor", "Yakala & Düzenle"),
-        ("picker", "Renk Seçici"),
-        ("gallery", "Kesit Galerisi"),
-        ("settings", "Ayarlar"),
-    ] {
-        let b = Button::with_label(label);
-        b.add_css_class("boru-nav-item");
-        if id == "editor" {
-            b.add_css_class("boru-nav-item-active");
-        }
-        b.set_focusable(false);
-        if let Some(l) = b.child().and_then(|w| w.downcast::<Label>().ok()) {
-            l.set_xalign(0.0);
-        }
-        sidebar.append(&b);
-        nav_buttons.push((id.to_string(), b));
-    }
-
-    let sec_q = section_lbl("HIZLI YAKALA");
-    sec_q.set_margin_top(14);
-    sidebar.append(&sec_q);
-
-    let btn_cap_area = make_side_btn("Bölgesel Kesit", "boru-btn-primary");
-    let btn_cap_full = make_side_btn("Tam Ekran", "boru-btn");
-    let btn_cap_win = make_side_btn("Pencere (Wayfire)", "boru-btn");
-    let btn_cap_mon = make_side_btn("Monitör Seç", "boru-btn");
-    let btn_cap_col = make_side_btn("Ekrandan Renk Seç", "boru-btn-ok");
-    for b in [
-        &btn_cap_area,
-        &btn_cap_full,
-        &btn_cap_win,
-        &btn_cap_mon,
-        &btn_cap_col,
-    ] {
-        sidebar.append(b);
-    }
-
-    // 12px knobless delay slider (0..=15s)
-    let delay_card = GtkBox::new(Orientation::Vertical, 4);
-    delay_card.set_margin_top(10);
-    delay_card.set_margin_end(10);
-    let delay_hdr = GtkBox::new(Orientation::Horizontal, 6);
-    let delay_t = caption_lbl("Gecikme");
-    delay_t.set_hexpand(true);
-    let delay_val = Label::new(Some(&format!("{} sn", config.delay_sec)));
-    delay_val.add_css_class("boru-caption");
-    delay_val.add_css_class("boru-mono");
-    delay_hdr.append(&delay_t);
-    delay_hdr.append(&delay_val);
-    let delay_scale = Scale::with_range(Orientation::Horizontal, 0.0, 15.0, 1.0);
-    delay_scale.set_value(config.delay_sec as f64);
-    delay_scale.set_draw_value(false);
-    delay_card.append(&delay_hdr);
-    delay_card.append(&delay_scale);
-    sidebar.append(&delay_card);
-
-    let side_sp = GtkBox::new(Orientation::Vertical, 0);
-    side_sp.set_vexpand(true);
-    sidebar.append(&side_sp);
-
-    let proto_pill = Label::new(Some(detect_active_protocol_label()));
-    proto_pill.add_css_class("boru-kesit-proto-pill");
-    proto_pill.set_halign(Align::Start);
-    proto_pill.set_margin_start(6);
-    sidebar.append(&proto_pill);
+    shell.window.set_decorated(false);
+    shell.window.fullscreen();
+    shell.window.add_css_class("kesit-overlay");
+    let root = GtkBox::new(Orientation::Vertical, 12);
+    root.set_margin_top(18);
+    let controls = GtkBox::new(Orientation::Horizontal, 8);
+    controls.set_halign(Align::Center);
+    controls.add_css_class("kesit-controls");
+    let btn_cap_area = make_btn("Alan seç", "boru-btn-primary");
+    let btn_cap_col = make_btn("Renk seç", "boru-btn");
+    controls.append(&btn_cap_area);
+    controls.append(&btn_cap_col);
+    let close = Button::from_icon_name("window-close-symbolic");
+    close.set_tooltip_text(Some("Kapat (Esc)"));
+    let win = shell.window.clone();
+    close.connect_clicked(move |_| win.close());
+    root.append(&controls);
 
     // ---- RIGHT FLOATING 20px SHEET ----
     let sheet = GtkBox::new(Orientation::Vertical, 0);
     sheet.add_css_class("boru-sheet");
     sheet.set_hexpand(true);
     sheet.set_vexpand(true);
-
-    // Countdown banner
-    let countdown_rev = Revealer::new();
-    countdown_rev.set_transition_type(RevealerTransitionType::SlideDown);
-    countdown_rev.set_reveal_child(false);
-    let cd_box = GtkBox::new(Orientation::Horizontal, 10);
-    cd_box.add_css_class("boru-kesit-countdown");
-    cd_box.set_margin_start(14);
-    cd_box.set_margin_end(14);
-    cd_box.set_margin_top(10);
-    let countdown_lbl = Label::new(Some(""));
-    countdown_lbl.set_hexpand(true);
-    countdown_lbl.set_xalign(0.0);
-    let btn_cd_cancel = make_btn("İptal", "boru-btn");
-    cd_box.append(&countdown_lbl);
-    cd_box.append(&btn_cd_cancel);
-    countdown_rev.set_child(Some(&cd_box));
+    sheet.set_visible(initial_image.is_some());
 
     let stack = Stack::new();
     stack.set_hexpand(true);
@@ -352,7 +272,15 @@ pub fn launch_window(app: &Application, initial_image: Option<PathBuf>) {
         color_btns.push((*col, b));
     }
     css_dots.install();
-    tools_bar.append(&color_row);
+    tools_bar.add_css_class("kesit-tools");
+    let pen = gtk4::MenuButton::new();
+    pen.set_label("Renk ve kalınlık");
+    let pen_pop = gtk4::Popover::new();
+    let pen_box = GtkBox::new(Orientation::Vertical, 10);
+    pen_box.append(&color_row);
+    pen_pop.set_child(Some(&pen_box));
+    pen.set_popover(Some(&pen_pop));
+    tools_bar.append(&pen);
 
     // 12px knobless stroke width slider
     let width_box = GtkBox::new(Orientation::Horizontal, 6);
@@ -367,15 +295,18 @@ pub fn launch_window(app: &Application, initial_image: Option<PathBuf>) {
     width_scale.set_hexpand(true);
     width_box.append(&width_scale);
     width_box.append(&width_lbl);
-    tools_bar.append(&width_box);
+    pen_box.append(&width_box);
 
     let tb_sp = GtkBox::new(Orientation::Horizontal, 0);
     tb_sp.set_hexpand(true);
     tools_bar.append(&tb_sp);
 
-    let btn_undo = make_btn("Geri Al", "boru-btn-flat");
-    let btn_redo = make_btn("Yinele", "boru-btn-flat");
-    let btn_clear_ann = make_btn("Temizle", "boru-btn-flat");
+    let btn_undo = Button::from_icon_name("edit-undo-symbolic");
+    btn_undo.set_tooltip_text(Some("Geri al"));
+    let btn_redo = Button::from_icon_name("edit-redo-symbolic");
+    btn_redo.set_tooltip_text(Some("Yinele"));
+    let btn_clear_ann = Button::from_icon_name("edit-clear-symbolic");
+    btn_clear_ann.set_tooltip_text(Some("Temizle"));
     tools_bar.append(&btn_undo);
     tools_bar.append(&btn_redo);
     tools_bar.append(&btn_clear_ann);
@@ -425,7 +356,7 @@ pub fn launch_window(app: &Application, initial_image: Option<PathBuf>) {
     let empty_t = Label::new(Some("Henüz Kesit Alınmadı"));
     empty_t.add_css_class("boru-heading");
     let empty_d = Label::new(Some(
-        "Sol menüden Bölgesel, Tam Ekran, Wayfire Pencere veya Monitör yakalayın ya da bir görseli sürükleyip bırakın.",
+        "Alan seç düğmesine basın ve yakalamak istediğiniz bölgeyi sürükleyin.",
     ));
     empty_d.add_css_class("boru-muted");
     empty_d.set_wrap(true);
@@ -453,11 +384,18 @@ pub fn launch_window(app: &Application, initial_image: Option<PathBuf>) {
     let btn_copy_img = make_btn("Panoya Kopyala", "boru-btn");
     let btn_save = make_btn("Kaydet", "boru-btn-primary");
     let btn_save_as = make_btn("Farklı Kaydet...", "boru-btn");
-    let btn_open_kg = make_btn("KurtGözü'nde Aç", "boru-btn-flat");
+    let btn_open_kg = make_btn("Görü’de aç", "boru-btn-flat");
     let exp_sp = GtkBox::new(Orientation::Horizontal, 0);
     exp_sp.set_hexpand(true);
     let btn_drop_img = make_btn("BörüDrop", "boru-btn");
-    export_row.append(&exp_seg);
+    controls.append(&exp_seg);
+    let mut nav_buttons = Vec::new();
+    for (id, label) in [("editor", "Düzenle"), ("gallery", "Geçmiş"), ("settings", "Ayarlar")] {
+        let b = make_btn(label, "boru-btn-flat");
+        controls.append(&b);
+        nav_buttons.push((id.to_owned(), b));
+    }
+    controls.append(&close);
     export_row.append(&btn_copy_img);
     export_row.append(&btn_save);
     export_row.append(&btn_save_as);
@@ -563,7 +501,7 @@ pub fn launch_window(app: &Application, initial_image: Option<PathBuf>) {
     g_title.set_xalign(0.0);
     g_title.set_hexpand(true);
     let btn_gal_refresh = make_btn("Yenile", "boru-btn");
-    let btn_gal_open_dir = make_btn("Klasörü Aç (Klasörler)", "boru-btn-primary");
+    let btn_gal_open_dir = make_btn("Dizin’de aç", "boru-btn-primary");
     g_hdr.append(&g_title);
     g_hdr.append(&btn_gal_refresh);
     g_hdr.append(&btn_gal_open_dir);
@@ -597,16 +535,11 @@ pub fn launch_window(app: &Application, initial_image: Option<PathBuf>) {
         "BörüDrop Entegrasyonu (kapalıyken butonlar gizlenir ve devre dışı kalır)",
         config.borudrop_enabled,
     );
-    let (row_hide, sw_hide) = make_switch_row(
-        "Yakalama anında Kesit penceresini otomatik gizle",
-        config.hide_window_on_capture,
-    );
     let (row_clip, sw_clip) = make_switch_row(
         "Yakalanan kesiti otomatik panoya kopyala",
         config.auto_copy_clipboard,
     );
     s_card.append(&row_drop);
-    s_card.append(&row_hide);
     s_card.append(&row_clip);
 
     let q_hdr = GtkBox::new(Orientation::Horizontal, 6);
@@ -655,9 +588,9 @@ pub fn launch_window(app: &Application, initial_image: Option<PathBuf>) {
     stack.add_named(&settings_page, Some("settings"));
     stack.set_visible_child_name("editor");
 
-    sheet.append(&countdown_rev);
+    stack.set_visible(initial_image.is_some());
     sheet.append(&stack);
-    root.append(&sidebar);
+
     root.append(&sheet);
     shell.set_body(&root);
 
@@ -674,8 +607,6 @@ pub fn launch_window(app: &Application, initial_image: Option<PathBuf>) {
         _theme: theme,
         config,
         active_nav: "editor".into(),
-        countdown_gen: 0,
-        countdown_rem: 0,
         busy_capture: false,
         doc: None,
         cached_base_bgra: None,
@@ -699,8 +630,6 @@ pub fn launch_window(app: &Application, initial_image: Option<PathBuf>) {
         current_patch: None,
         nav_buttons,
         stack,
-        countdown_rev,
-        countdown_lbl,
         canvas: canvas.clone(),
         empty_rev,
         text_rev,
@@ -748,7 +677,7 @@ pub fn launch_window(app: &Application, initial_image: Option<PathBuf>) {
         });
     }
 
-    // Sidebar nav
+    // Overlay navigation
     let navs = state.borrow().nav_buttons.clone();
     for (id, b) in navs {
         let st = state.clone();
@@ -760,36 +689,13 @@ pub fn launch_window(app: &Application, initial_image: Option<PathBuf>) {
         });
     }
 
-    // Capture buttons
-    for (btn, mode) in [
-        (&btn_cap_area, CaptureMode::Area),
-        (&btn_cap_full, CaptureMode::Full),
-        (&btn_cap_win, CaptureMode::Window),
-        (&btn_cap_mon, CaptureMode::Monitor(None)),
-    ] {
-        let st = state.clone();
-        btn.connect_clicked(move |_| start_capture_with_delay(&st, mode.clone()));
-    }
     {
+        let st = state.clone();
+        btn_cap_area.connect_clicked(move |_| execute_capture_async(&st, CaptureMode::Area));
         let st = state.clone();
         btn_cap_col.connect_clicked(move |_| start_color_pick(&st));
         let st = state.clone();
         btn_pick_screen.connect_clicked(move |_| start_color_pick(&st));
-    }
-    {
-        let st = state.clone();
-        btn_cd_cancel.connect_clicked(move |_| cancel_countdown(&st));
-    }
-    {
-        let st = state.clone();
-        let lbl = delay_val.clone();
-        delay_scale.connect_value_changed(move |sc| {
-            let v = sc.value().round().clamp(0.0, 15.0) as u32;
-            lbl.set_label(&format!("{v} sn"));
-            let mut s = st.borrow_mut();
-            s.config.delay_sec = v;
-            let _ = save_config(&s.config);
-        });
     }
 
     // Tool selector & color dots
@@ -1154,13 +1060,6 @@ pub fn launch_window(app: &Application, initial_image: Option<PathBuf>) {
             glib::Propagation::Proceed
         });
         let st = state.clone();
-        sw_hide.connect_state_set(move |_, active| {
-            let mut s = st.borrow_mut();
-            s.config.hide_window_on_capture = active;
-            let _ = save_config(&s.config);
-            glib::Propagation::Proceed
-        });
-        let st = state.clone();
         sw_clip.connect_state_set(move |_, active| {
             let mut s = st.borrow_mut();
             s.config.auto_copy_clipboard = active;
@@ -1205,17 +1104,16 @@ pub fn launch_window(app: &Application, initial_image: Option<PathBuf>) {
             let shift = mods.contains(gdk::ModifierType::SHIFT_MASK);
             if key == gdk::Key::Escape {
                 let mut s = st.borrow_mut();
-                if s.countdown_rem > 0 {
-                    drop(s);
-                    cancel_countdown(&st);
-                    return glib::Propagation::Stop;
-                }
                 if s.pending_crop.is_some() {
                     s.pending_crop = None;
                     s.crop_rev.set_reveal_child(false);
                     s.canvas.queue_draw();
                     return glib::Propagation::Stop;
                 }
+                let window = s.shell.window.clone();
+                drop(s);
+                window.close();
+                return glib::Propagation::Stop;
             }
             if key == gdk::Key::Return && st.borrow().pending_crop.is_some() {
                 apply_pending_crop(&st);
@@ -1240,7 +1138,7 @@ pub fn launch_window(app: &Application, initial_image: Option<PathBuf>) {
                         return glib::Propagation::Stop;
                     }
                     gdk::Key::n | gdk::Key::N => {
-                        start_capture_with_delay(&st, CaptureMode::Area);
+                        execute_capture_async(&st, CaptureMode::Area);
                         return glib::Propagation::Stop;
                     }
                     _ => {}
@@ -1263,6 +1161,8 @@ pub fn launch_window(app: &Application, initial_image: Option<PathBuf>) {
 fn switch_nav(state: &Rc<RefCell<KesitState>>, target: &str) {
     let mut s = state.borrow_mut();
     s.active_nav = target.to_string();
+    if let Some(sheet) = s.stack.parent() { sheet.set_visible(true); }
+    s.stack.set_visible(true);
     s.stack.set_visible_child_name(target);
     for (id, b) in &s.nav_buttons {
         if id == target {
@@ -1273,68 +1173,8 @@ fn switch_nav(state: &Rc<RefCell<KesitState>>, target: &str) {
     }
 }
 
-fn cancel_countdown(state: &Rc<RefCell<KesitState>>) {
-    let mut s = state.borrow_mut();
-    s.countdown_gen = s.countdown_gen.wrapping_add(1);
-    s.countdown_rem = 0;
-    s.countdown_rev.set_reveal_child(false);
-}
-
-fn start_capture_with_delay(state: &Rc<RefCell<KesitState>>, mode: CaptureMode) {
-    let (delay, gen) = {
-        let mut s = state.borrow_mut();
-        if s.busy_capture {
-            return;
-        }
-        s.countdown_gen = s.countdown_gen.wrapping_add(1);
-        let d = s.config.delay_sec;
-        s.countdown_rem = d;
-        (d, s.countdown_gen)
-    };
-    switch_nav(state, "editor");
-    if delay == 0 {
-        execute_capture_async(state, mode);
-        return;
-    }
-
-    {
-        let s = state.borrow();
-        s.countdown_lbl
-            .set_label(&format!("{delay} sn içinde yakalanıyor..."));
-        s.countdown_rev.set_reveal_child(true);
-    }
-    let weak = Rc::downgrade(state);
-    glib::timeout_add_local(Duration::from_secs(1), move || {
-        let Some(st) = weak.upgrade() else {
-            return glib::ControlFlow::Break;
-        };
-        let next = {
-            let mut s = st.borrow_mut();
-            if s.countdown_gen != gen {
-                return glib::ControlFlow::Break;
-            }
-            if s.countdown_rem <= 1 {
-                s.countdown_rem = 0;
-                s.countdown_rev.set_reveal_child(false);
-                0
-            } else {
-                s.countdown_rem -= 1;
-                s.countdown_lbl
-                    .set_label(&format!("{} sn içinde yakalanıyor...", s.countdown_rem));
-                s.countdown_rem
-            }
-        };
-        if next == 0 {
-            execute_capture_async(&st, mode.clone());
-            glib::ControlFlow::Break
-        } else {
-            glib::ControlFlow::Continue
-        }
-    });
-}
-
 fn execute_capture_async(state: &Rc<RefCell<KesitState>>, mode: CaptureMode) {
-    let (win, hide, dir, fmt, quality, copy_clip) = {
+    let (win, dir, fmt, quality, copy_clip) = {
         let mut s = state.borrow_mut();
         if s.busy_capture {
             return;
@@ -1342,7 +1182,6 @@ fn execute_capture_async(state: &Rc<RefCell<KesitState>>, mode: CaptureMode) {
         s.busy_capture = true;
         (
             s.shell.window.clone(),
-            s.config.hide_window_on_capture,
             screenshots_dir(&s.config),
             s.config.output_format,
             s.config.quality,
@@ -1350,11 +1189,9 @@ fn execute_capture_async(state: &Rc<RefCell<KesitState>>, mode: CaptureMode) {
         )
     };
 
-    if hide {
-        win.set_visible(false);
-    }
+    win.set_visible(false);
     let st_go = state.clone();
-    glib::timeout_add_local_once(Duration::from_millis(if hide { 220 } else { 20 }), move || {
+    glib::timeout_add_local_once(Duration::from_millis(170), move || {
         let (tx, rx) = mpsc::channel::<CaptureMsg>();
         thread::spawn(move || {
             let res = capture_screenshot(mode, &dir, fmt, quality, copy_clip);
@@ -1365,19 +1202,17 @@ fn execute_capture_async(state: &Rc<RefCell<KesitState>>, mode: CaptureMode) {
 }
 
 fn start_color_pick(state: &Rc<RefCell<KesitState>>) {
-    let (win, hide) = {
+    let win = {
         let mut s = state.borrow_mut();
         if s.busy_capture {
             return;
         }
         s.busy_capture = true;
-        (s.shell.window.clone(), s.config.hide_window_on_capture)
+        s.shell.window.clone()
     };
-    if hide {
-        win.set_visible(false);
-    }
+    win.set_visible(false);
     let st_go = state.clone();
-    glib::timeout_add_local_once(Duration::from_millis(if hide { 220 } else { 20 }), move || {
+    glib::timeout_add_local_once(Duration::from_millis(170), move || {
         let (tx, rx) = mpsc::channel::<CaptureMsg>();
         thread::spawn(move || {
             let _ = tx.send(CaptureMsg::ColorDone(pick_screen_color()));
@@ -1499,8 +1334,11 @@ fn save_baked_to_path(state: &Rc<RefCell<KesitState>>, override_path: Option<Pat
             return None;
         }
     };
+    let same_format = cur_path.filter(|path| {
+        path.extension().and_then(|ext|ext.to_str()).map(OutputFormat::from_str) == Some(fmt)
+    });
     let out_path = override_path
-        .or(cur_path)
+        .or(same_format)
         .unwrap_or_else(|| unique_screenshot_path(&dir, fmt));
     let save_fmt = out_path
         .extension()
@@ -1839,12 +1677,6 @@ fn make_btn(label: &str, cls: &str) -> Button {
     let b = Button::with_label(label);
     b.add_css_class(cls);
     b.set_focusable(false);
-    b
-}
-
-fn make_side_btn(label: &str, cls: &str) -> Button {
-    let b = make_btn(label, cls);
-    b.set_margin_end(10);
     b
 }
 

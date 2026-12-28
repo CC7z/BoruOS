@@ -1,4 +1,4 @@
-//! boru-kurtgozu - KurtGözü: Evrensel Fotoğraf, Video, Apple Medya Görüntüleyici & Dönüştürücü
+//! boru-kurtgozu - Görü: Evrensel Fotoğraf, Video, Apple Medya Görüntüleyici & Dönüştürücü
 //! (Native Rust + GTK4, Börü OS v2.0 design system).
 
 mod converter;
@@ -6,6 +6,7 @@ mod decoder;
 mod formats;
 mod metadata;
 mod ui;
+mod gallery;
 
 use std::env;
 use std::fs;
@@ -25,7 +26,7 @@ use crate::metadata::read_metadata_path;
 
 fn print_help() {
     println!(
-        "boru-kurtgozu - KurtGözü (Rust + GTK4 Evrensel Medya Görüntüleyici & Dönüştürücü v2.0)\n\n\
+        "boru-kurtgozu - Görü (Rust + GTK4 Evrensel Medya Görüntüleyici & Dönüştürücü v2.0)\n\n\
          Kullanım:\n  \
            boru-kurtgozu [dosya_veya_klasör]\n  \
            boru-kurtgozu --meta <dosya>\n  \
@@ -211,7 +212,7 @@ fn run_self_check() -> Result<(), String> {
             "border: none;",
             "border-radius: 20px;",
             "min-height: 12px;",
-            "9999px 0px 0px 9999px",
+            "border-radius: 8px;",
             ".boru-kg-stage",
             ".boru-kg-filmstrip",
             ".boru-kg-live-pill",

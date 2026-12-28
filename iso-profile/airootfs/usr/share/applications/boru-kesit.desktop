@@ -1,5 +1,6 @@
 [Desktop Entry]
 Name=Kesit
+NoDisplay=true
 Comment=Börü OS v2.0 Ekran Yakalama, İşaretleme Editörü ve Büyüteçli Renk Seçici (Wayfire)
 Exec=/usr/local/bin/boru-kesit
 Icon=boru-kesit

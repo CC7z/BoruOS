@@ -15,7 +15,7 @@ use gtk4::{
 pub struct BoruWindowShell {
     pub window: ApplicationWindow,
     title_label: Label,
-    subtitle_label: Label,
+    pub header_content: GtkBox,
     body_container: GtkBox,
     status_container: GtkBox,
     toast_revealer: Revealer,
@@ -28,7 +28,7 @@ impl BoruWindowShell {
     pub fn new(
         app: &Application,
         title: &str,
-        subtitle: &str,
+        _subtitle: &str,
         width: i32,
         height: i32,
         resizable: bool,
@@ -58,11 +58,7 @@ impl BoruWindowShell {
         title_label.set_xalign(0.0);
         left.append(&title_label);
 
-        let subtitle_label = Label::new(Some(subtitle));
-        subtitle_label.add_css_class("boru-titlebar-subtitle");
-        subtitle_label.set_ellipsize(gtk4::pango::EllipsizeMode::Middle);
-        subtitle_label.set_visible(!subtitle.is_empty());
-        left.append(&subtitle_label);
+
 
         let spacer = GtkBox::new(Orientation::Horizontal, 0);
         spacer.set_hexpand(true);
@@ -147,7 +143,7 @@ impl BoruWindowShell {
         Self {
             window,
             title_label,
-            subtitle_label,
+            header_content: spacer,
             body_container,
             status_container,
             toast_revealer,
@@ -157,11 +153,10 @@ impl BoruWindowShell {
         }
     }
 
-    pub fn set_header_title(&self, title: &str, subtitle: &str) {
+    pub fn set_header_title(&self, title: &str, _subtitle: &str) {
         self.window.set_title(Some(title));
         self.title_label.set_label(title);
-        self.subtitle_label.set_label(subtitle);
-        self.subtitle_label.set_visible(!subtitle.is_empty());
+
     }
 
     pub fn set_body(&self, widget: &impl IsA<gtk4::Widget>) {

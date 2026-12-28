@@ -1,5 +1,6 @@
 [Desktop Entry]
-Name=BörüKur
+Name=Kurulum
+NoDisplay=true
 Comment=Gerçek Donanım (Bare-Metal) ve Windows Yanı Dual-Boot Btrfs Kurucusu
 Exec=/usr/local/bin/boru-kur
 Icon=boru-kur

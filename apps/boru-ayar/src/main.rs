@@ -18,10 +18,10 @@ use gtk4::Application;
 
 fn print_help() {
     println!(
-        "boru-ayar — Börü OS v2.0 Merkezi Sistem Ayarları (Rust + C11 + GTK4 + Wayfire)\n\
+        "boru-ayar — Börü OS v2.0 Kurultay (Rust + C11 + GTK4 + Wayfire)\n\
          \n\
          Kullanım:\n\
-           boru-ayar [--tab <sekme>]                    Ayarlar penceresini açar\n\
+           boru-ayar [--tab <sekme>]                    Kurultay’ı açar\n\
            boru-ayar --apply-sysfs <anahtar> <değer>    Doğrulanmış çekirdek/sysfs yazıcı\n\
            boru-ayar --apply-face-config <dosya.json>   Doğrulanmış BörüYüz yapılandırma yazıcı\n\
            boru-ayar --check                            GTK4 başlatmadan duman testini çalıştırır\n\

@@ -1,5 +1,5 @@
 [Desktop Entry]
-Name=Klasörler
+Name=Dizin
 Comment=Yerel Rust + GTK4 Dosya Yöneticisi (Sekmeli, Liste/Izgara, Space Önizleme, Sanal C:\ ve Dual-Boot)
 Exec=/usr/local/bin/boru-files %U
 Icon=boru-files

@@ -1,32 +1,19 @@
 //! boru-face — BörüYüz: Pure C11 V4L2 camera capture + Pure Rust 320-dim LBP/DCT face recognition
 //! (zero OpenCV, 100% JSON & descriptor parity with `boru-face-auth`).
 
-use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::env;
 use std::f64::consts::PI;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use boru_ui_rs::{BoruWindowShell, ThemeController};
 use chrono::Utc;
-use gtk4::gdk;
-use gtk4::glib;
-use gtk4::prelude::*;
-use gtk4::{
-    Application, Box as GtkBox, DropDown, Entry, Label, Orientation, Picture, StringList, Switch,
-};
 use serde_json::{json, Value};
 
 use crate::ffi::{list_v4l2_devices, V4l2Camera, V4l2Device};
-use crate::ui_common::{
-    clear_box, current_username, make_badge, make_btn, make_card, make_empty_state, make_heading,
-    make_kv_row, make_muted, make_page_box, spawn_bg, wrap_scroll, write_atomic, write_rgba_png,
-    xdg_config_dir, RefreshSlot, V2ShellLayout,
-};
+use crate::ui_common::{current_username, write_atomic, write_rgba_png, xdg_config_dir};
 
 pub const DEFAULT_FACE_DIR: &str = "/var/lib/boru-face";
 pub const DEFAULT_FACE_CONFIG: &str = "/etc/boru-os/face.json";
@@ -702,361 +689,6 @@ pub fn capture_preview_png(device_pref: &str, out_png: &Path) -> Result<(String,
     Ok((dev, faces))
 }
 
-fn launch_gui() -> ExitCode {
-    let app = Application::builder()
-        .application_id("org.boruos.face")
-        .build();
-    app.connect_activate(|a| {
-        let _theme = ThemeController::install();
-        let shell_win = BoruWindowShell::new(
-            a,
-            "BörüYüz",
-            "V4L2 RGB/IR Yüz Tanıma & PAM Yöneticisi",
-            1060,
-            690,
-            true,
-        );
-
-        let cfg = Rc::new(RefCell::new(load_face_config(None)));
-        let devices = Rc::new(RefCell::new(list_v4l2_devices()));
-
-        let footer = GtkBox::new(Orientation::Vertical, 6);
-        let btn_rescan = make_btn("Kameraları Tara", "default");
-        footer.append(&btn_rescan);
-
-        let layout = V2ShellLayout::new(
-            &[
-                ("capture", "Kamera & Yüz Kaydı"),
-                ("models", "Kayıtlı Modeller"),
-                ("pam", "PAM & Güvenlik"),
-            ],
-            "BörüYüz",
-            "Saf C11 V4L2 • LBP/DCT",
-            Some(footer.upcast_ref()),
-            210,
-            None,
-        );
-
-        // ---- Tab 1: Camera & Enroll ----
-        let p_cap = make_page_box();
-        p_cap.append(&make_heading("Kamera Önizleme, Kayıt & Doğrulama"));
-        let (ccard, cin) = make_card(Some("V4L2 Kamera & İşlemler"), true);
-        let crow = GtkBox::new(Orientation::Horizontal, 8);
-        crow.append(&Label::new(Some("Kamera:")));
-        let cam_dd = DropDown::from_strings(&["auto"]);
-        cam_dd.set_hexpand(true);
-        crow.append(&cam_dd);
-
-        let user_entry = Entry::new();
-        user_entry.set_text(&current_username());
-        user_entry.set_width_chars(14);
-        crow.append(&Label::new(Some("Kullanıcı:")));
-        crow.append(&user_entry);
-        cin.append(&crow);
-
-        let arow = GtkBox::new(Orientation::Horizontal, 8);
-        let btn_snap = make_btn("Önizleme Yakala", "default");
-        let btn_enroll = make_btn("Yüzü Kaydet (12 Örnek)", "primary");
-        let btn_test = make_btn("Canlı Doğrula (2.5sn)", "ok");
-        arow.append(&btn_snap);
-        arow.append(&btn_enroll);
-        arow.append(&btn_test);
-        cin.append(&arow);
-
-        let preview_pic = Picture::new();
-        preview_pic.set_size_request(480, 270);
-        preview_pic.set_hexpand(true);
-        preview_pic.set_vexpand(true);
-        let status_lbl = make_muted("V4L2 kamera bekleniyor. Önizleme yakalayabilir veya doğrudan yüz kaydedebilirsiniz.");
-        cin.append(&preview_pic);
-        cin.append(&status_lbl);
-        p_cap.append(&ccard);
-        layout.stack.add_named(&wrap_scroll(&p_cap), Some("capture"));
-
-        // ---- Tab 2: Models ----
-        let p_mod = make_page_box();
-        let mhdr = GtkBox::new(Orientation::Horizontal, 8);
-        mhdr.append(&make_heading("Kayıtlı Kullanıcı Modelleri (/var/lib/boru-face)"));
-        let msp = GtkBox::new(Orientation::Horizontal, 0);
-        msp.set_hexpand(true);
-        mhdr.append(&msp);
-        let btn_ref_models = make_btn("Yenile", "default");
-        mhdr.append(&btn_ref_models);
-        p_mod.append(&mhdr);
-        let models_box = GtkBox::new(Orientation::Vertical, 8);
-        p_mod.append(&models_box);
-        layout.stack.add_named(&wrap_scroll(&p_mod), Some("models"));
-
-        // ---- Tab 3: PAM & Config ----
-        let p_pam = make_page_box();
-        p_pam.append(&make_heading("PAM Servis Politikası (/etc/boru-os/face.json)"));
-        let (pcard, pin) = make_card(Some("Yüz Tanıma İzinleri"), true);
-
-        let mk_sw = |lbl: &str, init: bool| -> (GtkBox, Switch) {
-            let row = GtkBox::new(Orientation::Horizontal, 10);
-            let l = Label::new(Some(lbl));
-            l.set_xalign(0.0);
-            l.set_hexpand(true);
-            let sw = Switch::new();
-            sw.set_active(init);
-            row.append(&l);
-            row.append(&sw);
-            (row, sw)
-        };
-
-        let cur = cfg.borrow().clone();
-        let (r_en, sw_en) = mk_sw("BörüYüz Etkin", cur.enabled);
-        let (r_lk, sw_lk) = mk_sw("BörüKilit (boru-lock)", *cur.pam_services.get("boru-lock").unwrap_or(&true));
-        let (r_gr, sw_gr) = mk_sw("Giriş Ekranı (greetd)", *cur.pam_services.get("greetd").unwrap_or(&true));
-        let (r_su, sw_su) = mk_sw("Yetkili Terminal (sudo)", *cur.pam_services.get("sudo").unwrap_or(&true));
-        let (r_pk, sw_pk) = mk_sw("Polkit Yetkilendirme (polkit)", *cur.pam_services.get("polkit").unwrap_or(&true));
-        pin.append(&r_en);
-        pin.append(&r_lk);
-        pin.append(&r_gr);
-        pin.append(&r_su);
-        pin.append(&r_pk);
-        let btn_save_cfg = make_btn("Ayarları Kaydet", "primary");
-        pin.append(&btn_save_cfg);
-        p_pam.append(&pcard);
-        layout.stack.add_named(&wrap_scroll(&p_pam), Some("pam"));
-
-        let populate_cams = {
-            let devices = devices.clone();
-            let cam_dd = cam_dd.clone();
-            Rc::new(move || {
-                let devs = devices.borrow();
-                let mut labels = vec!["auto (Öncelikli IR/RGB)".to_string()];
-                for d in devs.iter() {
-                    labels.push(format!(
-                        "{} [{}] — {}",
-                        d.path,
-                        if d.is_ir { "IR" } else { "RGB" },
-                        d.name
-                    ));
-                }
-                let refs: Vec<&str> = labels.iter().map(String::as_str).collect();
-                cam_dd.set_model(Some(&StringList::new(&refs)));
-            })
-        };
-
-        let selected_dev = {
-            let devices = devices.clone();
-            let cam_dd = cam_dd.clone();
-            Rc::new(move || -> String {
-                let idx = cam_dd.selected() as usize;
-                if idx == 0 {
-                    "auto".into()
-                } else {
-                    devices
-                        .borrow()
-                        .get(idx - 1)
-                        .map(|d| d.path.clone())
-                        .unwrap_or_else(|| "auto".into())
-                }
-            })
-        };
-
-        let refresh_models: RefreshSlot = Rc::new(RefCell::new(None));
-        {
-            let models_box = models_box.clone();
-            let shell_win = shell_win.clone();
-            let self_ref = refresh_models.clone();
-            let cb: Rc<dyn Fn()> = Rc::new(move || {
-                clear_box(&models_box);
-                let items = list_models(None, None);
-                if items.is_empty() {
-                    models_box.append(&make_empty_state(
-                        "Kayıtlı Yüz Modeli Yok",
-                        "Kamera & Yüz Kaydı sekmesinden yüzünüzü kaydedebilirsiniz.",
-                    ));
-                    return;
-                }
-                for (m, path) in items {
-                    let (card, cin) = make_card(None, true);
-                    let row = GtkBox::new(Orientation::Horizontal, 8);
-                    row.append(&make_heading(&m.username));
-                    row.append(&make_badge(&format!("{} örnek", m.samples), "ok"));
-                    row.append(&make_badge(&format!("v{}", m.version), "info"));
-                    let sp = GtkBox::new(Orientation::Horizontal, 0);
-                    sp.set_hexpand(true);
-                    row.append(&sp);
-                    let btn_del = make_btn("Sil", "danger");
-                    let uname = m.username.clone();
-                    let sw = shell_win.clone();
-                    let r_cb = self_ref.clone();
-                    btn_del.connect_clicked(move |_| {
-                        let ok = clear_user_model(&uname, None);
-                        sw.show_toast(
-                            if ok { "Yüz modeli silindi." } else { "Silinemedi." },
-                            if ok { "ok" } else { "warn" },
-                        );
-                        if let Some(f) = r_cb.borrow().as_ref() {
-                            f();
-                        }
-                    });
-                    row.append(&btn_del);
-                    cin.append(&row);
-                    cin.append(&make_kv_row("Aygıt", &m.device, true));
-                    cin.append(&make_kv_row("Dosya", &path.display().to_string(), true));
-                    models_box.append(&card);
-                }
-            });
-            *refresh_models.borrow_mut() = Some(cb);
-        }
-
-        {
-            let devices = devices.clone();
-            let pop = populate_cams.clone();
-            let sw = shell_win.clone();
-            btn_rescan.connect_clicked(move |_| {
-                *devices.borrow_mut() = list_v4l2_devices();
-                pop();
-                sw.show_toast(&format!("{} V4L2 aygıt bulundu.", devices.borrow().len()), "info");
-            });
-        }
-        {
-            let rf = refresh_models.clone();
-            btn_ref_models.connect_clicked(move |_| {
-                if let Some(f) = rf.borrow().as_ref() {
-                    f();
-                }
-            });
-        }
-        {
-            let sel = selected_dev.clone();
-            let pic = preview_pic.clone();
-            let st = status_lbl.clone();
-            let sw = shell_win.clone();
-            btn_snap.connect_clicked(move |_| {
-                let dev = sel();
-                st.set_label("Kameradan kare alınıyor...");
-                let pic2 = pic.clone();
-                let st2 = st.clone();
-                let sw2 = sw.clone();
-                spawn_bg(
-                    move || -> Result<(String, u32, u32, Vec<u8>), String> {
-                        let dev_path = resolve_camera_device(&dev)
-                            .ok_or_else(|| "V4L2 kamera bulunamadı.".to_string())?;
-                        let mut cam = V4l2Camera::open(&dev_path, 640, 480)?;
-                        for _ in 0..8 {
-                            if let Ok(frame) = cam.grab(640, 480) {
-                                return Ok((dev_path, frame.width, frame.height, frame.rgba));
-                            }
-                            std::thread::sleep(Duration::from_millis(35));
-                        }
-                        Err("Kare okunamadı.".into())
-                    },
-                    move |res| match res {
-                        Ok((dev_path, w, h, rgba)) => {
-                            let bytes = glib::Bytes::from_owned(rgba);
-                            let tex = gdk::MemoryTexture::new(
-                                w as i32,
-                                h as i32,
-                                gdk::MemoryFormat::R8g8b8a8,
-                                &bytes,
-                                (w as usize) * 4,
-                            );
-                            pic2.set_paintable(Some(&tex));
-                            st2.set_label(&format!("Canlı kare alındı: {dev_path} ({w}×{h})"));
-                        }
-                        Err(e) => {
-                            st2.set_label(&e);
-                            sw2.show_toast(&e, "warn");
-                        }
-                    },
-                );
-            });
-        }
-        {
-            let sel = selected_dev.clone();
-            let ue = user_entry.clone();
-            let st = status_lbl.clone();
-            let sw = shell_win.clone();
-            let rf = refresh_models.clone();
-            btn_enroll.connect_clicked(move |_| {
-                let dev = sel();
-                let user = ue.text().trim().to_string();
-                st.set_label("Yüz kaydı alınıyor, kameraya bakın...");
-                let st2 = st.clone();
-                let sw2 = sw.clone();
-                let rf2 = rf.clone();
-                spawn_bg(
-                    move || enroll_live(&user, &dev, 12, 15.0, None),
-                    move |res| match res {
-                        Ok((mp, used, cnt)) => {
-                            let msg = format!("Kaydedildi: {cnt} örnek ({used}) -> {}", mp.display());
-                            st2.set_label(&msg);
-                            sw2.show_toast(&msg, "ok");
-                            if let Some(f) = rf2.borrow().as_ref() {
-                                f();
-                            }
-                        }
-                        Err(e) => {
-                            st2.set_label(&e);
-                            sw2.show_toast(&e, "warn");
-                        }
-                    },
-                );
-            });
-        }
-        {
-            let sel = selected_dev.clone();
-            let ue = user_entry.clone();
-            let cfg = cfg.clone();
-            let st = status_lbl.clone();
-            let sw = shell_win.clone();
-            btn_test.connect_clicked(move |_| {
-                let dev = sel();
-                let user = ue.text().trim().to_string();
-                let th = cfg.borrow().threshold;
-                let tm = cfg.borrow().timeout_sec;
-                st.set_label("Yüz doğrulanıyor...");
-                let st2 = st.clone();
-                let sw2 = sw.clone();
-                spawn_bg(
-                    move || verify_live(&user, &dev, tm, th, None),
-                    move |(ok, _sc, msg)| {
-                        st2.set_label(&msg);
-                        sw2.show_toast(&msg, if ok { "ok" } else { "warn" });
-                    },
-                );
-            });
-        }
-        {
-            let cfg = cfg.clone();
-            let sel = selected_dev.clone();
-            let sw = shell_win.clone();
-            btn_save_cfg.connect_clicked(move |_| {
-                let mut c = cfg.borrow_mut();
-                c.enabled = sw_en.is_active();
-                c.device = sel();
-                c.pam_services.insert("boru-lock".into(), sw_lk.is_active());
-                c.pam_services.insert("greetd".into(), sw_gr.is_active());
-                c.pam_services.insert("sudo".into(), sw_su.is_active());
-                c.pam_services.insert("polkit".into(), sw_pk.is_active());
-                match save_face_config(&c, None) {
-                    Ok(p) => sw.show_toast(&format!("Kaydedildi: {}", p.display()), "ok"),
-                    Err(e) => sw.show_toast(&e, "danger"),
-                }
-            });
-        }
-
-        populate_cams();
-        if let Some(f) = refresh_models.borrow().as_ref() {
-            f();
-        }
-        layout.set_active("capture");
-        shell_win.set_body(&layout.root);
-        shell_win.present();
-    });
-
-    if app.run_with_args::<&str>(&[]) == gtk4::glib::ExitCode::SUCCESS {
-        ExitCode::SUCCESS
-    } else {
-        ExitCode::FAILURE
-    }
-}
-
 pub fn run_self_check() -> Result<(), String> {
     let mut face_a = [0.0f64; 48 * 48];
     let mut face_a_shift = [0.0f64; 48 * 48];
@@ -1126,7 +758,7 @@ fn print_help() {
         "boru-face — BörüYüz: Saf C11 V4L2 & Rust LBP/DCT Yüz Tanıma Yöneticisi\n\
          \n\
          Kullanım:\n\
-           boru-face                                GTK4 BörüYüz arayüzünü açar\n\
+           boru-face                                Yardım (kayıt için Kurultay → Güvenlik)\n\
            boru-face --check                        Sentetik LBP/DCT & V4L2 duman testi\n\
            boru-face enroll [user] [--device ...] [--samples 12] [--timeout 15] [--json]\n\
            boru-face test [user] [--device ...] [--timeout 2.5] [--json]\n\
@@ -1174,7 +806,8 @@ pub fn run(args: &[String]) -> ExitCode {
     }
 
     let Some(cmd) = args.first().map(String::as_str) else {
-        return launch_gui();
+        print_help();
+        return ExitCode::SUCCESS;
     };
     let rest = &args[1..];
     let as_json = rest.iter().any(|a| a == "--json");
@@ -1210,6 +843,7 @@ pub fn run(args: &[String]) -> ExitCode {
                     .map(|(m, p)| {
                         json!({
                             "username": m.username,
+                            "version": m.version,
                             "samples": m.samples,
                             "device": m.device,
                             "updated_at": m.updated_at,

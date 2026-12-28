@@ -1434,10 +1434,11 @@ fn print_help() {
         "boru-kur — BörüKur: Sertleştirilmiş Gerçek Donanım & Dual-Boot Btrfs Kurucusu\n\
          \n\
          Kullanım:\n\
-           boru-kur                                       GTK4 kurulum sihirbazını açar\n\
+           boru-kur                                       Canlı ortamda kurulumu açar\n\
            boru-kur --check                               Güvenlik ve plan duman testi\n\
            boru-kur --dry-run --mode <dual-boot|wipe> --user <ad> [--hostname <h>] [--json]\n\
            boru-kur --install --mode <dual-boot|wipe> --user <ad> [--password-stdin]\n\
+           boru-kur --setup                               Kurulum sihirbazını başlatır\n\
            boru-kur --help                                Bu yardım metnini gösterir\n\
          \n\
          Güvenlik Notu:\n\
@@ -1447,6 +1448,7 @@ fn print_help() {
 }
 
 pub fn run(args: &[String]) -> ExitCode {
+    let mut setup = false;
     let mut check = false;
     let mut dry_run = false;
     let mut do_install = false;
@@ -1468,6 +1470,7 @@ pub fn run(args: &[String]) -> ExitCode {
                 print_help();
                 return ExitCode::SUCCESS;
             }
+            "--setup" => setup = true,
             "--check" => check = true,
             "--dry-run" => dry_run = true,
             "--install" => do_install = true,
@@ -1629,5 +1632,10 @@ pub fn run(args: &[String]) -> ExitCode {
         };
     }
 
-    launch_gui()
+    if setup || std::path::Path::new("/run/archiso/bootmnt").is_dir() {
+        launch_gui()
+    } else {
+        print_help();
+        ExitCode::SUCCESS
+    }
 }

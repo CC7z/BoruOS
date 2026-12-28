@@ -16,7 +16,6 @@ use std::thread;
 use std::time::Duration;
 
 use boru_ui_rs::{build_gtk4_css, send_text_to_borudrop, send_to_borudrop};
-use gtk4::gio;
 use gtk4::glib;
 use gtk4::prelude::*;
 use gtk4::Application;
@@ -149,12 +148,16 @@ fn main() -> ExitCode {
     }
 
     let app = Application::builder()
+        .flags(if initial_image.is_some() { gtk4::gio::ApplicationFlags::NON_UNIQUE } else { gtk4::gio::ApplicationFlags::empty() })
         .application_id("org.boruos.kesit")
-        .flags(gio::ApplicationFlags::NON_UNIQUE)
         .build();
 
     app.connect_activate(move |app| {
-        ui::launch_window(app, initial_image.clone());
+        if let Some(win) = app.active_window() {
+            win.present();
+        } else {
+            ui::launch_window(app, initial_image.clone());
+        }
     });
 
     if app.run_with_args::<&str>(&[]) == glib::ExitCode::SUCCESS {

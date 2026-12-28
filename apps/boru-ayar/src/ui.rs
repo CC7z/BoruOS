@@ -35,13 +35,13 @@ use crate::wayfire::{self, WayfireIni};
 
 const TABS: &[(&str, &str)] = &[
     ("overview", "Genel Bakış"),
-    ("appearance", "Görünüm & Wayfire"),
-    ("display", "Ekran & Monitör"),
-    ("audio", "Ses (PipeWire)"),
-    ("network", "Ağ & Bluetooth"),
-    ("power", "Güç & Termal"),
-    ("input", "Klavye & Fare"),
-    ("security", "Güvenlik & BörüYüz"),
+    ("appearance", "Görünüm"),
+    ("display", "Ekran"),
+    ("audio", "Ses"),
+    ("network", "Ağ ve Bluetooth"),
+    ("power", "Güç ve sıcaklık"),
+    ("input", "Klavye ve fare"),
+    ("security", "Güvenlik ve yüz tanıma"),
     ("storage", "Depolama & Dual-Boot"),
     ("locale", "Tarih, Dil & Kullanıcı"),
     ("system", "Uygulama & Sistem"),
@@ -115,7 +115,8 @@ struct AppCtx {
     ov_air_sw: Switch,
     ov_dnd_sw: Switch,
     ov_pwr_lbl: Label,
-    ov_theme_lbl: Label,
+    ov_themes: [Button; 2],
+    ov_profiles: [Button; 3],
     // Appearance handles
     app_light_btn: Button,
     app_dark_btn: Button,
@@ -328,7 +329,7 @@ fn spawn_bg<T: Send + 'static>(
 
 pub fn build_and_present(app: &Application, start_tab: &str) {
     let theme = ThemeController::install();
-    let shell = BoruWindowShell::new(app, "Ayarlar", "Börü OS Kontrol Merkezi", 1180, 760, true);
+    let shell = BoruWindowShell::new(app, "Kurultay", "", 1180, 760, true);
 
     let settings = Rc::new(RefCell::new(BoruSettings::load()));
     let wayfire_ini = Rc::new(RefCell::new(WayfireIni::load_default()));
@@ -345,11 +346,11 @@ pub fn build_and_present(app: &Application, start_tab: &str) {
     // Translucent Left Sidebar (256px)
     let sidebar = GtkBox::new(Orientation::Vertical, 3);
     sidebar.add_css_class("boru-sidebar");
-    sidebar.set_size_request(256, -1);
+    sidebar.set_size_request(210, -1);
 
     let search_entry = Entry::new();
     search_entry.add_css_class("boru-ayar-sidebar-search");
-    search_entry.set_placeholder_text(Some("Ayar ara... (Türkçe uyumlu)"));
+    search_entry.set_placeholder_text(Some("Ayar ara..."));
     sidebar.append(&search_entry);
 
     let side_scroll = ScrolledWindow::new();
@@ -393,17 +394,6 @@ pub fn build_and_present(app: &Application, start_tab: &str) {
 
     side_scroll.set_child(Some(&side_list));
     sidebar.append(&side_scroll);
-
-    let wf_pill = if wayfire::is_wayfire_active() {
-        make_badge("WAYFIRE IPC", "ok")
-    } else {
-        make_badge("WAYFIRE INI", "info")
-    };
-    wf_pill.set_margin_start(8);
-    wf_pill.set_margin_bottom(6);
-    wf_pill.set_margin_top(6);
-    wf_pill.set_halign(Align::Start);
-    sidebar.append(&wf_pill);
 
     root.append(&sidebar);
     root.append(&sheet);
@@ -450,8 +440,9 @@ pub fn build_and_present(app: &Application, start_tab: &str) {
         ov_bri_lbl: Label::new(Some("%—")),
         ov_air_sw: Switch::new(),
         ov_dnd_sw: Switch::new(),
-        ov_pwr_lbl: make_badge("BALANCED", "info"),
-        ov_theme_lbl: make_badge(&get_active_theme().to_uppercase(), "info"),
+        ov_pwr_lbl: make_badge("Dengeli", "info"),
+        ov_themes: ["Açık","Koyu"].map(|label|make_btn(label,"default")),
+        ov_profiles: ["Tasarruf","Dengeli","Turbo"].map(|label|make_btn(label,"default")),
         app_light_btn: Button::with_label("Kum Beji (Aydınlık)"),
         app_dark_btn: Button::with_label("RAL 7016 (Karanlık)"),
         disp_canvas: DrawingArea::new(),
@@ -473,7 +464,7 @@ pub fn build_and_present(app: &Application, start_tab: &str) {
         net_throughput_lbl: make_muted("RX: 0 B/s • TX: 0 B/s"),
         pwr_info_box: GtkBox::new(Orientation::Vertical, 6),
         pwr_sensor_box: GtkBox::new(Orientation::Vertical, 6),
-        pwr_profile_lbl: make_badge("BALANCED", "info"),
+        pwr_profile_lbl: make_badge("Dengeli", "info"),
         pwr_bat_lim_scale: make_knobless_slider(60.0, 100.0, 1.0, 80.0),
         pwr_bat_lim_lbl: Label::new(Some("%80")),
         inp_bindings_box: GtkBox::new(Orientation::Vertical, 6),
@@ -721,8 +712,7 @@ fn build_overview_tab(ctx: &AppCtx) -> GtkBox {
     let sp = GtkBox::new(Orientation::Horizontal, 0);
     sp.set_hexpand(true);
     hdr.append(&sp);
-    let uname = ffi::uname_info();
-    hdr.append(&make_badge(&format!("{} {}", uname.sysname, uname.release), "info"));
+
     box_.append(&hdr);
 
     // Hero Metric Strip
@@ -773,9 +763,7 @@ fn build_overview_tab(ctx: &AppCtx) -> GtkBox {
     tl.set_hexpand(true);
     tl.set_xalign(0.0);
     t_row.append(&tl);
-    t_row.append(&ctx.ov_theme_lbl);
-    let b_light = make_btn("Kum Beji", "default");
-    let b_dark = make_btn("RAL 7016", "primary");
+    let [b_light, b_dark] = &ctx.ov_themes;
     {
         let c = ctx.clone();
         b_light.connect_clicked(move |_| apply_theme_change(&c, "light"));
@@ -784,18 +772,17 @@ fn build_overview_tab(ctx: &AppCtx) -> GtkBox {
         let c = ctx.clone();
         b_dark.connect_clicked(move |_| apply_theme_change(&c, "dark"));
     }
-    t_row.append(&b_light);
-    t_row.append(&b_dark);
+    t_row.append(b_light);
+    t_row.append(b_dark);
     qin.append(&t_row);
 
     let p_row = GtkBox::new(Orientation::Horizontal, 10);
     p_row.add_css_class("boru-ayar-row");
-    let pl = Label::new(Some("Güç Profili (boru-powerd)"));
+    let pl = Label::new(Some("Güç profili"));
     pl.set_hexpand(true);
     pl.set_xalign(0.0);
     p_row.append(&pl);
-    for (pk, lbl) in [("arm", "ARM"), ("balanced", "Balanced"), ("turbo", "Turbo")] {
-        let pb = make_btn(lbl, "default");
+    for (pk, pb) in ["arm","balanced","turbo"].into_iter().zip(&ctx.ov_profiles) {
         let c = ctx.clone();
         pb.connect_clicked(move |_| {
             match power_ipc::set_power_profile(pk) {
@@ -804,7 +791,7 @@ fn build_overview_tab(ctx: &AppCtx) -> GtkBox {
             }
             refresh_overview_metrics(&c);
         });
-        p_row.append(&pb);
+        p_row.append(pb);
     }
     qin.append(&p_row);
 
@@ -864,7 +851,7 @@ fn build_overview_tab(ctx: &AppCtx) -> GtkBox {
 
     let air_row = GtkBox::new(Orientation::Horizontal, 12);
     air_row.add_css_class("boru-ayar-row");
-    let al = Label::new(Some("Uçak Modu (Doğrudan /dev/rfkill)"));
+    let al = Label::new(Some("Uçak modu"));
     al.set_hexpand(true);
     al.set_xalign(0.0);
     ctx.ov_air_sw.set_valign(Align::Center);
@@ -968,7 +955,7 @@ fn refresh_overview_metrics(ctx: &AppCtx) {
     let pst = power_ipc::get_power_status();
     ctx.ov_pwr_lbl.set_label(&format!(
         "{}{}",
-        pst.profile.to_uppercase(),
+        setting_label(&pst.profile),
         pst.watts.map(|w| format!(" • {w:.1}W")).unwrap_or_default()
     ));
 
@@ -995,7 +982,8 @@ fn refresh_overview_metrics(ctx: &AppCtx) {
 
     ctx.ov_air_sw.set_active(sysfs::is_airplane_mode_active());
     ctx.ov_dnd_sw.set_active(ctx.settings.borrow().dnd_enabled);
-    ctx.ov_theme_lbl.set_label(&get_active_theme().to_uppercase());
+    highlight_choice(&ctx.ov_themes, &["light","dark"], &get_active_theme());
+    highlight_choice(&ctx.ov_profiles, &["arm","balanced","turbo"], &pst.profile);
     ctx.updating.set(false);
 }
 
@@ -1004,7 +992,7 @@ fn apply_theme_change(ctx: &AppCtx, mode: &str) {
     match config::apply_system_theme(mode, &settings) {
         Ok(()) => {
             ctx.theme.apply(mode);
-            ctx.ov_theme_lbl.set_label(&mode.to_uppercase());
+            highlight_choice(&ctx.ov_themes, &["light","dark"], mode);
             let bg = if mode == "dark" { "#2B3033" } else { "#F2E6D8" };
             let _ = wayfire::set_wayfire_option_live("core", "background_color", bg.into());
             if mode == "light" {
@@ -1024,7 +1012,7 @@ fn apply_theme_change(ctx: &AppCtx, mode: &str) {
 
 fn build_appearance_tab(ctx: &AppCtx) -> GtkBox {
     let box_ = GtkBox::new(Orientation::Vertical, 16);
-    box_.append(&make_heading("Görünüm & Wayfire Efektleri"));
+    box_.append(&make_heading("Görünüm Efektleri"));
 
     let (tcard, tin) = make_card("Börü OS Yüzey Teması");
     let sw_row = GtkBox::new(Orientation::Horizontal, 14);
@@ -1245,7 +1233,7 @@ fn build_appearance_tab(ctx: &AppCtx) -> GtkBox {
 fn build_display_tab(ctx: &AppCtx) -> GtkBox {
     let box_ = GtkBox::new(Orientation::Vertical, 16);
     let hdr = GtkBox::new(Orientation::Horizontal, 10);
-    hdr.append(&make_heading("Ekran & Monitör (DRM/EDID + Wayfire IPC)"));
+    hdr.append(&make_heading("Ekran (DRM/EDID + Wayfire IPC)"));
     let sp = GtkBox::new(Orientation::Horizontal, 0);
     sp.set_hexpand(true);
     hdr.append(&sp);
@@ -2201,13 +2189,13 @@ fn refresh_network_async(ctx: &AppCtx) {
 
 fn build_power_tab(ctx: &AppCtx) -> GtkBox {
     let box_ = GtkBox::new(Orientation::Vertical, 16);
-    box_.append(&make_heading("Güç, Batarya & Termal (Kernel sysfs + boru-powerd)"));
+    box_.append(&make_heading("Güç, pil ve sıcaklık"));
 
-    let (pcard, pin) = make_card("boru-powerd Performans Profili");
+    let (pcard, pin) = make_card("Güç profili");
     let prow = GtkBox::new(Orientation::Horizontal, 10);
     for (pk, lbl) in [
-        ("arm", "ARM (7.5W Tasarruf)"),
-        ("balanced", "Balanced (Dengeli)"),
+        ("arm", "Tasarruf (7,5 W)"),
+        ("balanced", "Dengeli"),
         ("turbo", "Turbo (Performans)"),
     ] {
         let b = make_btn(lbl, if pk == "balanced" { "primary" } else { "default" });
@@ -2226,7 +2214,7 @@ fn build_power_tab(ctx: &AppCtx) -> GtkBox {
 
     let (auto_row, auto_sw) = make_switch_row(
         "AC/Batarya Otomatik Profil Geçişi",
-        "Adaptör takılıp çıkarıldığında ARM ve Balanced arasında geçiş yapar.",
+        "Adaptör takılıp çıkarıldığında Tasarruf ve Dengeli arasında geçiş yapar.",
         true,
     );
     {
@@ -2375,7 +2363,7 @@ fn refresh_power(ctx: &AppCtx, sync_limit_slider: bool) {
     let bat = sysfs::read_battery_info();
     let (eta_empty, eta_full) = dbus::upower_battery_eta_mins();
 
-    ctx.pwr_profile_lbl.set_label(&pst.profile.to_uppercase());
+    ctx.pwr_profile_lbl.set_label(setting_label(&pst.profile));
     clear_box(&ctx.pwr_info_box);
     ctx.pwr_info_box.append(&make_kv_row("Servis Durumu", if pst.daemon_running { "boru-powerd aktif" } else { "Doğrudan sysfs modu" }));
     ctx.pwr_info_box.append(&make_kv_row("İşlemci Modeli", if cpu.model_name.is_empty() { "—" } else { &cpu.model_name }));
@@ -2633,10 +2621,10 @@ fn refresh_bindings(ctx: &AppCtx) {
 
 fn build_security_tab(ctx: &AppCtx) -> GtkBox {
     let box_ = GtkBox::new(Orientation::Vertical, 16);
-    box_.append(&make_heading("Güvenlik, Gizlilik & BörüYüz (Saf C11 V4L2)"));
+    box_.append(&make_heading("Güvenlik ve gizlilik"));
 
     // V4L2 Face Preview
-    let (fcard, fin) = make_card("BörüYüz Kamera & RAM İçi Canlı Önizleme");
+    let (fcard, fin) = make_card("Yüz tanıma");
     let crow = GtkBox::new(Orientation::Horizontal, 8);
     ctx.cam_dd.set_hexpand(true);
     let btn_scan = make_btn("Kameraları Tara", "default");
@@ -2664,7 +2652,7 @@ fn build_security_tab(ctx: &AppCtx) -> GtkBox {
 
     let act_row = GtkBox::new(Orientation::Horizontal, 8);
     for (act, lbl, style) in [
-        ("enroll", "Yüz Kaydet (boru-face)", "primary"),
+        ("enroll", "Yüz kaydet", "primary"),
         ("test", "Tanımayı Test Et", "ok"),
         ("clear", "Kayıtlı Yüzü Sil", "danger"),
     ] {
@@ -2673,7 +2661,7 @@ fn build_security_tab(ctx: &AppCtx) -> GtkBox {
         ab.connect_clicked(move |_| {
             let user = std::env::var("USER").unwrap_or_else(|_| "boru".into());
             let dev = selected_cam_path(&c);
-            c.shell.show_toast(&format!("BörüYüz ({act}) başlatılıyor..."), "info");
+            c.shell.show_toast(&format!("{lbl} işlemi başlatılıyor…"), "info");
             let c2 = c.clone();
             spawn_bg(
                 move || {
@@ -2786,11 +2774,6 @@ fn build_security_tab(ctx: &AppCtx) -> GtkBox {
     }
     nin.append(&make_kv_row("ASLR (randomize_va_space)", &sec.aslr_mode.map(|m| m.to_string()).unwrap_or_else(|| "—".into())));
     nin.append(&make_kv_row("nftables Kural Sayısı", &format!("{} satır", sec.nftables_rules.len())));
-    let vault_btn = make_btn("BörüArchive Şifreli Kasa & .borukey Yöneticisi", "default");
-    vault_btn.connect_clicked(|_| {
-        let _ = spawn_detached("boru-archive", &[], None);
-    });
-    nin.append(&vault_btn);
     box_.append(&ncard);
 
     box_
@@ -2821,7 +2804,7 @@ fn refresh_security(ctx: &AppCtx) {
     clear_box(&ctx.face_models_box);
     let models = config::list_face_models();
     if models.is_empty() {
-        ctx.face_models_box.append(&make_muted("Kayıtlı yüz modeli yok (/var/lib/boru-face)."));
+        ctx.face_models_box.append(&make_muted("Henüz bir yüz kaydetmediniz."));
     } else {
         for m in models {
             ctx.face_models_box.append(&make_kv_row(&m.username, &format!("{} örnek • {}", m.samples, m.device)));
@@ -2961,11 +2944,6 @@ fn build_storage_tab(ctx: &AppCtx) -> GtkBox {
 
     let (ucard, uin) = make_card("Dual-Boot Windows (NTFS) & Çıkarılabilir Sürücüler");
     uin.append(&ctx.sto_udisks_box);
-    let enc_b = make_btn("Harici Disk & Kasa Şifreleme (BörüArchive)", "default");
-    enc_b.connect_clicked(|_| {
-        let _ = spawn_detached("boru-archive", &[], None);
-    });
-    uin.append(&enc_b);
     box_.append(&ucard);
 
     box_
@@ -3017,7 +2995,7 @@ fn refresh_storage(ctx: &AppCtx) {
             r.append(&l);
             if let Some(mp) = p.mountpoints.first().cloned() {
                 r.append(&make_badge("BAĞLI", "ok"));
-                let open_b = make_btn("Klasörler'de Aç", "primary");
+                let open_b = make_btn("Dizin’de aç", "primary");
                 open_b.connect_clicked(move |_| {
                     let _ = spawn_detached("boru-files", std::slice::from_ref(&mp), None);
                 });
@@ -3503,4 +3481,26 @@ fn refresh_system(ctx: &AppCtx) {
             c.sys_ota_view.buffer().set_text(&txt);
         },
     );
+}
+
+fn highlight_choice<const N: usize>(buttons: &[Button; N], keys: &[&str; N], current: &str) {
+    for (button, key) in buttons.iter().zip(keys) {
+        if *key == current {
+            button.add_css_class("boru-btn-primary");
+        } else {
+            button.remove_css_class("boru-btn-primary");
+        }
+    }
+}
+
+fn setting_label(value: &str) -> &str {
+    match value {
+        "balanced" => "Dengeli",
+        "arm" | "power-saver" | "powersave" => "Güç tasarrufu",
+        "turbo" | "performance" => "Yüksek performans",
+        "light" => "Açık",
+        "dark" => "Koyu",
+        "auto" | "system" => "Sistem",
+        _ => value,
+    }
 }

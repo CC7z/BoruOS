@@ -188,13 +188,13 @@ button.boru-store-nav-sub:hover {{
 }}
 
 button.boru-store-nav-sub-active {{
-  margin-right: 0px;
-  padding-right: 22px;
+  margin-right: 10px;
+  padding-right: 12px;
   background-color: {sheet_bg};
   color: {text};
   font-weight: 700;
   border: none;
-  border-radius: 9999px 0px 0px 9999px;
+  border-radius: 8px;
 }}
 
 .boru-proton-native,
@@ -1317,21 +1317,12 @@ fn build_and_present(app: &Application, start_tab: &str) {
     // --- Left Translucent Sidebar with Connected Active Tabs ---
     let side = GtkBox::new(Orientation::Vertical, 10);
     side.add_css_class("boru-store-sidebar");
-    side.set_size_request(248, -1);
+    side.set_size_request(216, -1);
+    side.set_hexpand(false);
+    side.add_css_class("boru-sidebar");
     side.set_vexpand(true);
 
-    let brand = GtkBox::new(Orientation::Vertical, 2);
-    brand.set_margin_start(8);
-    brand.set_margin_end(8);
-    let b_title = Label::new(Some("BörüStore"));
-    b_title.add_css_class("boru-heading");
-    b_title.set_xalign(0.0);
-    let b_sub = Label::new(Some("v2.0 Saf Rust • ProtonDB • ArtCraft"));
-    b_sub.add_css_class("boru-caption");
-    b_sub.set_xalign(0.0);
-    brand.append(&b_title);
-    brand.append(&b_sub);
-    side.append(&brand);
+
 
     let nav_inner = GtkBox::new(Orientation::Vertical, 4);
     nav_inner.append(&make_section("Bölümler"));
@@ -1939,7 +1930,7 @@ pub fn run_self_check() -> Result<(), String> {
         let css = build_suite_extra_css(mode);
         if !css.contains("border: none;")
             || !css.contains("border-radius: 16px;")
-            || !css.contains("9999px 0px 0px 9999px")
+            || !css.contains("border-radius: 8px;")
             || css.contains(&forbidden_shadow)
             || css.contains(&forbidden_grad)
         {

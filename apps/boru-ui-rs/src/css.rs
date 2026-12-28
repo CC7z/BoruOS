@@ -96,7 +96,9 @@ button.boru-win-ctrl-close {{
   background-color: transparent;
   background-image: none;
   border: none;
-  padding: 10px 0px 10px 10px;
+  padding: 8px;
+  border-radius: 12px;
+  background-color: alpha({surface}, 0.32);
 }}
 
 .boru-toolbar {{
@@ -271,12 +273,13 @@ button.boru-tab-active {{
   border: none;
 }}
 
-/* Connected Active Sidebar Tab (Oxygen Labs Photo 2 geometry) */
+/* Independent rounded navigation tabs */
 button.boru-nav-item {{
-  min-height: 36px;
-  padding: 6px 14px;
-  margin-right: 10px;
-  background-color: transparent;
+  all: unset;
+  min-height: 29px;
+  padding: 4px 10px;
+  margin: 2px;
+  background-color: alpha({surface}, 0.28);
   background-image: none;
   color: {text};
   border: none;
@@ -291,12 +294,10 @@ button.boru-nav-item:hover {{
 }}
 
 button.boru-nav-item-active {{
-  margin-right: 0px;
-  padding-right: 24px;
-  background-color: {sheet_bg};
+  background-color: alpha({accent}, 0.20);
   color: {text};
   border: none;
-  border-radius: 9999px 0px 0px 9999px;
+  border-radius: 8px;
   font-weight: 700;
 }}
 
@@ -370,7 +371,7 @@ dropdown > button {{
 
 /* Flat Matte Capsule Switch */
 switch {{
-  background-color: {input};
+  background-color: alpha({muted}, 0.28);
   background-image: none;
   border: none;
   border-radius: 9999px;
@@ -381,12 +382,13 @@ switch {{
 }}
 
 switch:checked {{
-  background-color: {ok};
+  background-color: {accent};
   border: none;
 }}
 
+switch:checked slider {{ background-color: {accent_c}; }}
 switch slider {{
-  background-color: {surface};
+  background-color: {muted};
   background-image: none;
   border: none;
   border-radius: 9999px;
@@ -509,8 +511,8 @@ popover > contents {{
   border-radius: 10px;
   background-color: {input};
   color: {muted};
-  font-family: "{mono}", monospace;
-  font-size: 10px;
+  font-family: "{sans}", sans-serif;
+  font-size: 12px;
   font-weight: 700;
 }}
 
@@ -1578,6 +1580,31 @@ button.boru-ayar-search-hit {{
 button.boru-ayar-search-hit:hover {{
   background-color: {hover};
 }}
+window.boru-window button:not(.boru-win-ctrl), .boru-segmented, .boru-files-tab-chip,
+.boru-files-tab-chip-active, .boru-files-breadcrumb, entry, dropdown {{
+  border-radius: 8px;
+}}
+.boru-sidebar list, .boru-sidebar row, .dizin list, .dizin flowbox {{
+  background-color: transparent;
+}}
+.dizin {{ background-color: {canvas}; }}
+.dizin .boru-files-subbar {{ padding: 6px 10px; }}
+.dizin .boru-files-subbar button, .boru-titlebar .boru-files-breadcrumb button {{
+  min-height: 24px;
+  min-width: 22px;
+  padding: 3px 6px;
+}}
+.dizin .boru-files-subbar entry {{ min-height: 26px; padding: 2px 8px; }}
+.boru-titlebar .boru-files-breadcrumb {{ padding: 1px 4px; }}
+window.otag.background {{ background-color: alpha({canvas}, 0.94); border-radius: 0; }}
+window.otag flowboxchild, .goru-grid flowboxchild {{ background: transparent; padding: 2px; }}
+window.otag button.tile {{ all: unset; background-color: transparent; border: none; padding: 16px 8px; font-weight: 600; }}
+window.otag button.tile:hover, window.otag button.tile:focus-visible {{ background: alpha({accent}, 0.16); }}
+.otag .controls {{ padding: 10px; background: alpha({surface}, 0.78); border-radius: 16px; }}
+window.kesit-overlay.background {{ background: rgba(15,23,32,0.24); border-radius: 0; }}
+.kesit-controls, .kesit-tools {{ padding: 8px; border-radius: 14px; background: {surface}; }}
+.kesit-tools button, .kesit-controls button {{ padding: 4px 9px; min-height: 28px; }}
+button.photo {{ padding: 0; border-radius: 8px; }}
 "#,
         name = p.name,
         shell_bg = shell_bg,

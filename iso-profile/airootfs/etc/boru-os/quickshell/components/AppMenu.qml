@@ -76,12 +76,13 @@ PopupWindow {
 
                 Repeater {
                     model: [
+                        { id: "otag", label: "Otağ", hint: "Super+A" },
                         { id: "fast", label: "BörüFastTerminal", hint: "Super+Space" },
                         { id: "drop", label: "BörüDrop Pano Rafı", hint: "Super+V" },
                         { id: "web", label: "BörüWeb (Gecko)", hint: "Super+B" },
                         { id: "term", label: "Terminal (Foot)", hint: "Super+Enter" },
                         { id: "group", label: "Sekme Grubu Aç/Kapat", hint: "Super+G" },
-                        { id: "shot", label: "Ekran Alanı Kesiti", hint: "Print" },
+                        { id: "shot", label: "Kesit", hint: "Print" },
                         { id: "theme", label: `Tema: ${Theme.themeName}`, hint: "Super+Shift+T" }
                     ]
 
@@ -129,7 +130,9 @@ PopupWindow {
                             cursorShape: Qt.PointingHandCursor
                             onClicked: {
                                 root.visible = false;
-                                if (modelData.id === "fast") {
+                                if (modelData.id === "otag") {
+                                    WayfireBridge.launchDetached(["boru-apps"]);
+                                } else if (modelData.id === "fast") {
                                     ShellControl.openFastTerminal("", "");
                                 } else if (modelData.id === "drop") {
                                     ShellControl.openDrop("");
@@ -140,7 +143,7 @@ PopupWindow {
                                 } else if (modelData.id === "group") {
                                     WayfireBridge.toggleGroup();
                                 } else if (modelData.id === "shot") {
-                                    WayfireBridge.launchDetached(["boru-shot", "area"]);
+                                    WayfireBridge.launchDetached(["boru-kesit"]);
                                 } else if (modelData.id === "theme") {
                                     Theme.toggle();
                                 }

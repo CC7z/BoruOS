@@ -275,3 +275,96 @@ fn iso_launchers_resolve_against_the_staged_binary_layout() {
     }
     assert!(checked >= 27, "only {checked} desktop actions checked");
 }
+
+#[test]
+fn shell_routes_overlays_and_keeps_services_out_of_the_app_grid() {
+    let shortcuts = read_text(&wayfire_dir().join("wayfire.ini"));
+    for binding in [
+        "binding_otag = <super> KEY_A",
+        "command_otag = boru-apps",
+        "binding_kesit = KEY_PRINT",
+        "command_kesit = boru-kesit",
+    ] {
+        assert!(shortcuts.lines().any(|l| l == binding), "{binding}");
+    }
+    for (id, name) in [
+        ("files", "Dizin"),
+        ("ayar", "Kurultay"),
+        ("apps", "Otağ"),
+        ("kurtgozu", "Görü"),
+    ] {
+        let entry = read_text(&boru_audit::apps_desktop_dir().join(format!("boru-{id}.desktop")));
+        assert!(entry.lines().any(|l| l == format!("Name={name}")));
+    }
+    for id in ["archive", "apps", "kesit", "kur"] {
+        let entry = read_text(&boru_audit::apps_desktop_dir().join(format!("boru-{id}.desktop")));
+        assert!(entry.lines().any(|l| l == "NoDisplay=true"));
+    }
+}
+
+#[test]
+fn archive_actions_round_trip_and_refuse_conflicting_destinations() {
+    let dir = TempMulticallDir::new("archive-actions");
+    let source = dir.path().join("photo 1.txt");
+    let packed = dir.path().join("photo 1.txt.zip");
+    fs::write(&source, "original").unwrap();
+    let run = |op: &str, p: &std::path::Path| {
+        Command::new(boru_audit::require_rust_binary("boru-archive"))
+            .env_remove("DISPLAY")
+            .env_remove("WAYLAND_DISPLAY")
+            .arg(op)
+            .arg(p)
+            .output()
+            .unwrap()
+    };
+    let result = run("--pack", &source);
+    assert!(result.status.success(), "{result:?}");
+    fs::write(&source, "changed").unwrap();
+    assert!(!run("--pack", &source).status.success());
+    let result = run("--unpack", &packed);
+    assert!(result.status.success(), "{result:?}");
+    let target = dir.path().join("photo 1.txt (çıkarılan)/photo 1.txt");
+    assert_eq!(fs::read_to_string(&target).unwrap(), "original");
+    assert!(!run("--unpack", &packed).status.success());
+    assert_eq!(fs::read_to_string(&source).unwrap(), "changed");
+}
+
+#[test]
+fn mykey_refuses_redirection_before_creating_a_secret() {
+    let dir = TempMulticallDir::new("private-key");
+    let result = Command::new(dir.link_applet("boru", "boru-core"))
+        .env("XDG_CONFIG_HOME", dir.path())
+        .arg("mykey")
+        .output()
+        .unwrap();
+    assert!(!result.status.success());
+    assert!(result.stdout.is_empty());
+    assert!(!dir.path().join("boru-os/boru.key").exists());
+}
+
+#[test]
+fn hidden_native_app_is_filtered_even_with_a_warm_search_cache() {
+    let dir = TempMulticallDir::new("otag-search");
+    let root = dir.path();
+    let mut cmd = Command::new(dir.link_applet("boru-launcher-index", "boru-core"));
+    cmd.env("BORU_APPS_DIRS", root)
+        .env("HOME", root)
+        .env("XDG_CONFIG_HOME", root)
+        .env("XDG_CACHE_HOME", root)
+        .args(["query", "UniqueViewer"]);
+    fs::write(
+        root.join("test.desktop"),
+        "[Desktop Entry]\nType=Application\nName=UniqueViewer\nExec=/bin/true\n",
+    )
+    .unwrap();
+    fs::create_dir_all(root.join("boru-os")).unwrap();
+    let count = |c: &mut Command| {
+        serde_json::from_str::<Value>(&preview(c)).unwrap()["apps"]
+            .as_array()
+            .unwrap()
+            .len()
+    };
+    assert_eq!(count(&mut cmd), 1);
+    fs::write(root.join("boru-os/otag.json"), r#"{"ids":["native:test"]}"#).unwrap();
+    assert_eq!(count(&mut cmd), 0);
+}

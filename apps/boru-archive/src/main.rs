@@ -1,11 +1,4 @@
-//! boru-archive - Börü OS v2.0 Arşiv Yöneticisi & BörüOS Özel Şifreleme Paketi (Rust + GTK4).
-
-mod archive_engine;
-mod config;
-mod crypto;
-mod disk_vault;
-mod tree;
-mod ui;
+//! On-demand archive operations for Dizin and the terminal.
 
 use std::env;
 use std::fs;
@@ -14,32 +7,26 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::atomic::AtomicBool;
 
-use boru_ui_rs::build_gtk4_css;
-use gtk4::gio;
-use gtk4::glib;
-use gtk4::prelude::*;
-use gtk4::Application;
-
-use crate::archive_engine::{
+use boru_archive::archive_engine::{
     add_to_archive, check_zip_bomb, create_archive, delete_from_archive, extract_archive,
     inspect_archive, read_gzip_uncompressed_size, read_zstd_content_size, test_archive_integrity,
     validate_entry_path,
 };
-use crate::config::{load_config_from, save_config_to, ArchiveConfig};
-use crate::crypto::{
+use boru_archive::config::{load_config_from, save_config_to, ArchiveConfig};
+use boru_archive::crypto::{
     decrypt_to_dir, encrypt_path_with_kdf, ensure_device_key,
     ensure_device_key_at, evaluate_password_strength, inspect_boruenc_header,
     parse_device_key_text, secure_wipe_path, verify_boruenc_integrity, BoruKeyMode, KdfParams,
 };
-use crate::disk_vault::{is_protected_device, parse_lsblk_json};
-use crate::tree::{turkish_contains, ArchiveEntry, ArchiveTree};
+use boru_archive::disk_vault::{is_protected_device, parse_lsblk_json};
+use boru_archive::tree::{turkish_contains, ArchiveEntry, ArchiveTree};
 
 fn print_help() {
     println!(
-        "boru-archive - Börü OS v2.0 Arşiv Yöneticisi & Şifreleme (Rust + GTK4)\n\
-         Özellikler: Klasör Ağacı • Sınırsız Liste • Açmadan Boyut • .boruenc • LUKS2\n\n\
+        "boru-archive - Börü OS v2.0 Arşiv işlemleri\n\
+         Dizin sağ tık menüsünden de kullanılabilir.\n\n\
          Kullanım:\n  \
-           boru-archive [DOSYA]\n  \
+           boru-archive [--pack | --unpack] DOSYA\n  \
            boru-archive --list <arşiv>\n  \
            boru-archive --extract <arşiv> --to <dizin>\n  \
            boru-archive --compress <kaynaklar...> --out <arşiv> [--level 1-9]\n  \
@@ -72,29 +59,39 @@ fn main() -> ExitCode {
         return code;
     }
 
-    let initial_file = args
-        .first()
-        .filter(|a| !a.starts_with('-'))
-        .map(PathBuf::from);
-
-    if gtk4::init().is_err() {
-        eprintln!("[boru-archive] Hata: GTK4 başlatılamadı.");
-        return ExitCode::from(1);
+    let (path, pack) = match args.as_slice() {
+        [] => { print_help(); return ExitCode::SUCCESS; }
+        [path] if !path.starts_with('-') => (path, false),
+        [op, path] if op == "--pack" || op == "--unpack" => (path, op == "--pack"),
+        _ => { print_help(); return ExitCode::from(2); }
+    };
+    match adjacent(Path::new(path), pack) {
+        Ok(path) => { println!("{}", path.display()); ExitCode::SUCCESS }
+        Err(e) => { eprintln!("{e}"); ExitCode::FAILURE }
     }
+}
 
-    let app = Application::builder()
-        .application_id("org.boruos.archive")
-        .flags(gio::ApplicationFlags::NON_UNIQUE)
-        .build();
-
-    app.connect_activate(move |app| {
-        ui::launch_window(app, initial_file.clone());
-    });
-
-    if app.run_with_args::<&str>(&[]) == glib::ExitCode::SUCCESS {
-        ExitCode::SUCCESS
+// A context action never merges with an existing folder or overwrites a previous ZIP.
+fn adjacent(path: &Path, pack: bool) -> Result<PathBuf, String> {
+    let cancel = AtomicBool::new(false);
+    let parent = path.parent().ok_or("Üst dizin yok")?;
+    if pack {
+        let mut name = path.file_name().ok_or("Geçersiz dosya adı")?.to_owned();
+        name.push(".zip");
+        let out = parent.join(name);
+        let tmp = parent.join(format!(".boru-{}.zip", rand::random::<u64>()));
+        fs::File::create_new(&tmp).map_err(|e| e.to_string())?;
+        let result = create_archive(&[path.to_owned()], &tmp, 6, None, &cancel, &|_, _| {})
+            .and_then(|_| fs::hard_link(&tmp, &out).map_err(|e| format!("ZIP oluşturulamadı: {e}")));
+        let _ = fs::remove_file(tmp);
+        result.map(|_| out)
     } else {
-        ExitCode::from(1)
+        let stem = boru_archive::archive_engine::strip_archive_stem(path);
+        let out = parent.join(format!("{stem} (çıkarılan)"));
+        fs::create_dir(&out).map_err(|e| format!("Yeni klasör oluşturulamadı: {e}"))?;
+        let result = extract_archive(path, &out, false, None, None, &cancel, &|_, _| {});
+        if result.is_err() { let _ = fs::remove_dir(&out); }
+        result
     }
 }
 
@@ -204,10 +201,10 @@ fn try_cli_mode(args: &[String]) -> Option<ExitCode> {
             None
         };
         return Some(
-            match crate::crypto::encrypt_path(
+            match boru_archive::crypto::encrypt_path(
                 Path::new(&src),
                 Path::new(&out),
-                &crate::crypto::EncryptConfig {
+                &boru_archive::crypto::EncryptConfig {
                     passphrase: &pw,
                     key_mode: km,
                     device_key: dk.as_ref(),
@@ -252,7 +249,7 @@ fn try_cli_mode(args: &[String]) -> Option<ExitCode> {
     if let Some(path) = find_flag_value(args, "--verify") {
         let pw = find_flag_value(args, "--password");
         let p = Path::new(&path);
-        return Some(if crate::archive_engine::ArchiveFormat::detect(p) == crate::archive_engine::ArchiveFormat::BoruEnc {
+        return Some(if boru_archive::archive_engine::ArchiveFormat::detect(p) == boru_archive::archive_engine::ArchiveFormat::BoruEnc {
             let dk = ensure_device_key().ok();
             match verify_boruenc_integrity(p, pw.as_deref().unwrap_or(""), dk.as_ref(), &cancel, &|_, _| {}) {
                 Ok(m) => {
@@ -512,21 +509,6 @@ fn run_self_check() -> Result<(), String> {
             return Err("ArchiveConfig round-trip başarısız".into());
         }
 
-        // 9. Börü OS v2.0 CSS check
-        for mode in ["light", "dark"] {
-            let css = build_gtk4_css(mode);
-            for tok in [
-                ".boru-arc-tree",
-                ".boru-arc-listview",
-                ".boru-arc-warn-banner",
-                ".boru-arc-strength-track",
-            ] {
-                if !css.contains(tok) {
-                    return Err(format!("Eksik CSS belirteci ({mode}): {tok}"));
-                }
-            }
-        }
-
         Ok(())
     })();
 
@@ -547,7 +529,7 @@ mod tests {
 
     #[test]
     fn test_luks2_key_derivation_uniqueness() {
-        use crate::crypto::derive_luks2_key_material;
+        use boru_archive::crypto::derive_luks2_key_material;
         let dk1 = [0x11u8; 32];
         let dk2 = [0x22u8; 32];
         let k_a = derive_luks2_key_material("pw", BoruKeyMode::Universal, None, "uuid-1").unwrap();

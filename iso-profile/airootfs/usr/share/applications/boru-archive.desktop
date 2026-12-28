@@ -1,5 +1,6 @@
 [Desktop Entry]
-Name=Arşiv Yöneticisi
+Name=Arşiv işlemleri
+NoDisplay=true
 Comment=Börü OS v2.0 Arşiv Yöneticisi (.zip, .7z, .tar.zst, .rar, .iso, .boruenc ve LUKS2)
 Exec=/usr/local/bin/boru-archive %f
 Icon=boru-archive

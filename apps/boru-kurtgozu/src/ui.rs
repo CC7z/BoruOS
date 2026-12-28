@@ -1,4 +1,4 @@
-//! KurtGözü GTK4 v2.0 UI — translucent sidebar with connected active tab, floating 20px sheet,
+//! Görü GTK4 v2.0 UI — translucent sidebar with connected active tab, floating 20px sheet,
 //! interactive pan/zoom image stage, Apple Live Photo inline player, custom knobless-bar video OSD,
 //! collapsible thumbnail filmstrip, EXIF/HDR inspector drawer, and single/batch converter.
 
@@ -145,6 +145,14 @@ struct UiRefs {
     state: Rc<RefCell<AppState>>,
     sidebar: GtkBox,
     main_stack: Stack,
+    albums: Rc<RefCell<crate::gallery::Albums>>,
+    album_gen: Rc<Cell<u64>>,
+    album_list: GtkBox,
+    gallery_grid: gtk4::FlowBox,
+    album_title: Label,
+    more: Button,
+    gallery_scroll: ScrolledWindow,
+    gallery_items: Rc<RefCell<Vec<MediaItem>>>,
 
     // Sidebar nav buttons & count labels
     nav_all: Button,
@@ -306,35 +314,110 @@ impl UiRefs {
         self.load_current();
     }
 
-    fn set_filter(&self, filter: SidebarFilter) {
-        let keep_path = self.current_item().map(|i| i.path);
-        {
-            let mut st = self.state.borrow_mut();
-            st.active_filter = filter;
-            st.in_converter = false;
-            st.filtered_indices = st
-                .all_items
-                .iter()
-                .enumerate()
-                .filter(|(_, it)| filter.matches(it))
-                .map(|(i, _)| i)
-                .collect();
-            st.current_filtered_pos = if st.filtered_indices.is_empty() {
-                None
-            } else if let Some(kp) = keep_path {
-                st.filtered_indices
-                    .iter()
-                    .position(|&idx| st.all_items[idx].path == kp)
-                    .or(Some(0))
-            } else {
-                Some(0)
-            };
+    fn scan_albums(&self, show:bool) {
+        let ui=self.clone();
+        let generation=self.album_gen.get().wrapping_add(1);
+        self.album_gen.set(generation);
+        if show {
+            self.main_stack.set_visible_child_name("gallery");
+            self.album_title.set_label("Albümler taranıyor…");
         }
-        self.update_nav_active();
-        self.rebuild_filmstrip();
-        self.load_current();
+        glib::spawn_future_local(async move {
+            let Ok(albums)=gio::spawn_blocking(||crate::gallery::scan(&home_dir())).await else {return};
+            if ui.album_gen.get()!=generation{return;}
+            while let Some(child)=ui.album_list.first_child(){ui.album_list.remove(&child);}
+            for (folder,items) in &albums {
+                let label=folder.strip_prefix(home_dir()).unwrap_or(folder).to_string_lossy();
+                let b=Button::with_label(&format!("{}  ·  {}",if label.is_empty(){"Ev"}else{&label},items.len()));
+                b.add_css_class("boru-nav-item");
+                if let Some(l)=b.child().and_then(|w|w.downcast::<Label>().ok()){
+                    l.set_ellipsize(EllipsizeMode::Start);
+                    l.set_xalign(0.0);
+                }
+                b.set_tooltip_text(Some(&folder.to_string_lossy()));
+                let u=ui.clone();
+                let path=folder.clone();
+                b.connect_clicked(move |_|u.browse(Some(&path),SidebarFilter::All));
+                ui.album_list.append(&b);
+            }
+            ui.albums.replace(albums);
+            if show && ui.main_stack.visible_child_name().as_deref()==Some("gallery"){ui.browse(None,SidebarFilter::All);}
+        });
     }
 
+    fn browse(&self,folder:Option<&Path>,filter:SidebarFilter) {
+        self.stop_streams();
+        let albums=self.albums.borrow();
+        let mut items:Vec<_>=albums.iter().filter(|(p,_)|folder.is_none_or(|f|f==p.as_path()))
+            .flat_map(|(_,v)|v.iter()).filter(|item|filter.matches(item)).cloned().collect();
+        items.reverse();
+        let name=folder.and_then(|p|p.file_name()).and_then(|s|s.to_str()).unwrap_or("Tüm albümler");
+        self.album_title.set_label(&format!("{name}  ·  {}",items.len()));
+        self.gallery_items.replace(items);
+        while let Some(child)=self.gallery_grid.first_child(){self.gallery_grid.remove(&child);}
+        self.gallery_scroll.vadjustment().set_value(0.0);
+        self.state.borrow_mut().in_converter=false;
+        self.state.borrow_mut().active_filter=filter;
+        self.update_nav_active();
+        self.main_stack.set_visible_child_name("gallery");
+        let all=albums.values().flatten();
+        self.cnt_all.set_label(&all.clone().count().to_string());
+        self.cnt_photos.set_label(&all.clone().filter(|i|i.kind.is_photo()).count().to_string());
+        self.cnt_videos.set_label(&all.clone().filter(|i|i.kind.is_video()).count().to_string());
+        self.cnt_apple.set_label(&all.filter(|i|SidebarFilter::AppleAndRaw.matches(i)).count().to_string());
+        self.append_photos(0);
+    }
+
+    fn append_photos(&self,start:usize){
+        let items=self.gallery_items.borrow();
+        let mut jobs=Vec::new();
+        for item in items.iter().skip(start).take(60){
+            let pic=Picture::new();
+            pic.set_content_fit(ContentFit::Cover);
+            pic.set_size_request(144,128);
+            let button=Button::new();
+            button.add_css_class("photo");
+            button.set_tooltip_text(Some(&item.path.to_string_lossy()));
+            button.set_child(Some(&pic));
+            let ui=self.clone();
+            let path=item.path.clone();
+            button.connect_clicked(move |_|ui.open_target(&path));
+            self.gallery_grid.insert(&button,-1);
+            jobs.push((item.clone(),pic.downgrade()));
+        }
+        self.more.set_visible(items.len()>start+jobs.len());
+        glib::spawn_future_local(async move {
+            for (item,pic) in jobs {
+                if pic.upgrade().is_none(){break}
+                if let Ok(Some(path))=gio::spawn_blocking(move ||generate_thumbnail(&item)).await{
+                    if let Some(p)=pic.upgrade(){p.set_filename(Some(path));}
+                }
+            }
+        });
+    }
+
+    fn transfer_current(&self,moving:bool){
+        let Some(item)=self.current_item() else{return};
+        let dlg=FileDialog::builder().title(if moving{"Taşınacak albüm"}else{"Kopyalanacak albüm"}).build();
+        let ui=self.clone();
+        dlg.select_folder(Some(&self.shell.window),gio::Cancellable::NONE,move|result|{
+            let Some(dir)=result.ok().and_then(|f|f.path()) else{return};
+            let source=item.path.clone();
+            glib::spawn_future_local(async move {
+                match gio::spawn_blocking(move||crate::gallery::transfer(&item,&dir,moving)).await {
+                    Ok(Ok(()))=>{
+                        if moving && ui.current_item().is_some_and(|i|i.path==source){
+                            if let Some(folder)=source.parent(){ui.open_target(folder);}
+                        }
+                        ui.scan_albums(false);
+                        ui.shell.show_toast(if moving{"Taşındı"}else{"Kopyalandı"},"ok");
+                    },
+                    Ok(Err(e))=>ui.shell.show_toast(&e,"warn"),
+                    Err(_)=>ui.shell.show_toast("Dosya aktarılamadı","warn"),
+                }
+            });
+        });
+    }
     fn navigate_delta(&self, delta: isize) {
         let next_pos = {
             let st = self.state.borrow();
@@ -365,7 +448,7 @@ impl UiRefs {
             self.btn_mpv.set_sensitive(false);
             self.btn_drop.set_sensitive(false);
             let folder_name = self.state.borrow().folder.display().to_string();
-            self.shell.set_header_title("KurtGözü", &folder_name);
+            self.shell.set_header_title("Görü", &folder_name);
             self.stage_stack.set_visible_child_name("empty");
             self.render_inspector(None);
             return;
@@ -393,7 +476,7 @@ impl UiRefs {
 
         self.lbl_index.set_label(&format!("{pos_1} / {total}"));
         self.lbl_filename.set_label(&item.name);
-        self.shell.set_header_title("KurtGözü", &item.name);
+        self.shell.set_header_title("Görü", &item.name);
         self.btn_mpv.set_sensitive(true);
         self.btn_drop.set_sensitive(true);
         self.dirty_tools_box.set_visible(false);
@@ -1367,7 +1450,7 @@ fn make_nav_item(title: &str) -> (Button, Label) {
 }
 
 pub fn build_and_present(app: &Application, initial_path: Option<PathBuf>) {
-    let shell = BoruWindowShell::new(app, "KurtGözü", "", 1280, 820, true);
+    let shell = BoruWindowShell::new(app, "Görü", "", 1280, 820, true);
     let (tx, rx) = mpsc::channel::<BgMsg>();
     let caps = codec_capabilities();
 
@@ -1424,15 +1507,8 @@ pub fn build_and_present(app: &Application, initial_path: Option<PathBuf>) {
     // ---- Sidebar ----
     let sidebar = GtkBox::new(Orientation::Vertical, 6);
     sidebar.add_css_class("boru-sidebar");
-    sidebar.set_size_request(232, -1);
-
-    let brand = Label::new(Some("KurtGözü"));
-    brand.add_css_class("boru-heading");
-    brand.set_xalign(0.0);
-    brand.set_margin_start(12);
-    brand.set_margin_top(4);
-    brand.set_margin_bottom(6);
-    sidebar.append(&brand);
+    sidebar.set_size_request(192, -1);
+    sidebar.set_hexpand(false);
 
     let lib_lbl = Label::new(Some("GALERİ"));
     lib_lbl.add_css_class("boru-section-label");
@@ -1448,46 +1524,34 @@ pub fn build_and_present(app: &Application, initial_path: Option<PathBuf>) {
         sidebar.append(b);
     }
 
-    let qf_lbl = Label::new(Some("HIZLI KLASÖRLER"));
-    qf_lbl.add_css_class("boru-section-label");
-    qf_lbl.set_xalign(0.0);
-    qf_lbl.set_margin_top(14);
-    sidebar.append(&qf_lbl);
+    let albums_head = GtkBox::new(Orientation::Horizontal, 6);
+    let title = Label::new(Some("ALBÜMLER"));
+    title.add_css_class("boru-section-label");
+    title.set_hexpand(true);
+    title.set_xalign(0.0);
+    let refresh = Button::from_icon_name("view-refresh-symbolic");
+    refresh.set_tooltip_text(Some("Albümleri tara"));
+    albums_head.append(&title);
+    albums_head.append(&refresh);
+    sidebar.append(&albums_head);
+    let album_list = GtkBox::new(Orientation::Vertical, 3);
+    let scroll = ScrolledWindow::new();
+    scroll.set_policy(PolicyType::Never, PolicyType::Automatic);
+    scroll.set_vexpand(true);
+    scroll.set_child(Some(&album_list));
+    sidebar.append(&scroll);
 
-    let home = home_dir();
-    let quick_folders = [
-        ("Resimler", home.join("Pictures")),
-        ("Videolar", home.join("Videos")),
-        ("Ekran Görüntüleri", home.join("Pictures").join("Screenshots")),
-        ("BörüGölge", home.join("Videos").join("BoruGolge")),
-        ("İndirilenler", home.join("Downloads")),
-        ("BörüDrop", home.join("BoruDrop")),
-    ];
-    let mut qf_buttons: Vec<(Button, PathBuf)> = Vec::new();
-    for (title, path) in quick_folders {
-        let btn = Button::with_label(title);
-        btn.add_css_class("boru-nav-item");
-        if let Some(lbl) = btn.child().and_then(|c| c.downcast::<Label>().ok()) {
-            lbl.set_xalign(0.0);
-        }
-        sidebar.append(&btn);
-        qf_buttons.push((btn, path));
-    }
-
-    let btn_open_file = Button::with_label("Dosya / Klasör Aç…");
+    let btn_open_file = Button::with_label("Dosya aç…");
     btn_open_file.add_css_class("boru-btn-primary");
     btn_open_file.set_margin_top(8);
     btn_open_file.set_margin_end(12);
     sidebar.append(&btn_open_file);
 
-    let sb_spacer = GtkBox::new(Orientation::Vertical, 0);
-    sb_spacer.set_vexpand(true);
-    sidebar.append(&sb_spacer);
-
     let codec_lbl = Label::new(Some("KODEK DURUMU"));
     codec_lbl.add_css_class("boru-section-label");
     codec_lbl.set_xalign(0.0);
-    sidebar.append(&codec_lbl);
+    let codecs = GtkBox::new(Orientation::Vertical, 6);
+    codecs.append(&codec_lbl);
 
     let codec_grid = gtk4::FlowBox::new();
     codec_grid.set_selection_mode(SelectionMode::None);
@@ -1506,7 +1570,7 @@ pub fn build_and_present(app: &Application, initial_path: Option<PathBuf>) {
         let b = make_badge(name, if ok { "boru-badge-ok" } else { "boru-badge-warn" });
         codec_grid.insert(&b, -1);
     }
-    sidebar.append(&codec_grid);
+    codecs.append(&codec_grid);
     root.append(&sidebar);
 
     // ---- Floating 20px Sheet ----
@@ -1539,7 +1603,7 @@ pub fn build_and_present(app: &Application, initial_path: Option<PathBuf>) {
     lbl_index.add_css_class("boru-mono");
     lbl_index.add_css_class("boru-muted");
 
-    let lbl_filename = Label::new(Some("KurtGözü"));
+    let lbl_filename = Label::new(Some("Görü"));
     lbl_filename.add_css_class("boru-heading");
     lbl_filename.set_ellipsize(EllipsizeMode::Middle);
     lbl_filename.set_hexpand(true);
@@ -1578,15 +1642,24 @@ pub fn build_and_present(app: &Application, initial_path: Option<PathBuf>) {
         badges_box.upcast_ref(),
         btn_live.upcast_ref(),
         btn_raw_mode.upcast_ref(),
-        btn_to_conv.upcast_ref(),
-        btn_drop.upcast_ref(),
-        btn_mpv.upcast_ref(),
-        btn_filmstrip_toggle.upcast_ref(),
         btn_info_toggle.upcast_ref(),
         btn_fullscreen.upcast_ref(),
     ] {
         topbar.append(w);
     }
+    let menu = gtk4::MenuButton::new();
+    menu.set_icon_name("view-more-symbolic");
+    let actions = GtkBox::new(Orientation::Vertical, 4);
+    let copy = Button::with_label("Albüme kopyala…");
+    let move_file = Button::with_label("Albüme taşı…");
+    for b in [&copy,&move_file,&btn_to_conv,&btn_drop,&btn_mpv,&btn_filmstrip_toggle] {
+        actions.append(b);
+    }
+    actions.append(&codecs);
+    let pop = gtk4::Popover::new();
+    pop.set_child(Some(&actions));
+    menu.set_popover(Some(&pop));
+    topbar.append(&menu);
     viewer_page.append(&topbar);
 
     // Secondary compact photo tools bar (transforms + 12px knobless zoom slider)
@@ -1787,7 +1860,7 @@ pub fn build_and_present(app: &Application, initial_path: Option<PathBuf>) {
     empty_box.add_css_class("boru-empty-state");
     empty_box.set_halign(Align::Center);
     empty_box.set_valign(Align::Center);
-    let empty_title = Label::new(Some("KurtGözü hazır"));
+    let empty_title = Label::new(Some("Görü hazır"));
     empty_title.add_css_class("boru-display");
     let empty_sub = Label::new(Some(
         "Bir fotoğraf, Apple HEIC / ProRAW / Live Photo veya video sürükleyip bırakın.",
@@ -1850,6 +1923,31 @@ pub fn build_and_present(app: &Application, initial_path: Option<PathBuf>) {
     filmstrip_revealer.set_child(Some(&filmstrip_scroll));
     viewer_page.append(&filmstrip_revealer);
 
+    let gallery = GtkBox::new(Orientation::Vertical, 10);
+    gallery.set_margin_start(18);
+    gallery.set_margin_end(18);
+    gallery.set_margin_top(18);
+    let album_title = Label::new(None);
+    album_title.add_css_class("boru-heading");
+    album_title.set_xalign(0.0);
+    gallery.append(&album_title);
+    let gallery_grid = gtk4::FlowBox::new();
+    gallery_grid.add_css_class("goru-grid");
+    gallery_grid.set_homogeneous(true);
+    gallery_grid.set_selection_mode(SelectionMode::None);
+    gallery_grid.set_valign(Align::Start);
+    gallery_grid.set_row_spacing(6);
+    gallery_grid.set_column_spacing(6);
+    let gallery_scroll = ScrolledWindow::new();
+    gallery_scroll.set_vexpand(true);
+    gallery_scroll.set_policy(PolicyType::Never, PolicyType::Automatic);
+    let page = GtkBox::new(Orientation::Vertical, 10);
+    page.append(&gallery_grid);
+    let more = Button::with_label("Daha fazla göster");
+    page.append(&more);
+    gallery_scroll.set_child(Some(&page));
+    gallery.append(&gallery_scroll);
+    main_stack.add_named(&gallery,Some("gallery"));
     main_stack.add_named(&viewer_page, Some("viewer"));
 
     // ==== Converter Page ====
@@ -2039,6 +2137,10 @@ pub fn build_and_present(app: &Application, initial_path: Option<PathBuf>) {
         state,
         sidebar,
         main_stack,
+        albums: Default::default(),
+        album_gen: Default::default(),
+        album_list, gallery_grid, album_title, more, gallery_scroll,
+        gallery_items: Default::default(),
         nav_all,
         nav_photos,
         nav_videos,
@@ -2151,29 +2253,37 @@ pub fn build_and_present(app: &Application, initial_path: Option<PathBuf>) {
     // ---- Signal Wiring ----
     {
         let u = ui.clone();
-        ui.nav_all.connect_clicked(move |_| u.set_filter(SidebarFilter::All));
+        ui.nav_all.connect_clicked(move |_| u.browse(None, SidebarFilter::All));
     }
     {
         let u = ui.clone();
-        ui.nav_photos.connect_clicked(move |_| u.set_filter(SidebarFilter::Photos));
+        ui.nav_photos.connect_clicked(move |_| u.browse(None, SidebarFilter::Photos));
     }
     {
         let u = ui.clone();
-        ui.nav_videos.connect_clicked(move |_| u.set_filter(SidebarFilter::Videos));
+        ui.nav_videos.connect_clicked(move |_| u.browse(None, SidebarFilter::Videos));
     }
     {
         let u = ui.clone();
-        ui.nav_apple.connect_clicked(move |_| u.set_filter(SidebarFilter::AppleAndRaw));
+        ui.nav_apple.connect_clicked(move |_| u.browse(None, SidebarFilter::AppleAndRaw));
     }
     {
         let u = ui.clone();
         ui.nav_conv.connect_clicked(move |_| u.open_converter_view());
     }
-    for (b, path) in qf_buttons {
+    let u = ui.clone();
+    refresh.connect_clicked(move |_| u.scan_albums(true));
+    let u = ui.clone();
+    ui.more.connect_clicked(move |_| {
+        let mut n = 0;
+        while u.gallery_grid.child_at_index(n).is_some() { n += 1; }
+        u.append_photos(n as usize);
+    });
+    for (b,moving) in [(copy,false),(move_file,true)] {
         let u = ui.clone();
-        b.connect_clicked(move |_| u.open_target(&path));
+        let p = pop.clone();
+        b.connect_clicked(move |_| {p.popdown();u.transfer_current(moving);});
     }
-
     let open_dialog_fn = {
         let u = ui.clone();
         Rc::new(move || {
@@ -2784,17 +2894,7 @@ pub fn build_and_present(app: &Application, initial_path: Option<PathBuf>) {
     // Initial load
     ui.rebuild_target_buttons();
     ui.rebuild_convert_queue();
-    if let Some(p) = initial_path {
-        ui.open_target(&p);
-    } else {
-        let default_dir = home_dir().join("Pictures");
-        if default_dir.is_dir() {
-            ui.open_target(&default_dir);
-        } else {
-            ui.update_nav_active();
-            ui.stage_stack.set_visible_child_name("empty");
-        }
-    }
-
+    ui.scan_albums(initial_path.is_none());
+    if let Some(p) = initial_path { ui.open_target(&p); }
     shell.present();
 }

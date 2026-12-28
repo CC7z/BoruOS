@@ -282,7 +282,7 @@ fn launch_gui() -> ExitCode {
                     let sp = GtkBox::new(Orientation::Horizontal, 0);
                     sp.set_hexpand(true);
                     row.append(&sp);
-                    let b_play = make_btn("KurtGözü ile İzle", "default");
+                    let b_play = make_btn("Görü ile izle", "default");
                     let b_drop = make_btn("BörüDrop'a At", "primary");
 
                     let c1 = clip.display().to_string();

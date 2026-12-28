@@ -121,7 +121,7 @@ struct FilesController {
 pub fn build_and_present(app: &Application, start_dirs: Vec<PathBuf>) {
     let shell = BoruWindowShell::new(
         app,
-        "Klasörler",
+        "Dizin",
         "Börü OS",
         1280,
         800,
@@ -165,7 +165,8 @@ pub fn build_and_present(app: &Application, start_dirs: Vec<PathBuf>) {
 
     let side_scroll = ScrolledWindow::new();
     side_scroll.set_policy(PolicyType::Never, PolicyType::Automatic);
-    side_scroll.set_size_request(248, -1);
+    side_scroll.set_size_request(176, -1);
+    side_scroll.set_hexpand(false);
     side_scroll.add_css_class("boru-sidebar");
     let sidebar_box = GtkBox::new(Orientation::Vertical, 4);
     side_scroll.set_child(Some(&sidebar_box));
@@ -174,36 +175,31 @@ pub fn build_and_present(app: &Application, start_dirs: Vec<PathBuf>) {
     // Floating 20px rounded content sheet
     let sheet = GtkBox::new(Orientation::Vertical, 0);
     sheet.add_css_class("boru-sheet");
+    sheet.add_css_class("dizin");
     sheet.set_hexpand(true);
     sheet.set_vexpand(true);
     sheet.set_overflow(Overflow::Hidden);
 
-    // Row 1 (Üst Panel): Capsule tab strip + Segmented Liste/Izgara + Gizli + Önizle
-    let topbar = GtkBox::new(Orientation::Horizontal, 8);
-    topbar.add_css_class("boru-files-topbar");
-
+    // Tabs share the navigation row. The editable path lives in the header.
     let tab_scroll = ScrolledWindow::new();
     tab_scroll.set_policy(PolicyType::Automatic, PolicyType::Never);
     tab_scroll.set_hexpand(true);
     let tab_strip = GtkBox::new(Orientation::Horizontal, 4);
     tab_scroll.set_child(Some(&tab_strip));
-    let btn_new_tab = Button::with_label("+");
+    let btn_new_tab = Button::from_icon_name("tab-new-symbolic");
     btn_new_tab.add_css_class("boru-btn-flat");
     btn_new_tab.set_tooltip_text(Some("Yeni Sekme (Ctrl+T)"));
-    topbar.append(&tab_scroll);
-    topbar.append(&btn_new_tab);
 
     // Flat matte capsule segmented view selector
     let seg_box = GtkBox::new(Orientation::Horizontal, 2);
     seg_box.add_css_class("boru-segmented");
-    let btn_list_mode = Button::with_label("Liste");
+    let btn_list_mode = Button::from_icon_name("view-list-symbolic");
     btn_list_mode.add_css_class("boru-seg-btn");
     btn_list_mode.add_css_class("boru-seg-btn-active");
-    let btn_grid_mode = Button::with_label("Izgara");
+    let btn_grid_mode = Button::from_icon_name("view-grid-symbolic");
     btn_grid_mode.add_css_class("boru-seg-btn");
     seg_box.append(&btn_list_mode);
     seg_box.append(&btn_grid_mode);
-    topbar.append(&seg_box);
 
     let btn_hidden = Button::with_label("Gizli");
     btn_hidden.add_css_class("boru-btn-flat");
@@ -211,24 +207,20 @@ pub fn build_and_present(app: &Application, start_dirs: Vec<PathBuf>) {
     let btn_preview = Button::with_label("Önizle");
     btn_preview.add_css_class("boru-btn");
     btn_preview.set_tooltip_text(Some("Hızlı Önizleme (Space)"));
-    topbar.append(&btn_hidden);
-    topbar.append(&btn_preview);
-    sheet.append(&topbar);
 
-    // Row 2 (Alt Şerit): Nav buttons + Breadcrumb/Path + Search + Sort + 12px Knobless Size Slider + BörüDrop + Terminal
-    let subbar = GtkBox::new(Orientation::Horizontal, 8);
+    let subbar = GtkBox::new(Orientation::Horizontal, 4);
     subbar.add_css_class("boru-files-subbar");
 
-    let btn_back = Button::with_label("←");
+    let btn_back = Button::from_icon_name("go-previous-symbolic");
     btn_back.add_css_class("boru-btn-flat");
     btn_back.set_tooltip_text(Some("Geri (Alt+Sol)"));
-    let btn_fwd = Button::with_label("→");
+    let btn_fwd = Button::from_icon_name("go-next-symbolic");
     btn_fwd.add_css_class("boru-btn-flat");
     btn_fwd.set_tooltip_text(Some("İleri (Alt+Sağ)"));
-    let btn_up = Button::with_label("↑");
+    let btn_up = Button::from_icon_name("go-up-symbolic");
     btn_up.add_css_class("boru-btn-flat");
     btn_up.set_tooltip_text(Some("Üst Klasör (Alt+Yukarı)"));
-    let btn_refresh = Button::with_label("↻");
+    let btn_refresh = Button::from_icon_name("view-refresh-symbolic");
     btn_refresh.add_css_class("boru-btn-flat");
     btn_refresh.set_tooltip_text(Some("Yenile (F5)"));
     subbar.append(&btn_back);
@@ -245,7 +237,7 @@ pub fn build_and_present(app: &Application, start_dirs: Vec<PathBuf>) {
     bc_scroll.set_hexpand(true);
     let breadcrumb_box = GtkBox::new(Orientation::Horizontal, 2);
     bc_scroll.set_child(Some(&breadcrumb_box));
-    let btn_edit_path = Button::with_label("✎");
+    let btn_edit_path = Button::from_icon_name("document-edit-symbolic");
     btn_edit_path.add_css_class("boru-btn-flat");
     btn_edit_path.set_tooltip_text(Some("Yolu Düzenle (Ctrl+L)"));
     bc_wrap.append(&bc_scroll);
@@ -256,7 +248,9 @@ pub fn build_and_present(app: &Application, start_dirs: Vec<PathBuf>) {
     path_entry.set_hexpand(true);
     path_entry.set_placeholder_text(Some("Klasör yolu girin..."));
     path_stack.add_named(&path_entry, Some("entry"));
-    subbar.append(&path_stack);
+    shell.header_content.append(&path_stack);
+    subbar.append(&tab_scroll);
+    subbar.append(&btn_new_tab);
 
     let search_entry = Entry::new();
     search_entry.set_placeholder_text(Some("Klasörde ara..."));
@@ -281,7 +275,7 @@ pub fn build_and_present(app: &Application, start_dirs: Vec<PathBuf>) {
     size_scale.set_valign(Align::Center);
     size_scale.set_tooltip_text(Some("Izgara boyutu"));
     size_scale.set_visible(false);
-    subbar.append(&size_scale);
+
 
     let btn_drop = Button::with_label("BörüDrop");
     btn_drop.add_css_class("boru-btn-primary");
@@ -289,8 +283,21 @@ pub fn build_and_present(app: &Application, start_dirs: Vec<PathBuf>) {
     let btn_term = Button::with_label("Terminal");
     btn_term.add_css_class("boru-btn");
     btn_term.set_tooltip_text(Some("Burada Terminal Aç"));
-    subbar.append(&btn_drop);
-    subbar.append(&btn_term);
+    btn_list_mode.set_tooltip_text(Some("Liste"));
+    btn_grid_mode.set_tooltip_text(Some("Izgara"));
+    subbar.append(&seg_box);
+    let extra = GtkBox::new(Orientation::Vertical, 4);
+    for button in [&btn_hidden, &btn_preview, &btn_term, &btn_drop] {
+        extra.append(button);
+    }
+    extra.append(&size_scale);
+    let popover = Popover::new();
+    popover.set_child(Some(&extra));
+    let menu = gtk4::MenuButton::new();
+    menu.set_icon_name("view-more-symbolic");
+    menu.set_tooltip_text(Some("Diğer işlemler"));
+    menu.set_popover(Some(&popover));
+    subbar.append(&menu);
     sheet.append(&subbar);
 
     // Main content row: Stack (List / Grid) | Space Quick Preview Drawer
@@ -818,6 +825,7 @@ impl FilesController {
     }
 
     fn rebuild_tab_strip(&self) {
+        self.tab_strip.set_visible(self.data.borrow().tabs.len() > 1);
         while let Some(c) = self.tab_strip.first_child() {
             self.tab_strip.remove(&c);
         }
@@ -1049,7 +1057,7 @@ impl FilesController {
 
         let inner = GtkBox::new(Orientation::Horizontal, 8);
         let ico = Image::from_icon_name(icon_name);
-        ico.set_pixel_size(16);
+        ico.set_pixel_size(20);
         let l = Label::new(Some(label));
         l.set_xalign(0.0);
         l.set_hexpand(true);
@@ -1168,7 +1176,7 @@ impl FilesController {
         };
 
         self.shell
-            .set_header_title("Klasörler", &resolved.display().to_string());
+            .set_header_title("Dizin", &resolved.display().to_string());
         self.path_entry.set_text(&resolved.display().to_string());
         self.rebuild_tab_strip();
         self.rebuild_breadcrumbs();
@@ -1274,7 +1282,7 @@ impl FilesController {
         let box_h = GtkBox::new(Orientation::Horizontal, 10);
 
         let ico = Image::from_icon_name(entry.icon_name);
-        ico.set_pixel_size(18);
+        ico.set_pixel_size(24);
         box_h.append(&ico);
 
         let display_name = if entry.is_symlink {
@@ -1517,6 +1525,28 @@ impl FilesController {
             let c_tab = self.clone();
             add("Yeni Sekmede Aç", "boru-btn-flat", &pop, Box::new(move || {
                 c_tab.add_tab(pt.clone());
+            }));
+        }
+        for (action, label) in [("--pack", "ZIP olarak sıkıştır"), ("--unpack", "Yeni klasöre çıkar")] {
+            if action == "--unpack" && (is_dir || !matches!(detect_preview_kind(&entry.path), PreviewKind::Archive)) {
+                continue;
+            }
+            let path = entry.path.clone();
+            let shell = self.shell.clone();
+            add(label, "boru-btn-flat", &pop, Box::new(move || {
+                let path = path.clone();
+                let shell = shell.clone();
+                shell.show_toast("Arşiv işleniyor…", "info");
+                glib::spawn_future_local(async move {
+                    let result = gio::spawn_blocking(move ||
+                        std::process::Command::new("boru-archive").arg(action).arg(path).output()
+                    ).await;
+                    match result {
+                        Ok(Ok(out)) if out.status.success() => shell.show_toast("Arşiv işlemi tamamlandı", "ok"),
+                        Ok(Ok(out)) => shell.show_toast(String::from_utf8_lossy(&out.stderr).trim(), "warn"),
+                        _ => shell.show_toast("Arşiv işlemi başlatılamadı", "danger"),
+                    }
+                });
             }));
         }
         let pd = entry.path.clone();
@@ -2099,6 +2129,7 @@ impl FilesController {
         let dlg = BoruWindowShell::new(&self.app, title, "", 420, 170, false);
         let sheet = GtkBox::new(Orientation::Vertical, 10);
         sheet.add_css_class("boru-sheet");
+    sheet.add_css_class("dizin");
         sheet.set_margin_start(10);
         sheet.set_margin_end(10);
         sheet.set_margin_top(4);

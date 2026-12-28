@@ -156,7 +156,7 @@ fn launch_gui() -> ExitCode {
         let (acard, ain) = make_card(Some("Hızlı Başlangıç Kısayolları"), true);
         let arow = GtkBox::new(Orientation::Horizontal, 8);
         let b_store = make_btn("BörüStore Aç", "primary");
-        let b_apps = make_btn("BörüApps Aç", "default");
+        let b_apps = make_btn("Otağ Aç", "default");
         let b_ayar = make_btn("Sistem Ayarları", "default");
         b_store.connect_clicked(|_| {
             let _ = spawn_detached("boru-store", &[], None);
@@ -217,7 +217,7 @@ fn launch_gui() -> ExitCode {
         let btn_face_ui = make_btn("BörüYüz Yöneticisini Aç", "default");
         let btn_face_ayar = make_btn("BörüAyar → BörüYüz", "default");
         btn_face_ui.connect_clicked(|_| {
-            let _ = spawn_detached("boru-face", &[], None);
+            let _ = spawn_detached("boru-ayar", &["--tab".into(), "security".into()], None);
         });
         btn_face_ayar.connect_clicked(|_| {
             let _ = spawn_detached("boru-ayar", &["--tab".into(), "security".into()], None);
@@ -420,6 +420,9 @@ pub fn run(args: &[String]) -> ExitCode {
                 return ExitCode::FAILURE;
             }
         }
+    }
+    if if_first_boot && std::path::Path::new("/run/archiso/bootmnt").is_dir() {
+        return crate::kur::run(&[]);
     }
     if if_first_boot && !first_boot_marker_path().is_file() {
         return ExitCode::SUCCESS;

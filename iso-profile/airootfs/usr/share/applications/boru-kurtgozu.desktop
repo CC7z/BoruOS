@@ -1,5 +1,5 @@
 [Desktop Entry]
-Name=KurtGözü
+Name=Görü
 Comment=Evrensel Fotoğraf, Video, Apple Medya Görüntüleyici ve Dönüştürücü
 Exec=/usr/local/bin/boru-kurtgozu %f
 Icon=boru-kurtgozu

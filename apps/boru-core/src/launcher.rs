@@ -155,6 +155,28 @@ fn parse_desktop_file(path: &Path) -> Option<Value> {
 }
 
 pub fn scan_desktop_apps(use_cache: bool) -> Vec<Value> {
+    // Apply Otağ preferences after reading the cache so a change takes effect immediately.
+    let mut apps = desktop_index(use_cache);
+    let prefs = crate::common::config_home().join("boru-os/otag.json");
+    let bytes = match fs::read(prefs) {
+        Ok(data) => data,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return apps,
+        Err(_) => return Vec::new(),
+    };
+    let Ok(data) = serde_json::from_slice::<Value>(&bytes) else {return Vec::new()};
+    let Some(ids) = data["ids"].as_array() else {return Vec::new()};
+    let hidden: BTreeSet<_> = ids.iter().filter_map(Value::as_str).collect();
+    apps.retain(|app| {
+        let Some(stem) = app["id"].as_str().and_then(|id|id.strip_suffix(".desktop")) else {return true};
+        let android = stem.strip_prefix("waydroid.").unwrap_or(stem);
+        !hidden.contains(format!("native:{stem}").as_str())
+            && !hidden.contains(format!("flatpak:{stem}").as_str())
+            && !hidden.contains(format!("android:{android}").as_str())
+    });
+    apps
+}
+
+fn desktop_index(use_cache: bool) -> Vec<Value> {
     let dirs = app_dirs();
     let sig = dirs
         .iter()

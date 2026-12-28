@@ -1,9 +1,10 @@
 //! boru-store-suite — Börü OS v2.0 saf Rust + GTK4 çoklu-çağrı (multicall) crate'i.
 //! `argv[0]` dosya adı veya `boru-store-suite <applet>` üzerinden:
 //!   - `boru-store` (BörüStore: Oyunlar/ProtonDB, ArtCraft, Flathub/AUR/AppImage/Waydroid, Proton-GE, Otomatik Bakım)
-//!   - `boru-apps`  (BörüApps: Kurulu Uygulamalar, Proton-GE Yönetimi, ArtCraft, Flatpak/BörüWin)
+//!   - `boru-apps`  (Otağ: Kurulu Uygulamalar, Proton-GE Yönetimi, ArtCraft, Flatpak/BörüWin)
 
 mod apps_ui;
+mod otag;
 mod catalog;
 mod games;
 mod http_cache;

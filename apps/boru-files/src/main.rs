@@ -1,4 +1,4 @@
-//! boru-files - Börü OS Klasörler (Native Rust + GTK4, v2.0 design system).
+//! boru-files - Börü OS Dizin (Native Rust + GTK4, v2.0 design system).
 
 mod fs_ops;
 mod preview;
@@ -27,7 +27,7 @@ use crate::win_bridge::{fetch_boru_win_sidebar, parse_boru_win_paths, to_json_va
 
 fn print_help() {
     println!(
-        "boru-files - Börü OS Klasörler (Rust + GTK4 Dosya Yöneticisi v2.0)\n\n\
+        "boru-files - Börü OS Dizin (Rust + GTK4 Dosya Yöneticisi v2.0)\n\n\
          Kullanım:\n  boru-files [seçenekler] [klasör...]\n\n\
          Seçenekler:\n  \
            --check      GTK4 başlatmadan çevrimdışı duman testi çalıştır\n  \
@@ -122,7 +122,7 @@ fn run_self_check() -> Result<(), String> {
         if !css.contains("border: none;")
             || !css.contains("border-radius: 20px;")
             || !css.contains("min-height: 12px;")
-            || !css.contains("9999px 0px 0px 9999px")
+            || !css.contains("border-radius: 8px;")
         {
             return Err(format!("CSS v2.0 token eksik ({mode})"));
         }

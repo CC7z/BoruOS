@@ -195,7 +195,7 @@ fn run_self_check() -> Result<(), String> {
             "border: none;",
             "border-radius: 20px;",
             "min-height: 12px;",
-            "9999px 0px 0px 9999px",
+            "border-radius: 8px;",
             ".boru-calc-display",
             ".boru-graph-canvas",
             ".boru-bluebook-pill",

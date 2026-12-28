@@ -10,6 +10,8 @@ name = "boru-core"
 path = "src/main.rs"
 
 [dependencies]
+boru-archive = { path = "../boru-archive" }
+zeroize = "1"
 serde_json = "1"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 sha2 = "0.10"

@@ -142,14 +142,16 @@ mod tests {
     }
 
     #[test]
-    fn generates_v2_css_with_knobless_slider_and_connected_tab() {
+    fn generates_v2_css_with_knobless_slider_and_rounded_tabs() {
         for mode in ["light", "dark"] {
             let css = build_gtk4_css(mode);
             assert!(css.contains("border: none;"));
             assert!(css.contains("border-radius: 20px;"));
             assert!(css.contains("border-radius: 16px;"));
             assert!(css.contains("border-radius: 9999px;"));
-            assert!(css.contains("9999px 0px 0px 9999px"));
+            let active = css.split_once("button.boru-nav-item-active {").unwrap().1.split('}').next().unwrap();
+            assert!(active.contains("border-radius: 8px;"));
+            assert!(!css.contains("9999px 0px 0px 9999px"));
             assert!(css.contains("min-height: 12px;"));
             assert!(css.contains("min-width: 0px;"));
             assert!(css.contains("rgba("));

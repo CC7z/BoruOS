@@ -1,5 +1,6 @@
 [Desktop Entry]
-Name=BörüApps
+Name=Otağ
+NoDisplay=true
 Comment=Çoklu Hesap Şifresiz Birleşik Oyun ve Uygulama Kütüphanesi (BörüVault, BörüWin, Native, Waydroid)
 Exec=/usr/local/bin/boru-apps
 Icon=boru-apps

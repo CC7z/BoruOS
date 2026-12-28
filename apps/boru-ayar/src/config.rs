@@ -272,7 +272,7 @@ pub const DEFAULT_APP_SLOTS: &[(&str, &str, &str)] = &[
     ("text/plain", "Metin Düzenleyici", "boru-pad.desktop"),
     ("image/png", "Görsel Görüntüleyici", "boru-kurtgozu.desktop"),
     ("video/mp4", "Video Oynatıcı", "boru-kurtgozu.desktop"),
-    ("application/zip", "Arşiv Yöneticisi", "boru-archive.desktop"),
+    ("application/zip", "Dizin ile çıkart", "boru-archive.desktop"),
 ];
 
 pub fn parse_mimeapps(content: &str) -> BTreeMap<String, String> {

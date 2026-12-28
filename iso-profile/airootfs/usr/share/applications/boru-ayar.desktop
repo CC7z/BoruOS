@@ -1,5 +1,5 @@
 [Desktop Entry]
-Name=Ayarlar
+Name=Kurultay
 Comment=Görünüm, Wayfire, Ekran, Ses (PipeWire), Ağ/Bluetooth, Güç/Termal, BörüYüz, Dual-Boot ve OTA Ayarları
 Exec=/usr/local/bin/boru-ayar
 Icon=boru-ayar

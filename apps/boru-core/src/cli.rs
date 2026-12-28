@@ -1098,8 +1098,9 @@ pub fn collect_diagnostics() -> Vec<Value> {
         );
     }
 
+    let has_systemd = std::path::Path::new("/run/systemd/system").is_dir() && which("systemctl").is_some();
     for svc in ["NetworkManager", "bluetooth", "boru-powerd"] {
-        if which("systemctl").is_some() {
+        if has_systemd {
             let unit = format!("{svc}.service");
             let (rc, out, _) = run_cmd("systemctl", &["is-active", &unit], None, Duration::from_secs(2));
             let det = if out.trim().is_empty() {
@@ -1462,6 +1463,7 @@ Masaüstü, Btrfs & Uyumluluk:
   boru kasa ...             BörüVaults izole hesap kasaları
   boru dugum ...            BörüNode cgroups v2 sunucu düğümleri
   boru drop ...             BörüDrop pano rafı
+  boru mykey                Cihaz anahtarını yalnızca bu terminalde göster
   boru help                 Bu yardım listesini göster"
     );
     0
@@ -1505,6 +1507,26 @@ pub fn run(args: &[String]) -> i32 {
     match sub.as_str() {
         "help" | "--help" | "-h" => cmd_help(),
         "--check" => run_self_check(),
+        "mykey" => {
+            use std::io::IsTerminal;
+            use boru_archive::crypto::{ensure_device_key, format_device_key_text};
+            if has_help_flag(rest) {
+                println!("boru mykey — Özel anahtarı terminalde gösterir. Paylaşmayın.");
+                return 0;
+            }
+            if !rest.is_empty() || !std::io::stdout().is_terminal() || !std::io::stdin().is_terminal() {
+                eprintln!("boru mykey yalnızca etkileşimli terminalde kullanılabilir.");
+                return 1;
+            }
+            match ensure_device_key().map(zeroize::Zeroizing::new) {
+                Ok(key) => {
+                    let text = zeroize::Zeroizing::new(format_device_key_text(&key));
+                    print!("{}", text.as_str());
+                    0
+                }
+                Err(e) => { eprintln!("{e}"); 1 }
+            }
+        }
         "sifre" | "şifre" => cmd_sifre(rest),
         "gizli" => cmd_gizli(rest),
         "gamer" => cmd_gamer(rest),
