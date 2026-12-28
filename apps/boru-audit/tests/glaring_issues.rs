@@ -416,15 +416,21 @@ fn customize_airootfs_and_ci_create_all_38_multicall_symlinks_in_correct_order()
     // Verify all 38 multicall symlinks are present in both customize_airootfs.sh and build-iso.yml
     let mappings = all_multicall_mappings();
     assert_eq!(mappings.len(), 38, "Toplam 38 multicall symlink bekleniyor");
-    for (applet, target_bin) in &mappings {
-        assert!(
-            cust.contains(applet) && cust.contains(&format!("ln -sf {target_bin}")),
-            "customize_airootfs.sh içinde `{applet} -> {target_bin}` eksik"
-        );
-        assert!(
-            wf.contains(applet) && wf.contains(&format!("ln -sf {target_bin}")),
-            "build-iso.yml içinde `{applet} -> {target_bin}` eksik"
-        );
+    // Check the target within each loop. Independent substring searches
+    // would accept swapping the targets of two complete suites.
+    let expected = mappings.into_iter().collect::<BTreeMap<_, _>>();
+    let loops = Regex::new(r"for applet in\s+([^;]+);\s*do\s+ln -sf (\S+)\s+").unwrap();
+    for (label, source) in [("customize_airootfs.sh", &cust), ("build-iso.yml", &wf)] {
+        let mut actual = BTreeMap::new();
+        for block in loops.captures_iter(source) {
+            let target = block.get(2).unwrap().as_str();
+            for applet in block.get(1).unwrap().as_str().split_whitespace() {
+                if applet != "\\" {
+                    assert!(actual.insert(applet, target).is_none(), "{label}: duplicate {applet}");
+                }
+            }
+        }
+        assert_eq!(actual, expected, "{label}: incorrect multicall symlinks");
     }
 
     // Verify lofi .ogg generation is preserved in customize_airootfs.sh

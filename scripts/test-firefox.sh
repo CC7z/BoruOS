@@ -34,9 +34,14 @@ page() {
     timeout 20 xdotool search --sync --onlyvisible --name "^BoruOS Test $1" | head -1
 }
 first=$(page 1)
-timeout 12 boru-web --profile "$theme" --new-tab "file://$HOME/2.html"
+# Follow the default link handler, then prove both tabs are still reachable.
+timeout 12 boru-web --profile "$theme" "file://$HOME/2.html"
 second=$(page 2)
 [[ "$first" == "$second" ]]
+xdotool windowfocus --sync "$first" key --clearmodifiers --delay 60 ctrl+Page_Up
+[[ $(page 1) == "$first" ]]
+xdotool key --clearmodifiers --delay 60 ctrl+Page_Down
+[[ $(page 2) == "$second" ]]
 sleep 0.5
 import -silent -window "$second" "$out/tabs-$theme.png"
 timeout 12 boru-web --profile "$theme" --new-window "file://$HOME/3.html"
@@ -45,6 +50,16 @@ third=$(page 3)
 [[ $(xdotool search --onlyvisible --name '^BoruOS Test' | wc -l) -eq 2 ]]
 sleep 0.5
 import -silent -window "$third" "$out/window-$theme.png"
+xdotool windowfocus --sync "$third" key --clearmodifiers --delay 60 ctrl+w
+for ((n=0; n<50; n++)); do
+    # The closing window can disappear while xdotool enumerates X11 clients.
+    remaining=$(xdotool search --onlyvisible --name '^BoruOS Test' 2>/dev/null || true)
+    [[ "$remaining" != "$second" ]] || break
+    sleep 0.1
+done
+[[ "$remaining" == "$second" ]]
+xdotool windowfocus --sync "$second" key --clearmodifiers --delay 60 ctrl+w
+[[ $(page 1) == "$first" ]]
 echo "PASS Firefox $theme (tabs $first/$second, window $third)"
 RUN
 done

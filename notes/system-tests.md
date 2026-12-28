@@ -1,15 +1,16 @@
-# BörüOS sistem testleri · 27 Aralık 2026
+# BörüOS sistem testleri · 28 Aralık 2026
 
-Başlangıç sürümü `9b06ccb` üzerinde Cargo 139 test çalıştırdı. 137 test geçti. Önceki sohbetin 153 testlik çalışmasına ait ek dosyalar bu kopyada bulunamadı. Bu dalda 14 yeni test var. Son koşuda **153 test geçti**, atlanan test yok. Clippy, projenin katı ayarlarıyla başarılı oldu. C derlemesi VTE’nin artık önerilmeyen API’leri için uyarı veriyor.
+`main` dalındaki `a55f11e` birleştirmesi ile `01a40ce` aynı dosya ağacına sahip. Birleştirmeden sonra 153 test yeniden çalıştırıldı ve tamamı geçti. Altı yeni testle son koşuda **159 test geçti**. Başarısız veya atlanan test yok. Clippy projenin katı seçenekleriyle geçti. C derleyicisi eski VTE API’leri için uyarı verdi.
 
 ## Doğrulanan davranışlar
 
-- **Güç yönetimi.** İlk koşuda `hardstop --dry-run` yanlış parolayı kabul etti. Börü artık PAM’den boş parolaları reddetmesini istiyor ve gizli parola istemi olmadan verilen başarı yanıtını kabul etmiyor. Özel test parolası kontrolü kaldırıldı. Test sırasında gerçek kapatma komutu çalıştırılmadı.
-- **GTK 4.** 25 uygulamanın her biri açık ve koyu temada pencere açtı. 50 görüntünün içeriği ve iki modun parlaklık farkı denetlendi. Terminal sekme açılışındaki odak değişimi sırasında çöküyordu. Odak işleyicisi GTK olay döngüsüne ertelendi.
-- **Firefox ESR 153.5.1.** Her temada iki yerel sayfa tek pencere kimliğini paylaştı. Üçüncü sayfa ayrı bir pencere kimliği aldı. Seçili sekme metni ve pencere düğmeleri görsel olarak kontrol edildi.
-- **Paneller.** Gerçek IPC istemcisi, yerel bir test soketi ve iki panelin JavaScript ifadeleriyle dört senaryo geçti. Üst panelin ayırdığı alan, normal görünümde, tam ekranda, çalışma alanı değişince ve pencere küçültülünce sol panelin üst boşluğuyla eşleşti.
-- **Mağaza.** Çevrimdışı kapaklar ve tema ayrımı, önbellek sınırı, bilinen ve bilinmeyen indirme boyutları ile doğrulama evreleri sınandı. Proton-GE indirme düğmesi artık ilerleme bilgisini gösteriyor. Gerçek bir Proton-GE paketi indirilmedi.
-- **Uyumluluk.** Waydroid liste ayrıştırması ve başlatma komutları, Wine ve umu için dosya yolları, parametreler ve prefix planları sınandı. BörüKöprü’nün yerel HTTPS/WSS ve sertifika sabitleme testleri geçti.
+- **BörüStore.** Bilinen ve bilinmeyen dosya boyutlarıyla üç parçalık veri akışı denendi. İlerleme olayları yazılan baytları bildirdi. Eksik veri, fazla veri veya bağlantı kesintisinde geçici dosya kaldırıldı. Önceki dosya başarılı aktarım tamamlanana kadar yerinde kaldı. Canlı bir Proton-GE indirmesi yapılmadı.
+- **BörüApps.** Waydroid komutunu taklit eden test programı iki Android uygulaması listeledi. Başlatma önizlemesi seçilen paket kimliğini korudu. Örnek Windows kaydının boşluk içeren uygulama ve prefix yolları, BörüApps’ten BörüWin’e ve umu komut önizlemesine doğru aktarıldı. Gerçek Android veya Windows uygulaması başlatılmadı.
+- **ISO hazırlığı.** Derlenen 12 programla geçici bir dizin kuruldu. 38 sembolik bağlantı üzerinden yardım komutları çalıştırıldı ve 29 masaüstü başlatma girdisinin hedefleri bulundu. ISO hazırlama betiği ile GitHub Actions içindeki her bağlantının hedef programı ayrı ayrı doğrulandı.
+- **GTK 4.** 25 uygulama açık ve koyu temada 50 pencere açtı. Xvfb ile boş görüntü, kritik hata, negatif genişlik ve iki tema arasındaki parlaklık farkı kontrol edildi. Bu test uygulamaların tüm işlevlerini kapsamıyor.
+- **Firefox ESR 153.5.1.** Yerel bağlantı aynı pencerede yeni sekmede açıldı. Sekmeler arasında iki yönde geçiş yapıldı. İkinci pencere kapatılınca ilk pencere, ikinci sekme kapatılınca ilk sayfa açık kaldı. İki tema da geçti.
+- **Paneller.** Yerel test soketi, gerçek IPC istemcisi ve QML’deki JavaScript ifadeleri ile dört durum denendi. Üst panelin ayırdığı alan ile sol panelin üst boşluğu normal görünümde, tam ekranda, çalışma alanı değişince ve pencere küçültülünce eşleşti.
+- **Güç ve bağlantı.** Boş ve yanlış parolanın reddedilmesi, BörüKöprü’nün yerel HTTPS/WSS iletişimi ve sertifika sabitleme testleri geçti. Gerçek kapatma komutu çalıştırılmadı.
 
 ## Komut süreleri
 
@@ -17,20 +18,18 @@ Debian 13, Rust 1.101.0, GTK 4.18.6, 4 işlemci çekirdeği kotası ve 16 GiB be
 
 | Program | --help (ms) | --check (ms) |
 | --- | ---: | ---: |
-| `boru-archive` | 14,06 | 510,10 |
-| `boru-ayar` | 18,48 | 17,48 |
-| `boru-core` | 3,01 | 101,03 |
-| `boru-desktop` | 29,34 | 68,00 |
-| `boru-files` | 14,08 | 14,20 |
-| `boru-hesap` | 13,18 | 31,67 |
-| `boru-kesit` | 13,74 | 32,73 |
-| `boru-kopru-suite` | 12,92 | 34,57 |
-| `boru-kurtgozu` | 12,48 | 17,57 |
-| `boru-pad` | 12,69 | 20,24 |
-| `boru-store-suite` | 13,37 | 21,27 |
-| `boru-terminal` | 18,17 | 19,36 |
-
-İlk paralel derleme ve grafik testi sırasında `boru-desktop --help` 156,5 ms sürdü. 150 ms sınırı korunarak sonraki tam test koşuları geçti. Yük altında aynı gecikmenin tekrarlanması mümkün.
+| `boru-archive` | 22,70 | 709,20 |
+| `boru-ayar` | 32,20 | 28,02 |
+| `boru-core` | 3,55 | 134,28 |
+| `boru-desktop` | 26,21 | 125,96 |
+| `boru-files` | 25,22 | 25,68 |
+| `boru-hesap` | 19,69 | 58,40 |
+| `boru-kesit` | 22,52 | 61,32 |
+| `boru-kopru-suite` | 21,67 | 67,18 |
+| `boru-kurtgozu` | 25,81 | 31,55 |
+| `boru-pad` | 27,47 | 31,07 |
+| `boru-store-suite` | 20,42 | 31,73 |
+| `boru-terminal` | 28,70 | 35,63 |
 
 ## Açık kalan doğrulamalar
 

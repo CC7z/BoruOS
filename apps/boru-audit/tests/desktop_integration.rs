@@ -155,3 +155,123 @@ fn panels_share_screen_and_fullscreen_geometry() {
     assert!(shortcuts.contains("command_web = boru-web --new-tab"));
     assert!(shortcuts.contains("command_web_alt = boru-web --new-window"));
 }
+
+fn library_command(dir: &TempMulticallDir) -> Command {
+    let mut cmd = Command::new(dir.link_applet("boru-apps", "boru-store-suite"));
+    let root = dir.path();
+    cmd.env("PATH", root)
+        .env("HOME", root)
+        .env("XDG_CONFIG_HOME", root)
+        .env("XDG_DATA_HOME", root)
+        .env("XDG_CACHE_HOME", root)
+        .env("BORU_WIN_ROOT", root)
+        .env("BORU_VAULTS_DIR", root.join("vaults"))
+        .env("BORU_APPS_LIBRARY", root.join("library.json"))
+        .env("BORU_APPS_USAGE", root.join("usage.json"));
+    cmd
+}
+
+#[test]
+fn apps_discovers_android_packages_and_previews_the_selected_one() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = TempMulticallDir::new("android-library");
+    let helper = dir.path().join("waydroid");
+    fs::write(
+        &helper,
+        r#"#!/bin/sh
+if [ "$*" != "app list" ]; then
+    echo "$*" > "$HOME/unexpected-action"
+    exit 1
+fi
+printf 'Name: Notlar\npackageName: org.example.notes\nName: Saat\npackageName: org.example.clock\n'
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&helper, fs::Permissions::from_mode(0o700)).unwrap();
+
+    let list = preview(library_command(&dir).args(["list", "--source", "android", "--json"]));
+    let list: Value = serde_json::from_str(&list).unwrap();
+    assert_eq!(list["count"], 2);
+    let plan =
+        preview(library_command(&dir).args(["launch", "android:org.example.clock", "--dry-run"]));
+    let plan: Value = serde_json::from_str(&plan).unwrap();
+    assert_eq!(plan["name"], "Saat");
+    assert_eq!(
+        plan["argv"],
+        json!(["waydroid", "app", "launch", "org.example.clock"])
+    );
+    assert!(!dir.path().join("unexpected-action").exists());
+    assert!(!dir.path().join("usage.json").exists());
+}
+
+#[test]
+fn apps_windows_plan_round_trips_through_boru_win() {
+    let dir = TempMulticallDir::new("win-library");
+    let prefix = dir.path().join("Windows Apps");
+    let exe = prefix.join("drive_c/Program Files/Example/Example App.exe");
+    fs::create_dir_all(exe.parent().unwrap()).unwrap();
+    fs::write(&exe, []).unwrap();
+    let record = json!([{
+        "slug":"sample", "product_name":"Example App",
+        "primary_executable":exe, "prefix":prefix
+    }]);
+    fs::write(dir.path().join("installed.json"), record.to_string()).unwrap();
+
+    let preview_json =
+        preview(library_command(&dir).args(["launch", "boruwin:sample", "--dry-run"]));
+    let plan: Value = serde_json::from_str(&preview_json).unwrap();
+    let argv: Vec<String> = serde_json::from_value(plan["argv"].clone()).unwrap();
+    assert_eq!(argv[0], "boru-win");
+    let launcher = dir.link_applet("boru-win", "boru-core");
+    let result = preview(
+        Command::new(launcher)
+            .env("PATH", dir.path())
+            .args(&argv[1..])
+            .arg("--dry-run"),
+    );
+    let result: Value = serde_json::from_str(&result).unwrap();
+    assert_eq!(
+        result["command"],
+        json!(["umu-run", exe.canonicalize().unwrap()])
+    );
+    assert_eq!(result["prefix"], json!(prefix.canonicalize().unwrap()));
+    assert_eq!(result["dry_run"], true);
+    assert!(!dir.path().join("usage.json").exists());
+}
+
+#[test]
+fn iso_launchers_resolve_against_the_staged_binary_layout() {
+    use boru_audit::{
+        all_multicall_mappings, discover_desktop_files, require_rust_binary, RUST_BINARIES,
+    };
+    use std::os::unix::fs::symlink;
+
+    let dir = TempMulticallDir::new("iso-launchers");
+    for binary in RUST_BINARIES {
+        dir.link(&require_rust_binary(binary), binary);
+    }
+    for (applet, target) in all_multicall_mappings() {
+        let entry = dir.path().join(applet);
+        symlink(target, &entry).unwrap();
+        let output = Command::new(&entry).arg("--help").output().unwrap();
+        assert!(output.status.success(), "{applet}: {output:?}");
+        assert!(
+            !output.stdout.is_empty() || !output.stderr.is_empty(),
+            "{applet}"
+        );
+    }
+    let mut checked = 0;
+    for file in discover_desktop_files() {
+        let desktop = read_text(&file);
+        for exec in desktop
+            .lines()
+            .filter_map(|l| l.strip_prefix("Exec=/usr/local/bin/"))
+        {
+            let name = exec.split_whitespace().next().unwrap();
+            let entry = dir.path().join(name);
+            assert!(entry.is_file(), "{}: {name} missing", file.display());
+            checked += 1;
+        }
+    }
+    assert!(checked >= 27, "only {checked} desktop actions checked");
+}

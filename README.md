@@ -89,7 +89,7 @@ node scripts/test-panels.mjs
 ```
 
 - GTK testi 25 uygulamada pencere açılışını, kritik hataları ve iki temanın görüntü parlaklığını denetler.
-- Firefox testi yerel HTML sayfalarıyla sekme ve pencere kimliklerini karşılaştırır.
+- Firefox testi yerel sayfaların aynı pencerede ayrı sekmelerde açıldığını, sekme geçişlerini ve ikinci pencere kapatıldığında ilk pencerenin açık kaldığını denetler.
 - Panel testi Node.js ile yerel bir Wayfire IPC soketi oluşturur. Gerçek `boru-wf-ipc` çıktısını üst ve sol panelin QML içindeki JavaScript ifadelerine verir. Canlı Wayfire oturumu ayrıca sınanmalıdır.
 
 ### GitHub Actions ISO Derlemesi ve Kararlı APK İmzalama

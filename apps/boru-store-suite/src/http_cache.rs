@@ -439,7 +439,7 @@ pub fn http_download_file<F>(
     url: &str,
     dest: &Path,
     timeout_secs: u64,
-    mut on_progress: Option<F>,
+    on_progress: Option<F>,
 ) -> Result<u64, String>
 where
     F: FnMut(u64, u64),
@@ -447,37 +447,47 @@ where
     let resp = execute_https_get(url, &[], timeout_secs)?;
     let total = resp
         .header("content-length")
-        .and_then(|s| s.parse::<u64>().ok())
-        .unwrap_or(0);
+        .map(|s| {
+            s.parse::<u64>()
+                .map_err(|_| "Geçersiz Content-Length".to_owned())
+        })
+        .transpose()?;
+    save_download(resp.into_reader(), dest, total, on_progress)
+}
 
-    if let Some(parent) = dest.parent() {
-        fs::create_dir_all(parent)
-            .map_err(|e| format!("Hedef klasör oluşturulamadı ({}): {e}", parent.display()))?;
-    }
-
-    let mut file = File::create(dest)
-        .map_err(|e| format!("Hedef dosya oluşturulamadı ({}): {e}", dest.display()))?;
-    let mut reader = resp.into_reader();
-    let mut chunk = [0u8; 65_536];
-    let mut done: u64 = 0;
-
-    loop {
-        let n = reader
-            .read(&mut chunk)
-            .map_err(|e| format!("İndirme okuma hatası: {e}"))?;
-        if n == 0 {
-            break;
+fn save_download(
+    mut reader: impl Read,
+    dest: &Path,
+    total: Option<u64>,
+    mut on_progress: Option<impl FnMut(u64, u64)>,
+) -> Result<u64, String> {
+    write_atomic(dest, |file| {
+        let mut chunk = [0u8; 65_536];
+        let mut done = 0u64;
+        loop {
+            let n = reader
+                .read(&mut chunk)
+                .map_err(|e| format!("İndirme okuma hatası: {e}"))?;
+            if n == 0 {
+                break;
+            }
+            done += n as u64;
+            if total.is_some_and(|size| done > size) {
+                return Err("İndirme bildirilen dosya boyutunu aştı.".into());
+            }
+            file.write_all(&chunk[..n])
+                .map_err(|e| format!("İndirme yazma hatası: {e}"))?;
+            if let Some(cb) = on_progress.as_mut() {
+                cb(done, total.unwrap_or(0));
+            }
         }
-        file.write_all(&chunk[..n])
-            .map_err(|e| format!("İndirme yazma hatası: {e}"))?;
-        done = done.saturating_add(n as u64);
-        if let Some(cb) = on_progress.as_mut() {
-            cb(done, total);
+        if let Some(size) = total {
+            if done != size {
+                return Err(format!("Eksik indirme: {done}/{size} bayt."));
+            }
         }
-    }
-    file.flush()
-        .map_err(|e| format!("Dosya tamamlanamadı: {e}"))?;
-    Ok(done)
+        Ok(done)
+    })
 }
 
 pub fn sha256_hex(input: &[u8]) -> String {
@@ -492,21 +502,35 @@ pub fn sha256_hex(input: &[u8]) -> String {
 }
 
 pub fn write_atomic_bytes(dest: &Path, data: &[u8]) -> Result<(), String> {
+    write_atomic(dest, |file| {
+        file.write_all(data)
+            .map_err(|e| format!("Geçici dosya yazılamadı: {e}"))
+    })
+}
+
+// Keep partially written responses out of the cache and install path.
+fn write_atomic<T>(
+    dest: &Path,
+    write: impl FnOnce(&mut File) -> Result<T, String>,
+) -> Result<T, String> {
     if let Some(parent) = dest.parent() {
         fs::create_dir_all(parent)
             .map_err(|e| format!("Dizin oluşturulamadı ({}): {e}", parent.display()))?;
     }
-    let fname = dest
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("cache");
+    let fname = dest.file_name().and_then(|n| n.to_str()).unwrap_or("cache");
     let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
     let tmp = dest.with_file_name(format!(".{fname}.{}.{seq}.tmp", std::process::id()));
-    fs::write(&tmp, data).map_err(|e| format!("Geçici dosya yazılamadı: {e}"))?;
-    fs::rename(&tmp, dest).map_err(|e| {
+    let mut file = File::create_new(&tmp).map_err(|e| format!("Geçici dosya açılamadı: {e}"))?;
+    let result = write(&mut file).and_then(|value| {
+        file.flush()
+            .map_err(|e| format!("Dosya tamamlanamadı: {e}"))?;
+        fs::rename(&tmp, dest).map_err(|e| format!("Atomik yeniden adlandırma başarısız: {e}"))?;
+        Ok(value)
+    });
+    if result.is_err() {
         let _ = fs::remove_file(&tmp);
-        format!("Atomik yeniden adlandırma başarısız: {e}")
-    })
+    }
+    result
 }
 
 pub fn write_atomic_json<T: Serialize>(dest: &Path, val: &T) -> Result<(), String> {
@@ -916,6 +940,63 @@ pub fn run_cmd_args(program: &str, args: &[String]) -> Result<(i32, String, Stri
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn download_reports_written_bytes_and_publishes_only_on_completion() {
+        let dir = TempDirGuard::new("boru-progress").unwrap();
+        let dest = dir.path().join("package.tar.gz");
+        let bytes = vec![42; 131_111];
+        let size = bytes.len() as u64;
+        for total in [Some(size), None] {
+            fs::write(&dest, b"previous").unwrap();
+            let mut events = Vec::new();
+            let count = save_download(
+                &bytes[..],
+                &dest,
+                total,
+                Some(|done, length| {
+                    assert_eq!(fs::read(&dest).unwrap(), b"previous");
+                    events.push((done, length));
+                }),
+            )
+            .unwrap();
+            let reported = total.unwrap_or(0);
+            assert_eq!(
+                events,
+                [(65_536, reported), (131_072, reported), (size, reported)]
+            );
+            assert_eq!(count, size);
+            assert_eq!(fs::read(&dest).unwrap(), bytes);
+        }
+    }
+
+    #[test]
+    fn incomplete_or_oversized_download_preserves_previous_file() {
+        let dir = TempDirGuard::new("boru-truncated").unwrap();
+        let dest = dir.path().join("package.tar.gz");
+        fs::write(&dest, b"previous").unwrap();
+        for total in [0, 2, 10] {
+            let result = save_download(&b"data"[..], &dest, Some(total), None::<fn(u64, u64)>);
+            assert!(result.is_err());
+            assert_eq!(fs::read(&dest).unwrap(), b"previous");
+            assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+        }
+    }
+
+    #[test]
+    fn interrupted_download_cleans_up_temporary_file() {
+        struct Interrupted;
+        impl Read for Interrupted {
+            fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+                Err(std::io::ErrorKind::ConnectionReset.into())
+            }
+        }
+        let dir = TempDirGuard::new("boru-interrupted").unwrap();
+        let dest = dir.path().join("package.tar.gz");
+        let reader = (&b"partial"[..]).chain(Interrupted);
+        assert!(save_download(reader, &dest, None, None::<fn(u64, u64)>).is_err());
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
 
     #[test]
     fn offline_media_respects_size_limit_and_cache_key() {
